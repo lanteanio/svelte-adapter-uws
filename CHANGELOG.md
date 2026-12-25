@@ -13,15 +13,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   opened, although each update in it was cheap when it arrived: Yjs builds a
   document in the order of its client ids and can compare each item of one
   client with every item of another. The authority now counts those
-  comparisons before it builds a stored document. Past 4,194,304, which is 256
-  times what a client update gets, `persist.load` is rejected with
-  `CrdtAuthorityError` `UPDATE_TOO_COMPLEX`, and so is the whole document
+  comparisons before it builds a stored document. Past 16,777,216, which is
+  1,024 times what a client update gets by default, `persist.load` is rejected
+  with `CrdtAuthorityError` `UPDATE_TOO_COMPLEX`, and so is the whole document
   from another instance for a replica that holds nothing. A refused document
   is remembered by a digest of its bytes, so asking for it again costs
   nothing. Such a document has to be replaced, or opened with a larger
-  `maxSamePositionInserts`. A client
-  can still store one, and a browser that opens it while a server holds it
-  still compares all of it.
+  `maxSamePositionInserts`; a smaller one does not lower the limit. A client
+  can still store such a document, a browser that opens it while a server
+  holds it still compares all of it, and a document just under the limit
+  keeps a worker for about six seconds when it is loaded.
 - Every way to publish now reaches exactly the connections that are on the
   topic, however they joined or left it, on all three servers.
   See [the socket methods](./docs/hooks.md).

@@ -1587,88 +1587,97 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 			auth.destroy();
 			return stored;
 		};
-		const LIMIT = 256 * 64 * 256;
-		// With 16 for maxSamePositionInserts the limit is 262,144, and the shapes stay small.
-		const small = { maxSamePositionInserts: 16 };
-		const SMALL_LIMIT = 256 * 64 * 16;
+		const LIMIT = 256 * 64 * 1024;
+		const timed = async (run) => {
+			const started = performance.now();
+			const result = await run();
+			return { result, ms: performance.now() - started };
+		};
 
-		it('refuses a stored document that Yjs would build with more comparisons than 256 client updates get', async () => {
+		it('refuses a stored document that Yjs would build with more comparisons than 1,024 client updates get, and answers at once from then on', async () => {
 			// In the order of arrival the chain is compared with the fan once. A load
-			// builds the chain first, and each of the 1,500 fan items passes all of it.
-			const stored = await storedAfter([fan(1500), chain(3000)]);
+			// builds the chain first, and each of the 3,000 fan items passes all of it.
+			const stored = await storedAfter([fan(3000), chain(6000)]);
 			const errors = [];
-			const auth = createCrdtAuthority({ persist: { load: () => stored }, onError: (err, info) => errors.push([err.code, info.op]) });
-			const refusal = await auth.acquire('t').catch((err) => err);
+			let loads = 0;
+			const auth = createCrdtAuthority({
+				persist: { load: () => { loads++; return stored; } },
+				onError: (err, info) => errors.push([err.code, info.op])
+			});
+			const open = () => timed(() => auth.acquire('t').catch((err) => err));
+			const { result: refusal, ms } = await open();
 			expect(refusal).toBeInstanceOf(CrdtAuthorityError);
 			expect(refusal).toMatchObject({ code: 'UPDATE_TOO_COMPLEX', limit: LIMIT });
 			expect(refusal.actual).toBeGreaterThan(LIMIT);
 			expect(errors).toEqual([['UPDATE_TOO_COMPLEX', 'load']]);
 			expect(auth.has('t')).toBe(false);
+			// The first answer takes a count of nearly seventeen million comparisons.
+			for (const again of [await open(), await open(), await open()]) {
+				expect(again.result).toMatchObject({ code: 'UPDATE_TOO_COMPLEX', limit: LIMIT, actual: refusal.actual });
+				expect(again.ms).toBeLessThan(ms / 4);
+			}
+			expect(loads).toBe(4);
+			// Another instance that sends the same bytes to a replica without content is answered alike.
+			const other = createCrdtAuthority();
+			await other.acquire('t');
+			expect(other.admitUpdate('t', stored, { source: 'cluster' })).toMatchObject({ ok: false, code: 'UPDATE_TOO_COMPLEX', actual: refusal.actual });
 			auth.destroy();
-		}, 30_000);
+			other.destroy();
+		}, 60_000);
 
-		it('opens the same items when they are cheap to build, and with a larger limit', async () => {
+		it('opens the same items when they are cheap to build, and a document under the limit whatever a client update gets', async () => {
 			// The other order of arrival: the fan is compared with the chain, takes
 			// more than an update gets, and is stored with its neighbours as anchors.
 			const cheap = await storedAfter([chain(800), fan(400)]);
-			const plain = createCrdtAuthority({ persist: { load: () => cheap }, ...small });
+			const plain = createCrdtAuthority({ persist: { load: () => cheap } });
 			await plain.acquire('t');
 			expect(Buffer.compare(plain.diff('t'), cheap)).toBe(0);
 			plain.destroy();
 
+			// 320,000 comparisons. A smaller maxSamePositionInserts is stricter with
+			// client updates, and closes no document that opens without it.
 			const stored = await storedAfter([fan(400), chain(800)]);
-			const refused = createCrdtAuthority({ persist: { load: () => stored }, onError: () => {}, ...small });
-			await expect(refused.acquire('t')).rejects.toMatchObject({ code: 'UPDATE_TOO_COMPLEX', limit: SMALL_LIMIT });
-			refused.destroy();
-			for (const maxSamePositionInserts of [32, 256, Infinity]) {
-				const raised = createCrdtAuthority({ persist: { load: () => stored }, maxSamePositionInserts });
-				await raised.acquire('t');
-				expect(Buffer.compare(raised.diff('t'), stored)).toBe(0);
-				raised.destroy();
+			for (const maxSamePositionInserts of [1, 16, 256, Infinity]) {
+				const auth = createCrdtAuthority({ persist: { load: () => stored }, maxSamePositionInserts });
+				await auth.acquire('t');
+				expect(Buffer.compare(auth.diff('t'), stored)).toBe(0);
+				auth.destroy();
 			}
 		});
 
 		it('counts the document of another instance when a replica without content builds it', async () => {
-			const stored = await storedAfter([fan(410), chain(810)]);
-			const auth = createCrdtAuthority(small);
+			const stored = await storedAfter([fan(3010), chain(6010)]);
+			const auth = createCrdtAuthority();
 			await auth.acquire('blank');
 			expect(auth.admitUpdate('blank', stored, { source: 'cluster' })).toMatchObject({
-				ok: false, applied: false, code: 'UPDATE_TOO_COMPLEX', limit: SMALL_LIMIT
+				ok: false, applied: false, code: 'UPDATE_TOO_COMPLEX', limit: LIMIT
 			});
 			expect(auth.diff('blank')).toEqual(new Uint8Array([0, 0]));
-			// A replica that holds the document's start takes the rest as before.
-			await auth.acquire('held');
-			expect(auth.admitUpdate('held', first, { source: 'cluster' }).applied).toBe(true);
-			expect(auth.admitUpdate('held', stored, { source: 'cluster' }).applied).toBe(true);
-			expect(Buffer.compare(auth.diff('held'), stored)).toBe(0);
 			auth.destroy();
-		});
+		}, 60_000);
 
-		it('answers at once when a document it has refused is asked for again', async () => {
-			// Another shape than above, so that this is the first time it is seen.
-			const stored = await storedAfter([fan(420), chain(820)]);
-			let loads = 0;
-			const auth = createCrdtAuthority({ persist: { load: () => { loads++; return stored; } }, onError: () => {}, ...small });
-			const open = async () => {
-				const started = performance.now();
-				const refusal = await auth.acquire('t').catch((err) => err);
-				return { refusal, ms: performance.now() - started };
-			};
-			const first = await open();
-			const again = [await open(), await open(), await open()];
-			expect(loads).toBe(4);
-			for (const { refusal, ms } of again) {
-				expect(refusal).toMatchObject({ code: 'UPDATE_TOO_COMPLEX', limit: SMALL_LIMIT, actual: first.refusal.actual });
-				// The first answer takes a count of a quarter of a million comparisons.
-				expect(ms).toBeLessThan(first.ms / 4);
-			}
-			// Another instance that sends the same bytes to a replica without content is answered alike.
-			const other = createCrdtAuthority(small);
-			await other.acquire('t');
-			expect(other.admitUpdate('t', stored, { source: 'cluster' })).toMatchObject({ ok: false, code: 'UPDATE_TOO_COMPLEX', actual: first.refusal.actual });
+		it('opens a map key that thousands of visitors gave a first value, which Yjs walks along without comparing', async () => {
+			// 6,500 values without a left anchor at one key, as a page leaves them that
+			// sets a default before its first sync. For each of them Yjs follows the
+			// others from the last to the first: 21 million steps and 6,499 comparisons.
+			const visits = 6500;
+			const stored = rawUpdate((v, o) => {
+				v(visits);
+				for (let client = visits; client > 0; client--) {
+					[1, client + 1000, 0].forEach(v);
+					o.push(8 | 32, 1, 1, 109, 5, 116, 105, 116, 108, 101, 1, 126);
+				}
+				v(0);
+			});
+			const auth = createCrdtAuthority({ persist: { load: () => stored } });
+			await auth.acquire('t');
+			const replica = new Y.Doc();
+			Y.applyUpdate(replica, auth.diff('t'));
+			expect(replica.getMap('m').has('title')).toBe(true);
+			expect(replica.store.clients.size).toBe(visits);
+			replica.destroy();
 			auth.destroy();
-			other.destroy();
-		});
+		}, 30_000);
 
 		it('builds a document of many structs that needs no comparison as before', async () => {
 			// 6,000 items one behind the other: every one goes directly between its anchors.

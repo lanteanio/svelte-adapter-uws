@@ -103,9 +103,19 @@ const MAX_SENT_WAITING_STRUCTS = 4 * MAX_WAITING_STRUCTS;
  * How many times the comparisons of one client update the build of a stored
  * document may take. Yjs builds a document in the order of its client ids, not
  * in the order its updates arrived in, so it can compare far more items for a
- * load than it did for all the updates together.
+ * load than it did for all the updates together. An honest list in which many
+ * people add at one place at the same time grows with the square of its
+ * length, and this many keep the process for some four seconds.
  */
-const LOAD_COMPARISON_UPDATES = 256;
+const LOAD_COMPARISON_UPDATES = 1024;
+/**
+ * How many values of a map key Yjs follows in the time of one comparison. For
+ * a value without a left anchor it goes from the last value of its key to the
+ * first one, and once more to link it, without comparing anything. A step
+ * takes about a sixteenth of a comparison, and half of that is charged for
+ * the second walk.
+ */
+const KEY_STEPS_PER_COMPARISON = 8;
 /** How many refused documents are remembered. */
 const MAX_REFUSED_BUILDS = 256;
 /**
@@ -1337,8 +1347,10 @@ function getDocItem(doc, id) {
 }
 
 /**
- * One admission's budget for walks along lists.
- * @typedef {{ steps: number, limit: number }} ListWalk
+ * One admission's budget for walks along lists. `linked` is the part of the
+ * steps that only followed the values of a map key to the first one. Yjs
+ * compares nothing there, so a count of comparisons takes them apart.
+ * @typedef {{ steps: number, limit: number, linked?: number }} ListWalk
  */
 
 /**
@@ -1515,6 +1527,7 @@ function createListOrder(holderOf, container, walk, pairWalk, coveredCost) {
 	function firstOf(list) {
 		if (list.first !== undefined) {
 			walk.steps += list.depth;
+			if (walk.linked !== undefined) walk.linked += list.depth;
 			return list.depth > 0 && walk.steps > walk.limit ? undefined : startOf(list.first);
 		}
 		let node = lastOf(list);
@@ -1524,6 +1537,7 @@ function createListOrder(holderOf, container, walk, pairWalk, coveredCost) {
 			depth++;
 			node = before;
 		}
+		if (walk.linked !== undefined) walk.linked += depth;
 		list.depth = depth;
 		return list.first = node;
 	}
@@ -2495,7 +2509,8 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 	// Every walk along a list during this admission draws on one step budget,
 	// so the cost of a frame never depends on how long the lists it anchors
 	// into are.
-	const walk = { steps: 0, limit: checkSamePos ? maxSamePos * 64 : Infinity };
+	/** @type {ListWalk} */
+	const walk = { steps: 0, limit: checkSamePos ? maxSamePos * 64 : Infinity, linked: 0 };
 	let decoded;
 	try {
 		decoded = Y.decodeUpdate(u8);
@@ -2742,9 +2757,10 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 	 */
 	function placeItem(entry, covered) {
 		const before = walk.steps;
+		const linked = walk.linked;
 		const fits = listOrder().place(entry, covered);
 		if (accepted) pairWalk.steps += walk.steps - before;
-		countBuild(walk.steps - before);
+		countBuild(walk.steps - before, walk.linked - linked);
 		return fits;
 	}
 
@@ -2757,19 +2773,23 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 	 */
 	function measureItem(entry, covered) {
 		const before = walk.steps;
+		const linked = walk.linked;
 		listOrder(true).place(entry, covered);
 		const steps = walk.steps - before;
-		countBuild(steps);
+		countBuild(steps, walk.linked - linked);
 		if (!pairsAsked) counted.push([entry, entry.left, entry.right, steps]);
 		entry.left = entry.right = null;
 	}
 
-	/** @param {number} steps */
-	function countBuild(steps) {
+	/**
+	 * @param {number} steps
+	 * @param {number} linked how many of them only followed the values of a map key
+	 */
+	function countBuild(steps, linked) {
 		if (!counts) return;
 		// A count that cannot be told is no ground to refuse a document.
 		if (!Number.isFinite(steps)) counts = false;
-		else built += steps;
+		else built += steps - linked + linked / KEY_STEPS_PER_COMPARISON;
 	}
 
 	/**
@@ -3336,7 +3356,7 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 
 	const pass1 = simulateIntegrate(incomingByClient, accepted);
 	if (!pass1.ok) return INVALID_UPDATE_ANALYSIS;
-	if (built > maxBuild) return { ...INVALID_UPDATE_ANALYSIS, refusalCode: 'UPDATE_TOO_COMPLEX', limit: maxBuild, actual: built };
+	if (built > maxBuild) return { ...INVALID_UPDATE_ANALYSIS, refusalCode: 'UPDATE_TOO_COMPLEX', limit: maxBuild, actual: Math.ceil(built) };
 	// Yjs deletes a container with a call for each level in it, and runs out of
 	// stack after some thousand, on the server and in every browser.
 	if (tooNested > 0) return { ...INVALID_UPDATE_ANALYSIS, refusalCode: 'UPDATE_TOO_COMPLEX', limit: maxDepth, actual: tooNested };
@@ -3449,7 +3469,7 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 			const before = new Map(virtualState);
 			const retried = simulateIntegrate(retryByClient, true);
 			if (!retried.ok) return INVALID_UPDATE_ANALYSIS;
-			if (built > maxBuild) return { ...INVALID_UPDATE_ANALYSIS, refusalCode: 'UPDATE_TOO_COMPLEX', limit: maxBuild, actual: built };
+			if (built > maxBuild) return { ...INVALID_UPDATE_ANALYSIS, refusalCode: 'UPDATE_TOO_COMPLEX', limit: maxBuild, actual: Math.ceil(built) };
 			waits = countStructs(retried.restByClient);
 			// When Yjs tries parked structs again depends on what each replica
 			// noted as missing, which differs for one that joined while they were
@@ -3870,7 +3890,9 @@ export function createCrdtAuthority(options = {}) {
 	const clientLimits = Object.freeze({ maxRootTypes, maxSubdocuments, maxSamePositionInserts, maxUpdateStructs, maxUpdateCopies, maxWaitingStructs: MAX_WAITING_STRUCTS, maxDepth: MAX_ANY_DEPTH });
 	/** @type {AdmissionLimits} */
 	const clusterLimits = Object.freeze({ maxRootTypes, maxSamePositionInserts: Infinity, maxUpdateStructs: Infinity, maxUpdateCopies: Infinity });
-	const maxBuildComparisons = maxSamePositionInserts * 64 * LOAD_COMPARISON_UPDATES;
+	// A stricter budget for client updates must not close documents that open
+	// with the default one.
+	const maxBuildComparisons = Math.max(maxSamePositionInserts, DEFAULT_MAX_SAME_POSITION_INSERTS) * 64 * LOAD_COMPARISON_UPDATES;
 	// The whole document from another instance, for a replica that holds nothing.
 	const clusterBuildLimits = Object.freeze({ ...clusterLimits, maxBuildComparisons });
 	let destroyed = false;

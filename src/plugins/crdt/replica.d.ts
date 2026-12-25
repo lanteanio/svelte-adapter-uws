@@ -231,10 +231,12 @@ export interface CrdtAuthorityOptions {
 	 * neighbours at their place as anchors.
 	 * No client update is refused for it. Positive safe integer, or `Infinity`
 	 * for no limit. Default 256. An update with `source: 'cluster'` and a stored
-	 * document keep their anchors. A document that would take more than 256
-	 * times the comparisons of a client update to build from nothing is
-	 * refused with `UPDATE_TOO_COMPLEX`: by `persist.load`, and from another
-	 * instance when the replica holds nothing.
+	 * document keep their anchors. A document that would take more than
+	 * 16,777,216 comparisons to build from nothing is refused with
+	 * `UPDATE_TOO_COMPLEX`: by `persist.load`, and from another instance when
+	 * the replica holds nothing. That is 1,024 times what a client update gets
+	 * by default. A larger value here raises that limit in proportion, a
+	 * smaller one does not lower it.
 	 */
 	maxSamePositionInserts?: number;
 	/**
