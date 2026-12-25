@@ -1043,6 +1043,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `cursor(topic, { canvas })` takes over changed options such as `hideSelf`,
   `smooth`, `maxAge` and `mainThreadFeed` on the next mount. They used to be
   ignored until the canvas element was replaced. It warns when it cannot.
+- With `CLUSTER_WORKERS`, cursor moves reach the viewers on every worker also when
+  somebody reports a visible part, or with `backpressure`. They used to reach only
+  those on the mover's own worker, and everybody else kept the old position.
 - With `viewport` or `backpressure`, a cursor plugin viewer no longer [keeps
   cursors where nobody is](./docs/plugins.md#cutting-cursor-volume-opt-in-reducers).
   It gets the first position of somebody who leaves its visible part, and after
