@@ -3633,10 +3633,10 @@ if (WS_ENABLED) {
 										// standing: the held branch below defers to a sibling attempt still in
 										// flight, so when that sibling's hook denies too, every attempt leaves
 										// through this exit and nothing remains to judge the membership.
-										// Refused for capacity after the hook admitted it, or unsubscribed while
-										// the hook ran: no membership, but state the hook may have set up.
+										// Refused for capacity after the hook admitted it: no membership,
+										// but state the hook may have set up.
 										const capped = !held && _capDenied !== null && _capDenied[topic] === denial;
-										if (settleDeniedSubscribe(batchUd, topic, batchTokens[i], held || capped || isPendingSubscribeCancelled(batchUd, topic, batchTokens[i])) === 'deny-unwind') {
+										if (settleDeniedSubscribe(batchUd, topic, batchTokens[i], held || capped) === 'deny-unwind') {
 											unwindRevokedMembership(ws, topic);
 											runUnsubscribeHook(wsModule.unsubscribe, ws, topic, { platform: batchUd[WS_PLATFORM] });
 										}

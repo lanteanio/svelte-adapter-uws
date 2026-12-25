@@ -74,8 +74,8 @@ export function subscribe(ws, topic, { platform }) {
 // Called when a client unsubscribes from a topic (optional). Clean up per-topic
 // state here. It also runs for a topic your subscribe hook admitted when the
 // connection has no subscription left and the adapter answers RATE_LIMITED, and
-// a second time when the client unsubscribed before an async subscribe hook
-// had finished. It is fire-and-forget, a returned promise is not awaited. A throw
+// a second time when the topic was unsubscribed before an async subscribe hook
+// had finished, whatever that hook answered. It is fire-and-forget, a returned promise is not awaited. A throw
 // or a rejection is reported as ADAPTER-ERR-UNSUBSCRIBE-HOOK and the connection survives.
 export function unsubscribe(ws, topic, { platform }) {
   console.log(`Unsubscribed from ${topic}`);
