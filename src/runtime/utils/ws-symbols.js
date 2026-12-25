@@ -1634,13 +1634,13 @@ export function trackedUnsubscribe(ws, topic) {
 
 /**
  * Create the records of the shared ids a connection holds. This comes before an
- * id is acquired: on user data the application froze it throws, and an id
- * acquired by then would never be released.
+ * id is acquired: one the connection has no record of would never be released.
  * @param {any} ud
+ * @returns {boolean} false on user data the application froze: that connection reads JSON
  */
 export function openSharedRecords(ud) {
-	ud[WS_ANNOUNCED_SHARED_IDS] ??= new Map();
-	ud[WS_SHARED_COHORTS] ??= new Set();
+	return (ud[WS_ANNOUNCED_SHARED_IDS] !== undefined || Reflect.set(ud, WS_ANNOUNCED_SHARED_IDS, new Map()))
+		&& (ud[WS_SHARED_COHORTS] !== undefined || Reflect.set(ud, WS_SHARED_COHORTS, new Set()));
 }
 
 /** What a topic leaves behind once its native membership is gone. @param {any} ws @param {any} ud @param {string} topic */

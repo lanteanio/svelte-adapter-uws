@@ -1317,7 +1317,11 @@ export async function createTestServer(input = {}) {
 		if (!wire.state) return null;
 		let m = ud[WS_WIRE_STATE];
 		if (m === null) return null;
-		if (!m) { m = new Map(); ud[WS_WIRE_STATE] = m; }
+		if (!m) {
+			m = new Map();
+			// On frozen user data as production: that connection reads JSON.
+			if (!Reflect.set(ud, WS_WIRE_STATE, m)) return null;
+		}
 		let entry = m.get(wire.capability);
 		if (entry === undefined) {
 			let state = null;
@@ -1367,7 +1371,10 @@ export async function createTestServer(input = {}) {
 	function poisonWireStateT(ws, ud, capability) {
 		let m = ud[WS_WIRE_STATE];
 		if (m === null) return;
-		if (!m) { m = new Map(); ud[WS_WIRE_STATE] = m; }
+		if (!m) {
+			m = new Map();
+			if (!Reflect.set(ud, WS_WIRE_STATE, m)) return;
+		}
 		const entry = m.get(capability);
 		if (entry !== undefined && entry.poisoned === true) return;
 		const detach = entry && typeof entry.detach === 'function' ? entry.detach : null;
@@ -1607,8 +1614,7 @@ export async function createTestServer(input = {}) {
 		const capability = isEntry ? entryOrCap.capability : entryOrCap;
 		const names = isEntry ? entryOrCap : cohortTopicsT(topic);
 		const { bin, json } = names;
-		if (caps && caps.has(capability) && !wireStatePoisonedT(ud, capability)) {
-			openSharedRecords(ud);
+		if (caps && caps.has(capability) && !wireStatePoisonedT(ud, capability) && openSharedRecords(ud)) {
 			const held = ud[WS_SHARED_COHORTS];
 			if (held && held.has(topic)) {
 				const announced = ud[WS_ANNOUNCED_SHARED_IDS];
@@ -1701,7 +1707,7 @@ export async function createTestServer(input = {}) {
 			const { topic, entry } = items[i];
 			if (seen.has(topic)) continue;
 			seen.add(topic);
-			if (!caps.has(entry.capability) || wireStatePoisonedT(ud, entry.capability) || (held && held.has(topic))) {
+			if (!caps.has(entry.capability) || wireStatePoisonedT(ud, entry.capability) || (held && held.has(topic)) || !openSharedRecords(ud)) {
 				joinCohortT(ws, ud, topic, entry);
 				if (isClosePending(ws) || (subs && isSettledSubscriptionRegistry(subs))) {
 					releasePending(0);
@@ -1709,7 +1715,6 @@ export async function createTestServer(input = {}) {
 				}
 				continue;
 			}
-			openSharedRecords(ud);
 			const liveId = sharedWireIds.get(topic);
 			if (liveId !== undefined && announced !== undefined && announced.get(topic) === liveId) {
 				const id = sharedWireIds.acquire(topic);

@@ -881,7 +881,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `platform.grantPublish` returns `false` and counts in `platform.closedWsAborts`
   when the connection has closed or is closing, as documented. It used to return
   `true` and bind the room to nobody.
-- An `open` or `message` hook that freezes, seals or locks `ws.getUserData()`
+- An `open` or `message` hook that freezes `ws.getUserData()`
   gets its connection closed with 1011 and an error that names the cause. It
   used to end the process when that connection closed. Shared topic ids are
   released in any case. See [the socket methods](./docs/hooks.md).

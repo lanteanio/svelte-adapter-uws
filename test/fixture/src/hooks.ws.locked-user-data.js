@@ -8,14 +8,17 @@ export function upgrade({ url }) {
 export async function subscribe(_ws, topic) {
 	if (topic.startsWith('slow')) await new Promise((resolve) => setTimeout(resolve, 30));
 }
+const soon = () => new Promise((resolve) => setTimeout(resolve, 5));
 export function open(ws) {
 	const user = ws.getUserData();
 	if (user.when === 'open') Object[user.how](user);
+	if (user.when === 'open-awaited') return soon().then(() => { Object[user.how](user); });
 }
 export function message(ws, { data }) {
 	const user = ws.getUserData();
 	if (text(data) !== 'lock') return;
 	if (user.when === 'message') Object[user.how](user);
+	if (user.when === 'message-awaited') return soon().then(() => { Object[user.how](user); });
 	if (user.when === 'later') setTimeout(() => { Object[user.how](user); ws.send('locked'); }, 0);
 }
 export function close(ws) {
