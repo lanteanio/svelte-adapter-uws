@@ -298,6 +298,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `maxDocumentBytes` can be refused with `DOCUMENT_TOO_LARGE`. These bytes are left to
   what another instance accepted at the same moment. `documentBytes` in a result of
   `admitUpdate` is what the document holds at most, `documentBytes()` the exact size.
+- `maxClusterUpdateBytes` of `createCrdtAuthority` defaults to `maxDocumentBytes +
+  maxUpdateBytes`, not `maxDocumentBytes`. An update that brings much content and
+  deletes it again could be accepted by one instance and refused by the others.
 - Binary WebSocket frames with ill-formed UTF-8 are dropped by the server and the
   client, which used to replace the bad bytes with U+FFFD. The connection stays open.
   Only a peer with its own encoder can send such bytes. See [the protocol](PROTOCOL.md#63-primitive-encodings-for-codec-authors).

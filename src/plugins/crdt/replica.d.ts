@@ -209,7 +209,8 @@ export interface CrdtAuthorityOptions {
 	/**
 	 * Maximum byte size of a single cluster-relayed update or snapshot
 	 * (`source: 'cluster'`). Positive safe integer. Defaults to
-	 * `maxDocumentBytes`.
+	 * `maxDocumentBytes + maxUpdateBytes`. An instance with a lower one can
+	 * refuse what another has accepted, and the two documents differ from then on.
 	 */
 	maxClusterUpdateBytes?: number;
 	/**
@@ -277,8 +278,8 @@ export type CrdtUpdateSource = 'client' | 'cluster';
 export interface CrdtApplyOptions {
 	/**
 	 * `'client'` (default) enforces `maxUpdateBytes` and `maxDocumentBytes`.
-	 * `'cluster'` enforces `maxClusterUpdateBytes` (default `maxDocumentBytes`)
-	 * and `maxDocumentBytes`.
+	 * `'cluster'` enforces `maxClusterUpdateBytes` (default
+	 * `maxDocumentBytes + maxUpdateBytes`) and `maxDocumentBytes`.
 	 */
 	source?: CrdtUpdateSource;
 }

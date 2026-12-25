@@ -4239,7 +4239,9 @@ export function createCrdtAuthority(options = {}) {
 	const flushTimeout = checkTimeout(options.flushTimeout, 'flushTimeout') ?? 10000;
 	const maxDocumentBytes = checkByteCeiling(options.maxDocumentBytes, 'maxDocumentBytes', EMPTY_DOC_ENCODED_BYTES) ?? DEFAULT_MAX_DOCUMENT_BYTES;
 	const maxUpdateBytes = checkByteCeiling(options.maxUpdateBytes, 'maxUpdateBytes', 1) ?? Math.min(DEFAULT_MAX_UPDATE_BYTES, maxDocumentBytes);
-	const maxClusterUpdateBytes = checkByteCeiling(options.maxClusterUpdateBytes, 'maxClusterUpdateBytes', 1) ?? maxDocumentBytes;
+	// An update can be longer than the document it leaves, and gets longer by the
+	// deletes added to it, so what a client may send has to fit here as well.
+	const maxClusterUpdateBytes = checkByteCeiling(options.maxClusterUpdateBytes, 'maxClusterUpdateBytes', 1) ?? maxDocumentBytes + maxUpdateBytes;
 	const maxRootTypes = checkPositiveCapOrInfinity(options.maxRootTypes, 'maxRootTypes') ?? DEFAULT_MAX_ROOT_TYPES;
 	const maxSubdocuments = checkPositiveCapOrInfinity(options.maxSubdocuments, 'maxSubdocuments') ?? DEFAULT_MAX_SUBDOCUMENTS;
 	const maxSamePositionInserts = checkPositiveCapOrInfinity(options.maxSamePositionInserts, 'maxSamePositionInserts') ?? DEFAULT_MAX_SAME_POSITION_INSERTS;

@@ -409,6 +409,35 @@ describe('the size of a document after an update, told before it is applied', ()
 		here.destroy();
 	});
 
+	it('takes what another instance has accepted, although it is longer than the document may be', async () => {
+		// Text that is typed and deleted again, sent as one update.
+		const typedAndDeleted = (editor) => {
+			const typed = sent(editor, () => editor.getText('t').insert(0, 'x'.repeat(3000)));
+			return Y.mergeUpdates([typed, sent(editor, () => editor.getText('t').delete(0, 2990))]);
+		};
+		// Such an update that also deletes the last of 128 values of a key. The
+		// authority deletes the values before it as well, which is a byte longer.
+		const setter = editorOf(1);
+		for (let i = 0; i < 128; i++) setter.getMap('m').set('k', i);
+		const values = Y.encodeStateAsUpdate(setter);
+		const editor = editorOf(2, values);
+		const deleted = sent(editor, () => editor.getMap('m').delete('k'));
+		const longer = Y.mergeUpdates([typedAndDeleted(editor), deleted]);
+		for (const [state, update, options] of [
+			[Uint8Array.of(0, 0), typedAndDeleted(editorOf(1)), { maxDocumentBytes: 1000, maxUpdateBytes: 5000 }],
+			[values, longer, { maxDocumentBytes: longer.length, maxUpdateBytes: undefined }]
+		]) {
+			const [here, there] = [await open(state, options), await open(state, options)];
+			const result = here.admitUpdate('t', update);
+			expect(result).toMatchObject({ ok: true, applied: true });
+			expect(result.bytes.length).toBeGreaterThan(options.maxDocumentBytes);
+			expect(there.admitUpdate('t', result.bytes, { source: 'cluster' })).toMatchObject({ ok: true, applied: true });
+			expect(Buffer.compare(here.diff('t'), there.diff('t'))).toBe(0);
+			here.destroy();
+			there.destroy();
+		}
+	});
+
 	it('spends a twentieth of the time on exact sizes near the limit, and looks for another instance at any time', async () => {
 		let now = 1_000_000;
 		/** How long the clock moves on with every look at it, and so how long a reading takes. */
