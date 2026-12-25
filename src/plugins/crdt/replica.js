@@ -112,22 +112,28 @@ const MAX_SENT_WAITING_STRUCTS = 4 * MAX_WAITING_STRUCTS;
  */
 const LOAD_COMPARISON_UPDATES = 256;
 /**
- * The share of that limit from which a document is built in an order of the
+ * From how many comparisons a document is built in an order of the
  * authority's own instead of the one Yjs takes for an update (see
- * `orderedPieces`): 262,144 comparisons by default, less than a tenth of a
- * second.
+ * `orderedPieces`): a sixteenth of the limit of a default authority, 262,144
+ * comparisons, less than a tenth of a second. It does not move with
+ * `maxSamePositionInserts`, which only raises what is refused: an authority
+ * that refuses nothing builds a slow document in pieces from the same point.
  */
-const ORDERED_BUILD_SHARE = 16;
+const ORDERED_BUILD_AT = DEFAULT_MAX_SAME_POSITION_INSERTS * 64 * LOAD_COMPARISON_UPDATES / 16;
 /**
- * Structs that may have arrived since the document was counted for a joiner.
- * They go behind the pieces as one update, and Yjs can compare each of them
- * with all the others there.
+ * Structs that may have arrived since the order of a held document was
+ * chosen by a count. For a joiner they go behind the pieces as one update,
+ * and Yjs can compare each of them with all the others there.
  */
 const SYNC_SUFFIX_STRUCTS = 256;
 /**
- * How many times the time it took to look at a document the answer is kept,
- * when the document changed in a way that could have changed the answer. A
- * document that many join does not get looked at for each of them.
+ * How many times the time it took to look at a held document the answer is
+ * kept, when the document changed in a way that could have changed it. A
+ * document that many join, or that gets one small update after the other, is
+ * not counted for each of them. A refusal rests this long whatever arrives:
+ * the count behind it takes as long as the limit allows, and a document does
+ * not get cheap by a typed character. One that was made cheaper is counted
+ * again when the time is over.
  */
 const SYNC_REST = 64;
 /**
@@ -159,6 +165,8 @@ function rememberRefusedBuild(limit, bytes, actual) {
 	if (refusedBuilds.size >= MAX_REFUSED_BUILDS) refusedBuilds.delete(refusedBuilds.keys().next().value);
 	refusedBuilds.set(buildKey(limit, bytes), actual);
 }
+/** A held document that is built as one update, in the order of Yjs. */
+const AS_ONE_UPDATE = Object.freeze({ pieces: false, refused: null, doc: null });
 /** Canonical byte length of an empty Yjs v1 document update (`[0, 0]`). */
 const EMPTY_DOC_ENCODED_BYTES = 2;
 /** The state vector of a replica without any edit. */
@@ -791,7 +799,7 @@ function scanContentDocOpts(u8, state) {
 
 /**
  * Per-source admission ceilings, fixed for an authority's lifetime.
- * @typedef {{ maxRootTypes?: number, maxSubdocuments?: number, maxSamePositionInserts?: number, maxUpdateStructs?: number, maxUpdateCopies?: number, maxWaitingStructs?: number, maxDepth?: number, maxBuildComparisons?: number, countAll?: boolean }} AdmissionLimits
+ * @typedef {{ maxRootTypes?: number, maxSubdocuments?: number, maxSamePositionInserts?: number, maxUpdateStructs?: number, maxUpdateCopies?: number, maxWaitingStructs?: number, maxDepth?: number, maxBuildComparisons?: number, countAll?: boolean, piece?: boolean }} AdmissionLimits
  */
 
 /**
@@ -2386,6 +2394,44 @@ function countCascadeItems(type, limit) {
 }
 
 /**
+ * How many items an update that only deletes reaches, with all that lies in
+ * the containers among them, or -1 if that cannot be told from the document
+ * as it is: a range that is not all there, a struct that is no item, a
+ * subdocument.
+ * @param {Uint8Array} u8
+ * @param {Y.Doc} doc
+ */
+function cascadeOfDeletes(u8, doc) {
+	let ds;
+	try {
+		ds = Y.decodeUpdate(u8).ds;
+	} catch {
+		return -1;
+	}
+	let count = 0;
+	for (const [client, ranges] of ds.clients) {
+		const structs = doc.store.clients.get(client);
+		if (structs === undefined || structs.length === 0) return -1;
+		const last = structs[structs.length - 1];
+		for (const { clock, len } of ranges) {
+			if (clock < structs[0].id.clock || clock + len > last.id.clock + last.length) return -1;
+			for (let i = Y.findIndexSS(structs, clock); i < structs.length && structs[i].id.clock < clock + len; i++) {
+				const st = structs[i];
+				if (!(st instanceof Y.Item) || st.content instanceof Y.ContentDoc) return -1;
+				if (st.deleted) continue;
+				count++;
+				if (st.content instanceof Y.ContentType) {
+					const inside = countCascadeItems(st.content.type, Infinity);
+					if (inside < 0) return -1;
+					count += inside;
+				}
+			}
+		}
+	}
+	return count;
+}
+
+/**
  * Find the integrated item holding the anchor unit read at `state.pos`,
  * without splitting it, and leave the unit's clock in `state.clock`.
  * @param {Uint8Array} u8
@@ -3429,7 +3475,9 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 		// A map shows the last value of an item that has several for one key.
 		// Y.UndoManager restores such items, and Yjs breaks on one that another
 		// item splits, so the other values go out as deleted.
-		const lastOnly = parentInfo.parentSub !== null && end - clock > 1 &&
+		// A piece of a document comes without the deletes of the document, which
+		// was looked at whole before it was cut.
+		const lastOnly = limits?.piece !== true && parentInfo.parentSub !== null && end - clock > 1 &&
 			!st.isDeletedContent && !isClockRangeDeleted(client, clock, end);
 		if (lastOnly && repaired) return null;
 		/** @type {StructEntry} */
@@ -4175,8 +4223,7 @@ export function createCrdtAuthority(options = {}) {
 	 *   pendingChargeBytes: number,
 	 *   cachedEncoded: Uint8Array | null,
 	 *   countedBuild: Uint8Array | null,
-	 *   bound: { value: number, each: number, admitted: number, placed: number } | null,
-	 *   sync: { vector: Uint8Array | null, bound: number, each: number, admitted: number, placed: number, at: number, took: number } | null,
+	 *   order: { vector: Uint8Array | null, refused: { limit: number, actual: number } | null, bound: number, each: number, admitted: number, placed: number, at: number, took: number } | null,
 	 *   admitted: number,
 	 *   placed: number,
 	 *   v2FromBytes: number,
@@ -4206,7 +4253,7 @@ export function createCrdtAuthority(options = {}) {
 	// A stricter budget for client updates must not close documents that open
 	// with the default one.
 	const maxBuildComparisons = Math.max(maxSamePositionInserts, DEFAULT_MAX_SAME_POSITION_INSERTS) * 64 * LOAD_COMPARISON_UPDATES;
-	const orderedBuildAt = maxBuildComparisons / ORDERED_BUILD_SHARE;
+	const orderedBuildAt = ORDERED_BUILD_AT;
 	/** Filled in by `isAnchoredTextInsert` for each update. */
 	const textNote = { between: false };
 	// The whole document from another instance, for a replica that holds nothing:
@@ -4603,8 +4650,7 @@ export function createCrdtAuthority(options = {}) {
 			pendingChargeBytes: 0,
 			cachedEncoded: null,
 			countedBuild: null,
-			bound: null,
-			sync: null,
+			order: null,
 			admitted: 0,
 			placed: 0,
 			v2FromBytes: 0,
@@ -4686,15 +4732,22 @@ export function createCrdtAuthority(options = {}) {
 					let built = false;
 					if (!loadAnalysis.valid && loadAnalysis.refusalCode === 'UPDATE_TOO_COMPLEX') {
 						const uncounted = analyzeAndRepair(norm.bytes, rec.doc, { maxRootTypes }, rec.knownRootTypes, true);
+						/** @type {ReturnType<typeof analyzeAndRepair> | null} */
+						let whole = null;
+						const asOne = () => {
+							whole = analyzeAndRepair(norm.bytes, rec.doc, { maxRootTypes, maxBuildComparisons, countAll: true }, rec.knownRootTypes, true);
+							return whole.analysis.valid ? whole.analysis.compared ?? 0 : Infinity;
+						};
 						const inOrder = uncounted.analysis.valid && !uncounted.analysis.noop && !uncounted.analysis.createsPending
-							? buildInOrder(uncounted.bytes, rec.doc.clientID) : null;
+							? buildInOrder(uncounted.bytes, rec.doc.clientID, asOne) : null;
 						if (inOrder !== null) {
 							try { rec.doc.destroy(); } catch { /* ignore */ }
 							rec.doc = inOrder;
 							({ bytes, analysis: loadAnalysis } = uncounted);
 							built = true;
 						} else {
-							({ bytes, analysis: loadAnalysis } = analyzeAndRepair(norm.bytes, rec.doc, { maxRootTypes, maxBuildComparisons }, rec.knownRootTypes, true));
+							if (whole === null) asOne();
+							({ bytes, analysis: loadAnalysis } = /** @type {ReturnType<typeof analyzeAndRepair>} */ (whole));
 						}
 					}
 					if (!loadAnalysis.valid) {
@@ -4908,25 +4961,36 @@ export function createCrdtAuthority(options = {}) {
 
 	/**
 	 * Build a whole document in the order of `orderedPieces`, and count on the
-	 * way what Yjs compares for it.
-	 * @param {Uint8Array} bytes the document, valid and with nothing that waits
+	 * way what Yjs compares for it. The pieces never take more than the order
+	 * of Yjs: up to `orderedBuildAt` that is known from the caller, and past
+	 * it the order of Yjs is counted to the limit before they go on.
+	 * @param {Uint8Array} bytes the document, valid and with nothing that waits, which takes Yjs more than `orderedBuildAt` as one update
 	 * @param {number} clientID for the new replica
-	 * @param {{ compared: number } | null} [built] takes what Yjs compared for it
-	 * @returns {Y.Doc | null} null if it cannot be cut into pieces, or takes more than a load may take in this order as well
+	 * @param {(() => number) | number} asOne what Yjs compares for the same document as one update, counted to the limit:
+	 *   Infinity past it. A function is asked only if the pieces take more than `orderedBuildAt`.
+	 * @returns {Y.Doc | null} null if it cannot be cut into pieces, or the pieces take more than the order of Yjs or more than a load may take
 	 */
-	function buildInOrder(bytes, clientID, built = null) {
+	function buildInOrder(bytes, clientID, asOne) {
 		const pieces = orderedPieces(rewriteFrame(bytes, { deletes: false }));
 		if (pieces === null) return null;
 		const deletes = rewriteFrame(bytes, { keep: () => false });
 		const doc = new Y.Doc({ gc });
 		doc.clientID = clientID;
+		let cap = typeof asOne === 'number' ? Math.min(asOne, maxBuildComparisons) : orderedBuildAt;
+		let asked = typeof asOne === 'number';
 		let compared = 0;
 		let done = false;
 		try {
 			Y.transact(doc, (transaction) => {
 				try {
 					for (const piece of pieces) {
-						const count = analyzeUpdate(piece, doc, { maxBuildComparisons: maxBuildComparisons - compared, countAll: true }, null, false, true, true, true);
+						let count = analyzeUpdate(piece, doc, { maxBuildComparisons: cap - compared, countAll: true, piece: true }, null, false, true, true, true);
+						if (!asked && count.refusalCode === 'UPDATE_TOO_COMPLEX') {
+							asked = true;
+							cap = Math.min(/** @type {() => number} */ (asOne)(), maxBuildComparisons);
+							if (cap <= compared) return;
+							count = analyzeUpdate(piece, doc, { maxBuildComparisons: cap - compared, countAll: true, piece: true }, null, false, true, true, true);
+						}
 						if (!count.valid || count.createsPending) return;
 						compared += count.compared;
 						Y.applyUpdate(doc, piece, REMOTE_ORIGIN);
@@ -4945,60 +5009,74 @@ export function createCrdtAuthority(options = {}) {
 		} catch {
 			done = false;
 		}
-		if (done && doc.store.pendingStructs === null && doc.store.pendingDs === null) {
-			if (built !== null) built.compared = compared;
-			return doc;
-		}
+		if (done && doc.store.pendingStructs === null && doc.store.pendingDs === null) return doc;
 		try { doc.destroy(); } catch { /* ignore */ }
 		return null;
 	}
 
 	/**
-	 * Up to which state a client that holds nothing cuts the document into the
-	 * pieces of `orderedPieces`, so that it does not build it in the order Yjs
-	 * takes for one update when that order is the long one.
+	 * In which order a document that is held is built once more: by a client
+	 * that holds nothing, and by the authority for an update that makes it
+	 * build the integrated history again, as the exact staging path does. That
+	 * build costs what a load costs, and the choice is the one of a load: the
+	 * order of Yjs unless it takes long, the pieces only if they are shorter,
+	 * and a refusal if neither is short enough.
 	 *
-	 * A client cannot count, so the choice is made here, as for a load: the
-	 * order of Yjs unless it takes long, the pieces only if they are shorter.
-	 * The answer is kept. It holds as long as it is proved to (see `noteGrowth`),
-	 * and for a short while after something arrived that could have changed
-	 * it, so that looking at the document costs a small share of the time
-	 * however many clients join. What arrived since is not cut.
-	 * @param {TopicRecord} rec a loaded topic in which nothing waits
-	 * @returns {Uint8Array | null} a state vector, or null to build the document from one update
+	 * Most documents show in one pass over their lists that no order takes
+	 * long, and need no count. That answer is kept as long as it is proved to
+	 * hold (see `noteGrowth`). An answer that took a count is kept while
+	 * little arrived since, and for no longer than `SYNC_REST` times the time
+	 * the count took, so that the counts take a small share of the time
+	 * whatever arrives. A refusal is kept for that time whatever arrives.
+	 * @param {TopicRecord} rec a loaded topic
+	 * @param {() => Uint8Array} history the document as one update
+	 * @param {number} clientID for a document that is built here
+	 * @param {boolean} keep build the document, if it is to be built in pieces
+	 * @returns {{ pieces: boolean, refused: { limit: number, actual: number } | null, doc: Y.Doc | null }}
 	 */
-	function syncBase(rec) {
+	function heldOrder(rec, history, clientID, keep) {
 		let structs = 0;
 		for (const list of rec.doc.store.clients.values()) structs += list.length;
-		if (structs ** 2 * 3 <= orderedBuildAt) return null;
-		const kept = rec.sync;
+		if (structs ** 2 * 3 <= orderedBuildAt) return AS_ONE_UPDATE;
+		const kept = rec.order;
 		if (kept !== null) {
 			const added = rec.admitted - kept.admitted;
-			const quiet = kept.placed === rec.placed;
 			let holds;
-			if (kept.vector !== null) holds = added <= SYNC_SUFFIX_STRUCTS;
-			else if (quiet && (added === 0 || kept.bound + added * kept.each <= orderedBuildAt)) holds = true;
+			if (kept.refused !== null) holds = monotonicNow() - kept.at < kept.took * SYNC_REST;
+			else if (kept.bound <= orderedBuildAt) holds = kept.placed === rec.placed && kept.bound + added * kept.each <= orderedBuildAt;
 			else holds = added <= SYNC_SUFFIX_STRUCTS && monotonicNow() - kept.at < kept.took * SYNC_REST;
-			if (holds) return kept.vector;
+			if (holds) {
+				if (kept.refused !== null) return { pieces: false, refused: kept.refused, doc: null };
+				if (kept.vector === null) return AS_ONE_UPDATE;
+				if (!keep) return { pieces: true, refused: null, doc: null };
+				const doc = buildInOrder(history(), clientID, Infinity);
+				if (doc !== null) return { pieces: true, refused: null, doc };
+			}
 		}
 		const started = monotonicNow();
 		const grows = { most: 0, unanchored: 0 };
 		const bound = buildBound(rec.doc, grows);
 		const each = 2 * (grows.most + 1) + grows.unanchored / KEY_STEPS_PER_COMPARISON;
-		rec.bound = { value: bound, each, admitted: rec.admitted, placed: rec.placed };
-		let vector = null;
+		/** @type {Y.Doc | null} */
+		let doc = null;
+		let refused = null;
 		if (bound > orderedBuildAt) {
-			const bytes = rec.cachedEncoded ?? refreshExactBytes(rec, true).encoded;
+			const bytes = history();
 			const blank = new Y.Doc({ gc });
 			try {
-				const longAs = (limit) => analyzeUpdate(bytes, blank, { maxBuildComparisons: limit }, null, false, true, true).refusalCode === 'UPDATE_TOO_COMPLEX';
-				if (longAs(orderedBuildAt)) {
-					const built = { compared: 0 };
-					const doc = buildInOrder(bytes, blank.clientID, built);
-					if (doc !== null) {
-						try { doc.destroy(); } catch { /* ignore */ }
-						// The pieces have to be the shorter way of the two.
-						if (built.compared <= orderedBuildAt || longAs(built.compared)) vector = Y.encodeStateVector(rec.doc);
+				const count = (/** @type {number} */ limit) => analyzeUpdate(bytes, blank, { maxBuildComparisons: limit, countAll: true }, null, false, true, true);
+				if (count(orderedBuildAt).refusalCode === 'UPDATE_TOO_COMPLEX') {
+					/** @type {ReturnType<typeof analyzeUpdate> | null} */
+					let whole = null;
+					const asOne = () => {
+						whole = count(maxBuildComparisons);
+						return whole.refusalCode === 'UPDATE_TOO_COMPLEX' ? Infinity : whole.compared ?? 0;
+					};
+					doc = buildInOrder(bytes, clientID, asOne);
+					if (doc === null) {
+						if (whole === null) asOne();
+						const { refusalCode, actual } = /** @type {ReturnType<typeof analyzeUpdate>} */ (whole);
+						if (refusalCode === 'UPDATE_TOO_COMPLEX') refused = { limit: maxBuildComparisons, actual: /** @type {number} */ (actual) };
 					}
 				}
 			} finally {
@@ -5006,14 +5084,34 @@ export function createCrdtAuthority(options = {}) {
 			}
 		}
 		const at = monotonicNow();
-		rec.sync = { vector, bound, each, admitted: rec.admitted, placed: rec.placed, at, took: at - started };
-		return vector;
+		rec.order = {
+			vector: doc !== null ? Y.encodeStateVector(rec.doc) : null, refused, bound, each,
+			admitted: rec.admitted, placed: rec.placed, at, took: at - started
+		};
+		if (doc !== null && !keep) {
+			try { doc.destroy(); } catch { /* ignore */ }
+			doc = null;
+		}
+		return { pieces: rec.order.vector !== null, refused, doc };
+	}
+
+	/**
+	 * Up to which state a client that holds nothing cuts the document into the
+	 * pieces of `orderedPieces`, so that it does not build it in the order Yjs
+	 * takes for one update when that order is the long one. A client cannot
+	 * count, so the choice is made here (see `heldOrder`). What arrived since
+	 * it was made is not cut.
+	 * @param {TopicRecord} rec a loaded topic in which nothing waits
+	 * @returns {Uint8Array | null} a state vector, or null to build the document from one update
+	 */
+	function syncBase(rec) {
+		const order = heldOrder(rec, () => rec.cachedEncoded ?? refreshExactBytes(rec, true).encoded, rec.doc.clientID, false);
+		return order.pieces ? /** @type {NonNullable<TopicRecord['order']>} */ (rec.order).vector : null;
 	}
 
 	/**
 	 * What to do for an update that makes the authority build the integrated
-	 * history of a topic once more, as the exact staging path does. The
-	 * document is in memory, but that build costs what a load costs.
+	 * history of a topic once more, as the exact staging path does.
 	 * @param {TopicRecord} rec
 	 * @param {Uint8Array} bytes the history, as `staged` is about to get it
 	 * @param {Y.Doc} staged an empty document
@@ -5022,37 +5120,9 @@ export function createCrdtAuthority(options = {}) {
 	 */
 	function costlyBuild(rec, bytes, staged) {
 		if (rec.countedBuild === bytes) return null;
-		let structs = 0;
-		for (const list of rec.doc.store.clients.values()) structs += list.length;
-		if (structs ** 2 * 3 <= orderedBuildAt) return null;
-		// Most documents show in one pass over their lists that no order of a
-		// build takes long, and need no count. The pass costs more than the
-		// build of such a document, so its answer is kept as long as every
-		// item since went directly between its anchors (see `noteGrowth`).
-		let bound = rec.bound !== null && rec.bound.placed === rec.placed
-			? rec.bound.value + (rec.admitted - rec.bound.admitted) * rec.bound.each : Infinity;
-		if (bound > orderedBuildAt) {
-			const grows = { most: 0, unanchored: 0 };
-			bound = buildBound(rec.doc, grows);
-			rec.bound = {
-				value: bound, each: 2 * (grows.most + 1) + grows.unanchored / KEY_STEPS_PER_COMPARISON,
-				admitted: rec.admitted, placed: rec.placed
-			};
-		}
-		if (bound > orderedBuildAt &&
-			analyzeUpdate(bytes, staged, { maxBuildComparisons: orderedBuildAt }, null, false, true, true).refusalCode === 'UPDATE_TOO_COMPLEX') {
-			if (refusedBuilds.size > 0) {
-				const refusedAt = refusedBuilds.get(buildKey(maxBuildComparisons, bytes));
-				if (refusedAt !== undefined) return { limit: maxBuildComparisons, actual: refusedAt };
-			}
-			const built = buildInOrder(bytes, staged.clientID);
-			if (built !== null) return built;
-			const count = analyzeUpdate(bytes, staged, { maxBuildComparisons }, null, false, true, true);
-			if (count.refusalCode === 'UPDATE_TOO_COMPLEX') {
-				rememberRefusedBuild(maxBuildComparisons, bytes, count.actual);
-				return { limit: maxBuildComparisons, actual: count.actual };
-			}
-		}
+		const order = heldOrder(rec, () => bytes, staged.clientID, true);
+		if (order.refused !== null) return order.refused;
+		if (order.doc !== null) return order.doc;
 		rec.countedBuild = bytes;
 		return null;
 	}
@@ -5111,14 +5181,15 @@ export function createCrdtAuthority(options = {}) {
 
 	/**
 	 * Note what an admitted update can have added to the bound of
-	 * `buildBound`, for `costlyBuild`. An item that goes directly between its
+	 * `buildBound`, for `heldOrder`. An item that goes directly between its
 	 * anchors is walked past by what walks past its neighbours, so it adds no
-	 * more than `bound.each`. Anything else can add much more: an item that had
-	 * something between its anchors, content that waits, an update whose anchors
-	 * were changed, and whatever another instance sends, which is not placed
-	 * here before it is applied. After one of those the lists are read again.
+	 * more than `order.each`, and neither does a part that a delete cuts off
+	 * an item. Anything else can add much more: an item that had something
+	 * between its anchors, content that waits, an update whose anchors were
+	 * changed, and whatever another instance sends, which is not placed here
+	 * before it is applied. After one of those the lists are read again.
 	 * @param {TopicRecord} rec
-	 * @param {number} structs
+	 * @param {number} structs the structs of the update, and two for each range it deletes
 	 * @param {boolean} between
 	 */
 	function noteGrowth(rec, structs, between) {
@@ -5203,7 +5274,7 @@ export function createCrdtAuthority(options = {}) {
 		}
 		const minGrowthBytes = isAnchoredTextInsert(u8, rec.doc, textNote);
 		let analysis;
-		/** How many structs the update adds, and whether any of them can have had something between its anchors (see `noteGrowth`). */
+		/** How many parts the update can add to the lists, and whether any item of it can have had something between its anchors (see `noteGrowth`). */
 		let structs = 1;
 		let between = textNote.between;
 		if (minGrowthBytes > 0) {
@@ -5215,7 +5286,13 @@ export function createCrdtAuthority(options = {}) {
 				// the order of Yjs if it is not.
 				const uncounted = analyzeAndRepair(u8, rec.doc, clusterLimits, rec.knownRootTypes, true);
 				const { valid, noop, createsPending, extraDeletes, newRoots } = uncounted.analysis;
-				const built = valid && !noop && !createsPending && !extraDeletes ? buildInOrder(uncounted.bytes, rec.doc.clientID) : null;
+				/** @type {ReturnType<typeof analyzeAndRepair> | null} */
+				let whole = null;
+				const asOne = () => {
+					whole = analyzeAndRepair(u8, rec.doc, { ...clusterBuildLimits, countAll: true }, rec.knownRootTypes, true);
+					return whole.analysis.valid ? whole.analysis.compared ?? 0 : Infinity;
+				};
+				const built = valid && !noop && !createsPending && !extraDeletes ? buildInOrder(uncounted.bytes, rec.doc.clientID, asOne) : null;
 				if (built !== null) {
 					const next = measureDocument(built);
 					if (next.totalBytes > maxDocumentBytes) {
@@ -5237,10 +5314,12 @@ export function createCrdtAuthority(options = {}) {
 					recordAdmission(topic, rec, next.encoded, newRoots);
 					return { ok: true, applied: true, bytes: uncounted.bytes, code: null, documentBytes: next.totalBytes };
 				}
-				repaired = analyzeAndRepair(u8, rec.doc, clusterBuildLimits, rec.knownRootTypes, true);
+				if (whole === null) asOne();
+				repaired = /** @type {ReturnType<typeof analyzeAndRepair>} */ (whole);
 			}
 			({ analysis } = repaired);
-			structs = Math.max(analysis.numStructs, analysis.integrated ?? 0);
+			// A range of deletes can cut an item at both of its ends, and each part is walked past by itself.
+			structs = Math.max(analysis.numStructs, analysis.integrated ?? 0) + 2 * ((analysis.numDeleteRanges ?? 0) + (analysis.extraDeletes?.length ?? 0));
 			// Only a client update that stays as it came was placed item by item.
 			between = source !== 'client' || repaired.bytes !== norm.bytes || (analysis.walked ?? 0) > 0 ||
 				analysis.createsPending || analysis.covered != null;
@@ -5278,10 +5357,22 @@ export function createCrdtAuthority(options = {}) {
 		const keptStructsUpdate = keptStructs?.update ?? null;
 		const keptDeletes = store.pendingDs;
 		const holdsPending = keptStructs !== null || keptDeletes !== null;
-		const directEligible =
+		let directEligible =
 			!analysis.createsPending &&
 			!analysis.hasComplexDelete &&
 			!(holdsPending && analysis.touchesPending);
+		// The exact staging path builds the whole document again, and takes
+		// nothing for a document whose build is refused. Deleting a container
+		// is what makes such a document cheap again, so an update that only
+		// deletes goes directly there, charged for every item it reaches.
+		if (!directEligible && rec.order !== null && rec.order.refused !== null && analysis.numStructs === 0 &&
+			!analysis.createsPending && !holdsPending) {
+			const reached = cascadeOfDeletes(u8, rec.doc);
+			if (reached >= 0) {
+				analysis = { ...analysis, cascadeItems: reached };
+				directEligible = true;
+			}
+		}
 		if (directEligible) {
 			// A delete-only cascade never splits a descendant or introduces
 			// content. Charge each visited whole item for a potential new

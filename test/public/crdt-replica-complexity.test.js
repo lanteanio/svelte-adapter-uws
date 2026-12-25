@@ -81,8 +81,10 @@ describe('CRDT authority root lookups and document size checks', () => {
 			expect(admit(direct)).toEqual({ roots: 0, encodes: 0 });
 			expect(admit(parked)).toEqual({ roots: 0, encodes: 0 });
 			expect(admit(parked, 'DUPLICATE')).toEqual({ roots: 0, encodes: 0 });
-			// The authority walks the roots before and after an encode.
-			expect(admit(fill)).toEqual({ roots: 2 * 2 * count, encodes: 2 });
+			// The authority walks the roots before and after an encode, and once
+			// more to read the lists of a document with 296 structs or more
+			// before it builds that again.
+			expect(admit(fill)).toEqual({ roots: 2 * 2 * count + (count >= 296 ? count : 0), encodes: 2 });
 		} finally {
 			auth.destroy();
 			seed.destroy();

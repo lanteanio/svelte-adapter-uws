@@ -239,7 +239,8 @@ export interface CrdtAuthorityOptions {
 	 * update that makes the authority build the document it holds once more,
 	 * such as one that replaces a nested container. The limit is 256 times
 	 * what a client update gets by default. A larger value here raises it in
-	 * proportion, a smaller one does not lower it.
+	 * proportion, a smaller one does not lower it. From where a document is
+	 * built in pieces, 262,144 comparisons, does not depend on it.
 	 */
 	maxSamePositionInserts?: number;
 	/**

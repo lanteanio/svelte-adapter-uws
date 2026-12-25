@@ -24,11 +24,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a replica that holds nothing. A refused document is remembered by a digest of its bytes, so asking
   for it again costs nothing. Such a document has to be replaced, or opened
   with a larger `maxSamePositionInserts`; a smaller one does not lower the
-  limit. A server that held a slow document built all of it again as one
+  limit, and the point where pieces begin does not move with the option. The
+  pieces never take more than the order of Yjs: past 262,144 comparisons
+  that order is counted to the limit, and taken when it is the shorter one. A server that held a slow document built all of it again as one
   update for every update that replaced or deleted a nested container, however
   small. That build is counted and done in pieces in the same way now, and
   such an update is refused with `UPDATE_TOO_COMPLEX` when no order is short
-  enough. A client that holds nothing builds such a document in the same
+  enough. The refusal stays with the document for 64 times the time its
+  count took, whatever arrives, and is counted again after that. An update
+  that only deletes is still applied, so the list that makes a document
+  slow can be removed. Deletes cut items into parts, which count for what a
+  held document costs to build like items that arrive. A client that holds nothing builds such a document in the same
   pieces when the server says so with `authority.syncPieces`, see below. A client can still store a
   document that is slow in every order, which keeps a worker for a little
   more than a second when it is opened, and a client that holds part of a
