@@ -304,9 +304,12 @@ export async function createTestServer(options = {}) {
 			let subs;
 			try { subs = ws.getUserData()[WS_SUBSCRIPTIONS]; }
 			catch { closedWsAbortsT++; return false; }
-			if (!(subs instanceof Set) || !subs.has(topic)) return false;
-			try { ws.unsubscribe(topic); }
-			catch { closedWsAbortsT++; return false; }
+			const tracked = subs instanceof Set && subs.has(topic);
+			try {
+				if (!tracked && !ws.isSubscribed(topic)) return false;
+				ws.unsubscribe(topic);
+			} catch { closedWsAbortsT++; return false; }
+			if (!tracked) return true;
 			subs.delete(topic);
 			runUnsubscribeHook(handler, ws, topic, { platform: ws.getUserData()[WS_PLATFORM] });
 			return true;

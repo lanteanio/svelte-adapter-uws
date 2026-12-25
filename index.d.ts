@@ -1587,7 +1587,9 @@ export interface Platform {
 	 * Idempotent: returns `false` if the connection was not subscribed,
 	 * otherwise removes the subscription, decrements `totalSubscriptions`,
 	 * fires `hooks.ws.unsubscribe` (informational, not a gate - mirrors
-	 * the wire-level unsubscribe path), and returns `true`.
+	 * the wire-level unsubscribe path), and returns `true`. A topic the
+	 * connection joined with `ws.subscribe()` is removed as well, without
+	 * the hook: no subscribe hook ran for it.
 	 *
 	 * Closed-WS safe: returns `false` and bumps `platform.closedWsAborts`
 	 * if the socket has already closed.

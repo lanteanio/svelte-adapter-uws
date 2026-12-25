@@ -8,7 +8,7 @@
 // These tests verify both halves of that contract: platform.subscribe
 // runs the hook, ws.subscribe direct does not.
 
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 
 let uWS;
 try {
@@ -172,6 +172,29 @@ describeUWS('platform.subscribe / platform.unsubscribe', () => {
 		// Idempotent: a second unsubscribe is a no-op and does not refire the hook.
 		expect(server.platform.unsubscribe(capturedWs, 'feed')).toBe(false);
 		expect(unsubscribeCalls).toEqual(['feed']);
+
+		client.close();
+	});
+
+	it('platform.unsubscribe removes a topic joined with ws.subscribe, without the hook', async () => {
+		const { createTestServer } = await import('../testing.js');
+		let capturedWs = null;
+		const unsubscribeCalls = [];
+
+		server = await createTestServer({
+			handler: {
+				open(ws) { capturedWs = ws; ws.subscribe('direct'); },
+				unsubscribe(_ws, topic) { unsubscribeCalls.push(topic); }
+			}
+		});
+
+		const { ws: client } = await connectClient(server.wsUrl);
+		await vi.waitFor(() => expect(server.platform.subscribers('direct')).toBe(1));
+
+		expect(server.platform.unsubscribe(capturedWs, 'direct')).toBe(true);
+		expect(server.platform.subscribers('direct')).toBe(0);
+		expect(server.platform.unsubscribe(capturedWs, 'direct')).toBe(false);
+		expect(unsubscribeCalls).toEqual([]);
 
 		client.close();
 	});

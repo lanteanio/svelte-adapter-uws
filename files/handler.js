@@ -1400,7 +1400,8 @@ const platform = {
 	 * the topic, otherwise removes the subscription, decrements
 	 * `totalSubscriptions`, fires `hooks.ws.unsubscribe` (informational, not
 	 * a gate - mirrors the wire-level unsubscribe path), and returns
-	 * `true`.
+	 * `true`. A topic the connection joined with `ws.subscribe()` is
+	 * removed as well, without the hook: no subscribe hook ran for it.
 	 *
 	 * @param {import('uWebSockets.js').WebSocket<any>} ws
 	 * @param {string} topic
@@ -1415,9 +1416,12 @@ const platform = {
 		try { subs = ws.getUserData()[WS_SUBSCRIPTIONS]; }
 		catch { closedWsAborts++; return false; }
 		assert(subs instanceof Set, 'subs.shape-unsubscribe', null);
-		if (!subs.has(topic)) return false;
-		try { ws.unsubscribe(topic); }
-		catch { closedWsAborts++; return false; }
+		const tracked = subs.has(topic);
+		try {
+			if (!tracked && !ws.isSubscribed(topic)) return false;
+			ws.unsubscribe(topic);
+		} catch { closedWsAborts++; return false; }
+		if (!tracked) return true;
 		subs.delete(topic);
 		totalSubscriptions--;
 		assert(totalSubscriptions >= 0, 'subs.total-negative', { totalSubscriptions });

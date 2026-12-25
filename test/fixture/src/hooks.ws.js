@@ -56,6 +56,10 @@ export function message(ws, { data, platform }) {
 			msg.payload
 		);
 	}
+	if (msg.type === 'join') ws.subscribe(msg.topic);
+	if (msg.type === 'leave') {
+		platform.send(ws, 'test-topic', 'left', platform.unsubscribe(ws, msg.topic));
+	}
 	if (msg.type === 'cork-test') {
 		ws.cork(() => {
 			platform.send(ws, 'test-topic', 'corked', msg.payload);

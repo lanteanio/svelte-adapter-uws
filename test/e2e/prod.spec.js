@@ -719,6 +719,24 @@ test.describe('WebSocket pub/sub (production)', () => {
 		c2.close();
 	});
 
+	// A hook may join a connection with ws.subscribe instead of platform.subscribe.
+	test('platform.unsubscribe removes a topic joined with ws.subscribe', async () => {
+		const ws = await connectWs();
+		ws.send(JSON.stringify({ type: 'join', topic: 'room' }));
+		ws.send(JSON.stringify({ type: 'broadcast', topic: 'room', payload: 1 }));
+		await waitFor(ws, (m) => m.topic === 'room' && m.data === 1);
+		const seen = [];
+		ws.on('message', (raw) => seen.push(JSON.parse(raw.toString())));
+		ws.send(JSON.stringify({ type: 'leave', topic: 'room' }));
+		ws.send(JSON.stringify({ type: 'broadcast', topic: 'room', payload: 2 }));
+		ws.send(JSON.stringify({ type: 'leave', topic: 'room' }));
+		ws.send(JSON.stringify({ type: 'echo', payload: 'end' }));
+		await waitFor(ws, (m) => m.event === 'echo');
+		expect(seen.filter((m) => m.topic === 'room')).toEqual([]);
+		expect(seen.filter((m) => m.event === 'left').map((m) => m.data)).toEqual([true, false]);
+		ws.close();
+	});
+
 	test('unsubscribe stops delivery', async () => {
 		const client = await connectWs();
 		subscribe(client, 'unsub-prod');

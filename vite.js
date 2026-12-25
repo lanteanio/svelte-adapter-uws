@@ -430,8 +430,10 @@ export default function uws(options = {}) {
 			unsubscribe(ws, topic) {
 				const ud = ws.getUserData();
 				const subs = ud?.[WS_SUBSCRIPTIONS];
-				if (!(subs instanceof Set) || !subs.has(topic)) return false;
+				const tracked = subs instanceof Set && subs.has(topic);
+				if (!tracked && !ws.isSubscribed(topic)) return false;
 				ws.unsubscribe(topic);
+				if (!tracked) return true;
 				subs.delete(topic);
 				runUnsubscribeHook(subscriptionOwner(ws, this, getHandlers), ws, topic, { platform: ud[WS_PLATFORM] });
 				return true;
