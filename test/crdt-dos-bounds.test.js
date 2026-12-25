@@ -1354,6 +1354,39 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 			}
 		});
 
+		it('leaves a Node Buffer as it came, from a client and from the store', async () => {
+			const editor = new Y.Doc();
+			const text = editor.getText('t');
+			const first = captureUpdate(editor, () => text.insert(0, 'abcdefghij'.repeat(10)));
+			const deletes = captureUpdate(editor, () => { for (let i = 0; i < 20; i++) text.delete(i * 3, 1); });
+			const stored = Y.encodeStateAsUpdate(editor);
+			const textOf = (...updates) => {
+				const doc = new Y.Doc();
+				for (const update of updates) Y.applyUpdate(doc, update);
+				return doc.getText('t').toString();
+			};
+
+			const authority = createCrdtAuthority();
+			await authority.acquire('t');
+			authority.admitUpdate('t', Buffer.from(first));
+			const sent = Buffer.from(deletes);
+			const result = authority.admitUpdate('t', sent);
+			expect(result).toMatchObject({ ok: true, applied: true });
+			expect(sent.equals(deletes)).toBe(true);
+			expect(textOf(authority.diff('t'))).toBe(text.toString());
+			expect(textOf(first, result.bytes)).toBe(text.toString());
+			authority.destroy();
+
+			const cached = Buffer.from(stored);
+			for (let open = 0; open < 2; open++) {
+				const reader = createCrdtAuthority({ persist: { load: () => cached } });
+				await reader.acquire('t');
+				expect(textOf(reader.diff('t'))).toBe(text.toString());
+				expect(cached.equals(stored)).toBe(true);
+				reader.destroy();
+			}
+		});
+
 		it('keeps every value that waited, however many arrived one by one', async () => {
 			const [first, ...rest] = pushes(1000);
 			// Somebody else added a text behind the first value and wrote in it.
