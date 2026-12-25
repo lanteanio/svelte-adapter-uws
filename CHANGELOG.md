@@ -77,7 +77,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   an answer, at most once a minute. See the
   [migration guide](./docs/migrations/0.5-to-0.6.md#check-what-your-upgrade-hook-returns).
 - **BREAKING** `createSession` from `svelte-adapter-uws/plugins/session` now throws
-  at startup when `CLUSTER_WORKERS` has several workers serve requests. Each of
+  when `CLUSTER_WORKERS` has several workers serve requests. Each of
   them kept its own sessions, so a sign-out removed the session on one worker and
   the old token went on working on the others. Use `createDistributedSession` from
   svelte-adapter-uws-extensions, or pass `perWorker: true` for a cache in front of

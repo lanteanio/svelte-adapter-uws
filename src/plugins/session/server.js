@@ -31,7 +31,7 @@ const OPTION_KEYS = new Set(['ttl', 'maxEntries', 'perWorker']);
  *   pruning, the oldest entries are evicted regardless. Set higher if
  *   you genuinely have more than 10K concurrent sessions.
  * @property {boolean} [perWorker=false] - Keep one store in each worker of a
- *   multi-worker runtime instead of refusing to start there. A sign-in and a
+ *   multi-worker runtime instead of throwing there. A sign-in and a
  *   `delete` then reach only the worker that runs them, so use it only as a
  *   cache in front of a store that all workers share.
  */
@@ -103,8 +103,8 @@ export function createSession(options) {
 	// The entries live in this worker's memory. When several workers serve
 	// requests, a sign-in is unknown to the other ones, and delete() leaves the
 	// session alive on every worker that has seen it, where each get() extends
-	// it. Refusing at creation turns a sign-out that does not hold into a
-	// startup error with the fix in hand. Compute workers serve no requests.
+	// it. Refusing at creation turns a sign-out that does not hold into an
+	// error with the fix in hand. Compute workers serve no requests.
 	if (!perWorker && Number.isInteger(workerData?.ioWorkers) && workerData.ioWorkers > 1) {
 		throw new Error(
 			'session: the in-memory session store is per-worker, so in a multi-worker ' +
