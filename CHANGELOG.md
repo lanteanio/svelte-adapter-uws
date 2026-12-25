@@ -10,23 +10,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - A stored CRDT document could keep a worker busy for minutes every time it was
-  opened, although each update in it was cheap when it arrived: Yjs builds a
-  document in the order of its client ids and can compare each item of one
+  opened, although each update in it was cheap when it arrived: as one update
+  Yjs builds a document client by client and can compare each item of one
   client with every item of another. The authority now counts those
-  comparisons before it builds a stored document. Past 16,777,216, which is
-  1,024 times what a client update gets by default, `persist.load` is rejected
-  with `CrdtAuthorityError` `UPDATE_TOO_COMPLEX`, and so is the whole document
-  from another instance for a replica that holds nothing. A refused document
-  is remembered by a digest of its bytes, so asking for it again costs
-  nothing. Such a document has to be replaced, or opened with a larger
-  `maxSamePositionInserts`; a smaller one does not lower the limit. A server
-  that held such a document built all of it again for every update that
-  replaced or deleted a nested container, however small. Such an update is
-  refused with `UPDATE_TOO_COMPLEX` now when that build would pass
-  the same limit. A client can still store such a document, a browser that
-  opens it while a server holds it still compares all of it, and a document
-  just under the limit keeps a worker for about six seconds when it is loaded
-  and for about three with each such update.
+  comparisons before it builds a stored document. Past 1,048,576 it builds the
+  document in pieces, in an order that follows how the document was made.
+  That gives the same document for about what its updates cost when they
+  arrived: a document made to be slow and a busy guestbook of 12,000 entries
+  each open in 0.3 s in place of more than two. If that order takes more than
+  16,777,216 comparisons as well, which is 1,024 times what a client update
+  gets by default, `persist.load` is rejected with `CrdtAuthorityError`
+  `UPDATE_TOO_COMPLEX`. The whole document from another instance for a replica
+  that holds nothing is still built as one update and refused past the same
+  limit. A refused document is remembered by a digest of its bytes, so asking
+  for it again costs nothing. Such a document has to be replaced, or opened
+  with a larger `maxSamePositionInserts`; a smaller one does not lower the
+  limit. A server that held a slow document built all of it again as one
+  update for every update that replaced or deleted a nested container, however
+  small. That build is counted and done in pieces in the same way now, and
+  such an update is refused with `UPDATE_TOO_COMPLEX` when no order is short
+  enough. A client can still store a document that is slow in every order,
+  which keeps a worker for up to five seconds when it is opened, and a browser
+  that opens a slow document still builds it as one update.
 - Every way to publish now reaches exactly the connections that are on the
   topic, however they joined or left it, on all three servers.
   See [the socket methods](./docs/hooks.md).

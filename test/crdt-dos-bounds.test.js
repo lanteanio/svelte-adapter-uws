@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import { createCrdtAuthority, CrdtAuthorityError, features } from '../src/plugins/crdt/replica.js';
 
@@ -1586,6 +1586,37 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 			o.push(1);
 			v(0);
 		});
+		/**
+		 * `n` items of client 7 behind (5,0), and before them `m` of its own under an item of client 4.
+		 * Each of the `n` walks past the `m`, which Yjs has to build first in any order, so every
+		 * build of this compares n times m.
+		 */
+		const forced = (n, m) => [
+			rawUpdate((v, o) => { [1, 1, 4, 0].forEach(v); o.push(8 | 128); v(5); v(0); o.push(1, 126); v(0); }),
+			rawUpdate((v, o) => {
+				[1, m, 7, 0].forEach(v);
+				for (let i = 0; i < m; i++) {
+					const kind = i % 2 ? 4 : 8;
+					o.push(kind | 128);
+					if (i === 0) { v(4); v(0); } else { v(7); v(i - 1); }
+					o.push(1, kind === 4 ? 120 : 126);
+				}
+				v(0);
+			}),
+			rawUpdate((v, o) => {
+				[1, n, 7, m].forEach(v);
+				for (let i = 0; i < n; i++) { const kind = i % 2 ? 4 : 8; o.push(kind | 128); v(5); v(0); o.push(1, kind === 4 ? 120 : 126); }
+				v(0);
+			})
+		];
+		/** A document that takes Yjs more than the limit in any order. */
+		let costly;
+		beforeAll(() => {
+			const doc = new Y.Doc();
+			for (const update of [first, ...forced(4100, 4100)]) Y.applyUpdate(doc, update);
+			costly = Y.encodeStateAsUpdate(doc);
+			doc.destroy();
+		}, 60_000);
 		/** The stored document after these client updates, each of them cheap when it arrives. */
 		const storedAfter = async (updates) => {
 			const auth = createCrdtAuthority();
@@ -1603,9 +1634,7 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 		};
 
 		it('refuses a stored document that Yjs would build with more comparisons than 1,024 client updates get, and answers at once from then on', async () => {
-			// In the order of arrival the chain is compared with the fan once. A load
-			// builds the chain first, and each of the 3,000 fan items passes all of it.
-			const stored = await storedAfter([fan(3000), chain(6000)]);
+			const stored = costly;
 			const errors = [];
 			let loads = 0;
 			const auth = createCrdtAuthority({
@@ -1619,7 +1648,7 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 			expect(refusal.actual).toBeGreaterThan(LIMIT);
 			expect(errors).toEqual([['UPDATE_TOO_COMPLEX', 'load']]);
 			expect(auth.has('t')).toBe(false);
-			// The first answer takes a count of nearly seventeen million comparisons.
+			// The first answer takes a count of nearly seventeen million comparisons, twice.
 			for (const again of [await open(), await open(), await open()]) {
 				expect(again.result).toMatchObject({ code: 'UPDATE_TOO_COMPLEX', limit: LIMIT, actual: refusal.actual });
 				expect(again.ms).toBeLessThan(ms / 4);
@@ -1687,13 +1716,66 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 			auth.destroy();
 		}, 30_000);
 
-		it('refuses an update for which it would build a document it holds once more, when that takes as long as a refused load', async () => {
+		it('opens a document that takes Yjs long as one update, in an order of its own', async () => {
+			// In the order of arrival the chain is compared with the fan once. As one
+			// update Yjs builds the chain first, and each of the 3,000 fan items
+			// passes all of it: 18 million comparisons.
+			const attack = await storedAfter([fan(3000), chain(6000)]);
+			// 12,000 visitors of a guestbook, each with an entry in front of the first
+			// one it sees. Four in ten do not see the last one or two. As one update
+			// that is 20 million comparisons, and a few thousand as they arrived.
+			const book = new Y.Doc();
+			let seed = 4242;
+			const rnd = (k) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % k; };
+			const heads = [null];
+			const visitors = new Set();
+			while (visitors.size < 12000) visitors.add(1000 + rnd(1 << 30));
+			// In one transaction: Yjs reads the clocks of all clients for each one.
+			book.transact(() => {
+				for (const client of visitors) {
+					const head = heads[Math.max(0, heads.length - 1 - (rnd(100) < 43 ? 1 + rnd(2) : 0))];
+					Y.applyUpdate(book, rawUpdate((v, o) => {
+						[1, 1, client, 0].forEach(v);
+						if (head === null) o.push(8, 1, 1, 97);
+						else { o.push(8 | 64); v(head.client); v(head.clock); }
+						o.push(1, 126);
+						v(0);
+					}));
+					heads.push(book.getArray('a')._start.id);
+				}
+			});
+			for (const stored of [attack, Y.encodeStateAsUpdate(book)]) {
+				const auth = createCrdtAuthority({ persist: { load: () => stored } });
+				await auth.acquire('t');
+				expect(Buffer.compare(auth.diff('t'), stored)).toBe(0);
+				auth.destroy();
+			}
+			book.destroy();
+		}, 60_000);
+
+		it('builds a document it holds once more in that order, for an update that replaces a container', async () => {
 			const auth = createCrdtAuthority();
 			await auth.acquire('t');
-			for (const update of [first, fan(3020), chain(6020), box(0)]) expect(auth.admitUpdate('t', update).applied).toBe(true);
-			const held = auth.diff('t');
 			// Replacing a container takes the exact staging path, which builds the
-			// whole document again.
+			// whole document again: 18 million comparisons as one update.
+			for (const update of [first, fan(3020), chain(6020), box(0), box(1), box(2)]) expect(auth.admitUpdate('t', update).applied).toBe(true);
+			const held = auth.diff('t');
+			expect(Y.decodeUpdate(held).structs.some((st) => st.id.client === 77 && st.id.clock + st.length === 3)).toBe(true);
+			const reopened = createCrdtAuthority({ persist: { load: () => held } });
+			await reopened.acquire('t');
+			expect(Buffer.compare(reopened.diff('t'), held)).toBe(0);
+			auth.destroy();
+			reopened.destroy();
+		}, 60_000);
+
+		it('refuses an update for which it would build a document it holds once more, when no order of that is short enough', async () => {
+			const auth = createCrdtAuthority();
+			await auth.acquire('t');
+			expect(auth.admitUpdate('t', first).applied).toBe(true);
+			// From another instance, which a replica that holds something takes as it is.
+			expect(auth.admitUpdate('t', costly, { source: 'cluster' }).applied).toBe(true);
+			expect(auth.admitUpdate('t', box(0)).applied).toBe(true);
+			const held = auth.diff('t');
 			const replace = () => timed(() => auth.admitUpdate('t', box(1)));
 			const { result: refusal, ms } = await replace();
 			expect(refusal).toMatchObject({ ok: false, applied: false, code: 'UPDATE_TOO_COMPLEX', limit: LIMIT });
@@ -1717,7 +1799,7 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 			expect(replica.getMap('m').get('box')).toBeInstanceOf(Y.Map);
 			replica.destroy();
 			cheap.destroy();
-		}, 60_000);
+		}, 90_000);
 
 		it('builds a document of many structs that needs no comparison as before', async () => {
 			// 6,000 items one behind the other: every one goes directly between its anchors.

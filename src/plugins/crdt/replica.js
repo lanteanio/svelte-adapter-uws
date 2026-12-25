@@ -109,6 +109,14 @@ const MAX_SENT_WAITING_STRUCTS = 4 * MAX_WAITING_STRUCTS;
  */
 const LOAD_COMPARISON_UPDATES = 1024;
 /**
+ * The share of that limit from which a document is built in an order of the
+ * authority's own instead of the one Yjs takes for an update (see
+ * `orderedPieces`): 1,048,576 comparisons by default, a quarter of a second.
+ */
+const ORDERED_BUILD_SHARE = 16;
+/** Structs of several clients that go into one piece of such a build. Yjs takes its own order for them. */
+const ORDERED_PIECE_STRUCTS = 64;
+/**
  * How many values of a map key Yjs follows in the time of one comparison. For
  * a value without a left anchor it goes from the last value of its key to the
  * first one, and once more to link it, without comparing anything. A step
@@ -733,7 +741,7 @@ function scanContentDocOpts(u8, state) {
 
 /**
  * Per-source admission ceilings, fixed for an authority's lifetime.
- * @typedef {{ maxRootTypes?: number, maxSubdocuments?: number, maxSamePositionInserts?: number, maxUpdateStructs?: number, maxUpdateCopies?: number, maxWaitingStructs?: number, maxDepth?: number, maxBuildComparisons?: number }} AdmissionLimits
+ * @typedef {{ maxRootTypes?: number, maxSubdocuments?: number, maxSamePositionInserts?: number, maxUpdateStructs?: number, maxUpdateCopies?: number, maxWaitingStructs?: number, maxDepth?: number, maxBuildComparisons?: number, countAll?: boolean }} AdmissionLimits
  */
 
 /**
@@ -1344,6 +1352,164 @@ function getDocItem(doc, id) {
 	if (id.clock >= last.id.clock + last.length) return null;
 	const st = existing[Y.findIndexSS(existing, id.clock)];
 	return st instanceof Y.Item ? st : null;
+}
+
+/**
+ * A whole document as updates to apply one after the other, or null if this one
+ * cannot be cut that way.
+ *
+ * Yjs ends with the same document whatever order its structs arrive in, but
+ * what it compares on the way depends on that order. As one update it builds
+ * client by client, highest id first, and an item can then find everything
+ * between its anchors that was put there after it was made. Editors paid
+ * nothing like that, because each item arrived before most of what stands
+ * beside it now.
+ *
+ * The pieces follow an order that can be read from the structs alone. Each
+ * struct gets a depth, which is how many left anchors lie above it, or the
+ * depth of anything it needs if that is deeper, and a chain, which is one more
+ * than the longest chain of structs it needs: its anchors, its parent and the
+ * struct before it of its client. Sorted by depth, then by chain, no struct
+ * comes before one it needs, the items that share a left anchor come before
+ * what stands behind any of them, and those in the order they were made. A run
+ * of one client in that order is one piece, and so are up to
+ * `ORDERED_PIECE_STRUCTS` structs of several clients.
+ *
+ * It is a rule of thumb: a document can be made so that this order is the
+ * costly one. Whoever builds by it still counts.
+ * @param {Uint8Array} bytes an update without deletes that waits for nothing
+ * @returns {Uint8Array[] | null}
+ */
+function orderedPieces(bytes) {
+	let structs;
+	try {
+		({ structs } = Y.decodeUpdate(bytes));
+	} catch {
+		return null;
+	}
+	/** @type {Map<number, Array<Y.Item | Y.GC>>} */
+	const byClient = new Map();
+	for (const st of structs) {
+		// A gap means that something waits, and a subdocument is made when it is read.
+		if (st instanceof Y.Skip || (st instanceof Y.Item && st.content instanceof Y.ContentDoc)) return null;
+		const list = byClient.get(st.id.client);
+		if (list === undefined) byClient.set(st.id.client, [st]);
+		else list.push(st);
+	}
+	const n = structs.length;
+	/** @type {Map<Y.Item | Y.GC, number>} */
+	const indexOf = new Map();
+	/** The struct before each one of its client, or -1. */
+	const before = new Int32Array(n);
+	for (const list of byClient.values()) for (let i = 0; i < list.length; i++) {
+		before[indexOf.size] = i === 0 ? -1 : indexOf.size - 1;
+		indexOf.set(list[i], indexOf.size);
+	}
+	const all = [...indexOf.keys()];
+	/** @param {Y.ID | null} id @returns {number} the struct with that unit, or -1 */
+	const find = (id) => {
+		const list = id === null ? undefined : byClient.get(id.client);
+		if (list === undefined) return -1;
+		let lo = 0;
+		let hi = list.length - 1;
+		while (lo <= hi) {
+			const mid = (lo + hi) >> 1;
+			const st = list[mid];
+			if (id.clock < st.id.clock) hi = mid - 1;
+			else if (id.clock >= st.id.clock + st.length) lo = mid + 1;
+			else return /** @type {number} */ (indexOf.get(st));
+		}
+		return -1;
+	};
+	/** What each struct needs: the one above it first, then its right anchor. */
+	const above = new Int32Array(n).fill(-1);
+	const right = new Int32Array(n).fill(-1);
+	for (let i = 0; i < n; i++) {
+		const st = all[i];
+		if (!(st instanceof Y.Item)) continue;
+		above[i] = st.origin !== null ? find(st.origin) : st.parent instanceof Y.ID ? find(st.parent) : -1;
+		right[i] = find(st.rightOrigin);
+		// An item that names itself is malformed, and never gets here.
+		if (above[i] === i) above[i] = -1;
+		if (right[i] === i) right[i] = -1;
+	}
+	const own = new Int32Array(n);
+	const depth = new Int32Array(n);
+	const chain = new Int32Array(n);
+	/** 1 while a struct waits for what it needs, 2 once it has its numbers. */
+	const state = new Uint8Array(n);
+	const stack = [];
+	for (let start = 0; start < n; start++) {
+		if (state[start] === 2) continue;
+		stack.push(start);
+		while (stack.length > 0) {
+			const i = stack[stack.length - 1];
+			if (state[i] === 2) {
+				stack.pop();
+				continue;
+			}
+			const needs = [before[i], above[i], right[i]];
+			let open = false;
+			for (const need of needs) if (need >= 0 && state[need] !== 2) {
+				// Two structs that need each other cannot be built by anybody.
+				if (state[need] === 1) return null;
+				stack.push(need);
+				open = true;
+			}
+			if (open) {
+				state[i] = 1;
+				continue;
+			}
+			own[i] = above[i] >= 0 ? own[above[i]] + 1 : 1;
+			let deepest = own[i];
+			let longest = 1;
+			for (const need of needs) if (need >= 0) {
+				if (depth[need] > deepest) deepest = depth[need];
+				if (chain[need] >= longest) longest = chain[need] + 1;
+			}
+			depth[i] = deepest;
+			chain[i] = longest;
+			state[i] = 2;
+			stack.pop();
+		}
+	}
+	const order = Array.from({ length: n }, (_, i) => i).sort((a, b) =>
+		depth[a] - depth[b] || chain[a] - chain[b] || all[b].id.client - all[a].id.client || all[a].id.clock - all[b].id.clock);
+	const pieces = [];
+	/** @type {Array<Y.Item | Y.GC>} */
+	let piece = [];
+	let mixed = false;
+	const close = () => {
+		/** @type {Map<number, Array<Y.Item | Y.GC>>} */
+		const sections = new Map();
+		for (const st of piece) {
+			const list = sections.get(st.id.client);
+			if (list === undefined) sections.set(st.id.client, [st]);
+			else list.push(st);
+		}
+		const encoder = new Y.UpdateEncoderV1();
+		encoder.writeLen(sections.size);
+		for (const [client, list] of [...sections].sort((a, b) => b[0] - a[0])) {
+			encoder.writeLen(list.length);
+			encoder.writeClient(client);
+			encoder.writeLen(list[0].id.clock);
+			for (const st of list) st.write(encoder, 0);
+		}
+		encoder.writeLen(0);
+		pieces.push(encoder.toUint8Array());
+		piece = [];
+		mixed = false;
+	};
+	for (const i of order) {
+		const st = all[i];
+		if (piece.length > 0 && piece[piece.length - 1].id.client !== st.id.client) {
+			if (piece.length >= ORDERED_PIECE_STRUCTS) close();
+			else mixed = true;
+		} else if (mixed && piece.length >= ORDERED_PIECE_STRUCTS) close();
+		piece.push(st);
+	}
+	if (piece.length > 0) close();
+	return pieces;
 }
 
 /**
@@ -2667,6 +2833,7 @@ function analyzeDeleteOnly(u8, doc, maxCopies) {
  *   hasComplexDelete: boolean,
  *   cascadeItems?: number,
  *   numStructs: number,
+ *   compared?: number,
  *   numDeleteRanges: number,
  *   manyDeletes?: boolean,
  *   deleteBytes?: Uint8Array,
@@ -2719,7 +2886,9 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 	// that order. With n structs there are at most 3n items to compare each of
 	// them with, so a small document needs no count.
 	const maxBuild = accepted ? limits?.maxBuildComparisons ?? Infinity : Infinity;
-	const measured = decoded.structs.length ** 2 * 3 > maxBuild;
+	// A piece of a document that is built in pieces can be compared with all
+	// of the document so far, however small it is.
+	const measured = limits?.countAll === true || decoded.structs.length ** 2 * 3 > maxBuild;
 	/** Comparisons counted for the build, and whether the count is still running. */
 	let built = 0;
 	let counts = measured;
@@ -3700,6 +3869,7 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 		hasComplexDelete,
 		cascadeItems,
 		numStructs: decoded.structs.length,
+		compared: built,
 		numDeleteRanges: numDeleteRanges + implicitOverwriteCount,
 		manyDeletes: numDeleteRanges > FEW_PLACES,
 		minGrowthBytes: numDeleteRanges === 0 && implicitOverwriteCount === 0 ? minGrowthBytes : 0,
@@ -4076,6 +4246,7 @@ export function createCrdtAuthority(options = {}) {
 	// A stricter budget for client updates must not close documents that open
 	// with the default one.
 	const maxBuildComparisons = Math.max(maxSamePositionInserts, DEFAULT_MAX_SAME_POSITION_INSERTS) * 64 * LOAD_COMPARISON_UPDATES;
+	const orderedBuildAt = maxBuildComparisons / ORDERED_BUILD_SHARE;
 	// The whole document from another instance, for a replica that holds nothing.
 	const clusterBuildLimits = Object.freeze({ ...clusterLimits, maxBuildComparisons });
 	let destroyed = false;
@@ -4538,8 +4709,25 @@ export function createCrdtAuthority(options = {}) {
 						);
 					}
 					// Whatever was accepted once has to open again, unless the build
-					// alone would keep this process from everything else.
-					const { bytes, analysis: loadAnalysis } = analyzeAndRepair(norm.bytes, rec.doc, { maxRootTypes, maxBuildComparisons }, rec.knownRootTypes, true);
+					// alone would keep this process from everything else. A document
+					// that takes Yjs long as one update is built in pieces, in an
+					// order that follows how it was made. If that is no shorter, the
+					// limit decides for the order of Yjs.
+					let { bytes, analysis: loadAnalysis } = analyzeAndRepair(norm.bytes, rec.doc, { maxRootTypes, maxBuildComparisons: orderedBuildAt }, rec.knownRootTypes, true);
+					let built = false;
+					if (!loadAnalysis.valid && loadAnalysis.refusalCode === 'UPDATE_TOO_COMPLEX') {
+						const uncounted = analyzeAndRepair(norm.bytes, rec.doc, { maxRootTypes }, rec.knownRootTypes, true);
+						const inOrder = uncounted.analysis.valid && !uncounted.analysis.noop && !uncounted.analysis.createsPending
+							? buildInOrder(uncounted.bytes, rec.doc.clientID) : null;
+						if (inOrder !== null) {
+							try { rec.doc.destroy(); } catch { /* ignore */ }
+							rec.doc = inOrder;
+							({ bytes, analysis: loadAnalysis } = uncounted);
+							built = true;
+						} else {
+							({ bytes, analysis: loadAnalysis } = analyzeAndRepair(norm.bytes, rec.doc, { maxRootTypes, maxBuildComparisons }, rec.knownRootTypes, true));
+						}
+					}
 					if (!loadAnalysis.valid) {
 						if (loadAnalysis.refusalCode === 'ROOT_TYPES_LIMIT_EXCEEDED') {
 							throw new CrdtAuthorityError(
@@ -4562,7 +4750,7 @@ export function createCrdtAuthority(options = {}) {
 						);
 					}
 					try {
-						applyAnalyzed(rec.doc, bytes, loadAnalysis);
+						if (!built) applyAnalyzed(rec.doc, bytes, loadAnalysis);
 					} catch {
 						throw new CrdtAuthorityError(
 							'MALFORMED_UPDATE',
@@ -4750,34 +4938,78 @@ export function createCrdtAuthority(options = {}) {
 	}
 
 	/**
-	 * Whether Yjs would compare too much to build the integrated history of a
-	 * topic once more, as an update that needs the exact staging path makes it
-	 * do. The document is in memory, but that build costs what a load costs.
-	 * Counted once for each state of the document.
+	 * Build a whole document in the order of `orderedPieces`, and count on the
+	 * way what Yjs compares for it.
+	 * @param {Uint8Array} bytes the document, valid and with nothing that waits
+	 * @param {number} clientID for the new replica
+	 * @returns {Y.Doc | null} null if it cannot be cut into pieces, or takes more than a load may take in this order as well
+	 */
+	function buildInOrder(bytes, clientID) {
+		const pieces = orderedPieces(rewriteFrame(bytes, { deletes: false }));
+		if (pieces === null) return null;
+		const deletes = rewriteFrame(bytes, { keep: () => false });
+		const built = new Y.Doc({ gc });
+		built.clientID = clientID;
+		let compared = 0;
+		let done = false;
+		try {
+			Y.transact(built, (transaction) => {
+				try {
+					for (const piece of pieces) {
+						const count = analyzeUpdate(piece, built, { maxBuildComparisons: maxBuildComparisons - compared, countAll: true }, null, false, true, true, true);
+						if (!count.valid || count.createsPending) return;
+						compared += count.compared;
+						Y.applyUpdate(built, piece, REMOTE_ORIGIN);
+					}
+					if (deletes.length > EMPTY_DOC_ENCODED_BYTES) applyInParts(transaction, deletes, null);
+					done = true;
+				} finally {
+					// As in `applyAndDetectChange`.
+					for (const type of transaction.changed.keys()) {
+						if (type._item === null) continue;
+						built.on('beforeObserverCalls', suppressNestedEvents);
+						break;
+					}
+				}
+			}, REMOTE_ORIGIN);
+		} catch {
+			done = false;
+		}
+		if (done && built.store.pendingStructs === null && built.store.pendingDs === null) return built;
+		try { built.destroy(); } catch { /* ignore */ }
+		return null;
+	}
+
+	/**
+	 * What to do for an update that makes the authority build the integrated
+	 * history of a topic once more, as the exact staging path does. The
+	 * document is in memory, but that build costs what a load costs.
 	 * @param {TopicRecord} rec
 	 * @param {Uint8Array} bytes the history, as `staged` is about to get it
 	 * @param {Y.Doc} staged an empty document
-	 * @returns {{ limit: number, actual: number } | null}
+	 * @returns {{ limit: number, actual: number } | Y.Doc | null} null to build it as one update, the document
+	 *   if that would take long and it was built in another order, or the refusal if no order is short enough
 	 */
-	function buildRefusal(rec, bytes, staged) {
+	function costlyBuild(rec, bytes, staged) {
 		if (rec.countedBuild === bytes) return null;
 		let structs = 0;
 		for (const list of rec.doc.store.clients.values()) structs += list.length;
-		if (structs ** 2 * 3 <= maxBuildComparisons) return null;
+		if (structs ** 2 * 3 <= orderedBuildAt) return null;
 		// Most documents show in one pass over their lists that no order of a
-		// build comes near the limit, and need no count.
-		if (buildBound(rec.doc) <= maxBuildComparisons) {
-			rec.countedBuild = bytes;
-			return null;
-		}
-		if (refusedBuilds.size > 0) {
-			const refusedAt = refusedBuilds.get(buildKey(maxBuildComparisons, bytes));
-			if (refusedAt !== undefined) return { limit: maxBuildComparisons, actual: refusedAt };
-		}
-		const count = analyzeUpdate(bytes, staged, { maxBuildComparisons }, null, false, true, true);
-		if (count.refusalCode === 'UPDATE_TOO_COMPLEX') {
-			rememberRefusedBuild(maxBuildComparisons, bytes, count.actual);
-			return { limit: maxBuildComparisons, actual: count.actual };
+		// build takes long, and need no count.
+		if (buildBound(rec.doc) > orderedBuildAt &&
+			analyzeUpdate(bytes, staged, { maxBuildComparisons: orderedBuildAt }, null, false, true, true).refusalCode === 'UPDATE_TOO_COMPLEX') {
+			if (refusedBuilds.size > 0) {
+				const refusedAt = refusedBuilds.get(buildKey(maxBuildComparisons, bytes));
+				if (refusedAt !== undefined) return { limit: maxBuildComparisons, actual: refusedAt };
+			}
+			const built = buildInOrder(bytes, staged.clientID);
+			if (built !== null) return built;
+			const count = analyzeUpdate(bytes, staged, { maxBuildComparisons }, null, false, true, true);
+			if (count.refusalCode === 'UPDATE_TOO_COMPLEX') {
+				rememberRefusedBuild(maxBuildComparisons, bytes, count.actual);
+				return { limit: maxBuildComparisons, actual: count.actual };
+			}
 		}
 		rec.countedBuild = bytes;
 		return null;
@@ -5091,7 +5323,7 @@ export function createCrdtAuthority(options = {}) {
 		// on cascading/complex deletes. Verify exact post-merge encoded + pending
 		// bytes on an isolated replica BEFORE committing, reusing any cached
 		// canonical snapshot across consecutive refusals until rec.doc mutates.
-		const staged = new Y.Doc({ gc });
+		let staged = new Y.Doc({ gc });
 		staged.clientID = rec.doc.clientID;
 		let committed = false;
 		try {
@@ -5102,9 +5334,13 @@ export function createCrdtAuthority(options = {}) {
 				// `rec.doc` untouched on refusal or error.
 				if (rec.doc.store.clients.size > 0) {
 					const history = encodeIntegrated(rec.doc);
-					const tooLong = buildRefusal(rec, history, staged);
-					if (tooLong !== null) return { ok: false, applied: false, bytes: null, code: 'UPDATE_TOO_COMPLEX', ...tooLong, documentBytes: reportedBytes };
-					applyAndDetectChange(staged, history);
+					const costly = costlyBuild(rec, history, staged);
+					if (costly instanceof Y.Doc) {
+						staged.destroy();
+						staged = costly;
+					} else if (costly !== null) {
+						return { ok: false, applied: false, bytes: null, code: 'UPDATE_TOO_COMPLEX', ...costly, documentBytes: reportedBytes };
+					} else applyAndDetectChange(staged, history);
 				}
 				if (rec.doc.store.pendingStructs) {
 					staged.store.pendingStructs = {
@@ -5121,9 +5357,13 @@ export function createCrdtAuthority(options = {}) {
 				if (snap === null) {
 					snap = refreshExactBytes(rec, true).encoded;
 				}
-				const tooLong = buildRefusal(rec, snap, staged);
-				if (tooLong !== null) return { ok: false, applied: false, bytes: null, code: 'UPDATE_TOO_COMPLEX', ...tooLong, documentBytes: reportedBytes };
-				applyAndDetectChange(staged, snap);
+				const costly = costlyBuild(rec, snap, staged);
+				if (costly instanceof Y.Doc) {
+					staged.destroy();
+					staged = costly;
+				} else if (costly !== null) {
+					return { ok: false, applied: false, bytes: null, code: 'UPDATE_TOO_COMPLEX', ...costly, documentBytes: reportedBytes };
+				} else applyAndDetectChange(staged, snap);
 			}
 			// Out-of-order structs and deletes are durable state too, even
 			// before their missing predecessors let a transaction integrate them.

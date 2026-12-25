@@ -231,14 +231,16 @@ export interface CrdtAuthorityOptions {
 	 * neighbours at their place as anchors.
 	 * No client update is refused for it. Positive safe integer, or `Infinity`
 	 * for no limit. Default 256. An update with `source: 'cluster'` and a stored
-	 * document keep their anchors. A document that would take more than
-	 * 16,777,216 comparisons to build from nothing is refused with
-	 * `UPDATE_TOO_COMPLEX`: by `persist.load`, and from another instance when
-	 * the replica holds nothing. So is a client update for which the authority
-	 * would have to build the document it holds once more, such as one that
-	 * replaces a nested container. That is 1,024 times what a client update
-	 * gets by default. A larger value here raises that limit in proportion, a
-	 * smaller one does not lower it.
+	 * document keep their anchors. A document that takes Yjs long to build as
+	 * one update is built in pieces, in an order that follows how it was made.
+	 * One that would take more than 16,777,216 comparisons in that order and
+	 * as one update is refused with `UPDATE_TOO_COMPLEX`: by `persist.load`,
+	 * and for a client update that makes the authority build the document it
+	 * holds once more, such as one that replaces a nested container. From
+	 * another instance, when the replica holds nothing, only the build as one
+	 * update counts. The limit is 1,024 times what a client update gets by
+	 * default. A larger value here raises it in proportion, a smaller one does
+	 * not lower it.
 	 */
 	maxSamePositionInserts?: number;
 	/**
