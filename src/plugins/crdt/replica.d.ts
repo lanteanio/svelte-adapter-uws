@@ -234,8 +234,10 @@ export interface CrdtAuthorityOptions {
 	 * document keep their anchors. A document that would take more than
 	 * 16,777,216 comparisons to build from nothing is refused with
 	 * `UPDATE_TOO_COMPLEX`: by `persist.load`, and from another instance when
-	 * the replica holds nothing. That is 1,024 times what a client update gets
-	 * by default. A larger value here raises that limit in proportion, a
+	 * the replica holds nothing. So is a client update for which the authority
+	 * would have to build the document it holds once more, such as one that
+	 * replaces a nested container. That is 1,024 times what a client update
+	 * gets by default. A larger value here raises that limit in proportion, a
 	 * smaller one does not lower it.
 	 */
 	maxSamePositionInserts?: number;

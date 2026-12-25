@@ -1578,6 +1578,14 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 			[1, 5, 1].forEach(v); o.push(8 | 128); v(5); v(0); o.push(1, 126);
 			v(0);
 		});
+		/** A new `Y.Map` as the value of key "box" in the root map "m": the first value, or the one that replaces the value at `clock - 1`. */
+		const box = (clock) => rawUpdate((v, o) => {
+			[1, 1, 77, clock].forEach(v);
+			if (clock === 0) o.push(7 | 32, 1, 1, 109, 3, 98, 111, 120);
+			else { o.push(7 | 128); v(77); v(clock - 1); }
+			o.push(1);
+			v(0);
+		});
 		/** The stored document after these client updates, each of them cheap when it arrives. */
 		const storedAfter = async (updates) => {
 			const auth = createCrdtAuthority();
@@ -1678,6 +1686,38 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 			replica.destroy();
 			auth.destroy();
 		}, 30_000);
+
+		it('refuses an update for which it would build a document it holds once more, when that takes as long as a refused load', async () => {
+			const auth = createCrdtAuthority();
+			await auth.acquire('t');
+			for (const update of [first, fan(3020), chain(6020), box(0)]) expect(auth.admitUpdate('t', update).applied).toBe(true);
+			const held = auth.diff('t');
+			// Replacing a container takes the exact staging path, which builds the
+			// whole document again.
+			const replace = () => timed(() => auth.admitUpdate('t', box(1)));
+			const { result: refusal, ms } = await replace();
+			expect(refusal).toMatchObject({ ok: false, applied: false, code: 'UPDATE_TOO_COMPLEX', limit: LIMIT });
+			expect(refusal.actual).toBeGreaterThan(LIMIT);
+			for (const again of [await replace(), await replace()]) {
+				expect(again.result).toMatchObject({ ok: false, code: 'UPDATE_TOO_COMPLEX', actual: refusal.actual });
+				expect(again.ms).toBeLessThan(ms / 4);
+			}
+			expect(Buffer.compare(auth.diff('t'), held)).toBe(0);
+			// What needs no second build is taken as before.
+			const typed = rawUpdate((v, o) => { [1, 1, 78, 0].forEach(v); o.push(4, 1, 1, 122, 1, 120); v(0); });
+			expect(auth.admitUpdate('t', typed).applied).toBe(true);
+			auth.destroy();
+
+			// A document of as many structs that is cheap to build takes the same edits.
+			const cheap = createCrdtAuthority();
+			await cheap.acquire('t');
+			for (const update of [first, chain(6020), fan(20), box(0), box(1), box(2)]) expect(cheap.admitUpdate('t', update).applied).toBe(true);
+			const replica = new Y.Doc();
+			Y.applyUpdate(replica, cheap.diff('t'));
+			expect(replica.getMap('m').get('box')).toBeInstanceOf(Y.Map);
+			replica.destroy();
+			cheap.destroy();
+		}, 60_000);
 
 		it('builds a document of many structs that needs no comparison as before', async () => {
 			// 6,000 items one behind the other: every one goes directly between its anchors.

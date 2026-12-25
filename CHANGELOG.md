@@ -19,10 +19,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from another instance for a replica that holds nothing. A refused document
   is remembered by a digest of its bytes, so asking for it again costs
   nothing. Such a document has to be replaced, or opened with a larger
-  `maxSamePositionInserts`; a smaller one does not lower the limit. A client
-  can still store such a document, a browser that opens it while a server
-  holds it still compares all of it, and a document just under the limit
-  keeps a worker for about six seconds when it is loaded.
+  `maxSamePositionInserts`; a smaller one does not lower the limit. A server
+  that held such a document built all of it again for every update that
+  replaced or deleted a nested container, however small. Such an update is
+  refused with `UPDATE_TOO_COMPLEX` now when that build would pass
+  the same limit. A client can still store such a document, a browser that
+  opens it while a server holds it still compares all of it, and a document
+  just under the limit keeps a worker for about six seconds when it is loaded
+  and for about three with each such update.
 - Every way to publish now reaches exactly the connections that are on the
   topic, however they joined or left it, on all three servers.
   See [the socket methods](./docs/hooks.md).
