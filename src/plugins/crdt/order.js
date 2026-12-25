@@ -35,7 +35,7 @@ const ORDERED_PIECE_STRUCTS = 64;
  *
  * It is a rule of thumb: a document can be made so that this order is the
  * costly one. Whoever builds by it still counts, and a client only cuts what
- * its server counted (`authority.syncPieces`).
+ * its server counted (`pieces` in `authority.answerSync`).
  *
  * With `vector` only the structs that begin before it are cut. The others
  * arrived after the server had counted, and go into the last piece as they

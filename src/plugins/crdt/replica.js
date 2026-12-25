@@ -176,8 +176,7 @@ const EMPTY_STATE_VECTOR = Uint8Array.of(0);
 export const features = /* @__PURE__ */ Object.freeze({
 	documentBudget: true,
 	rootTypesLimit: true,
-	samePositionInsertLimit: true,
-	syncPieces: true
+	samePositionInsertLimit: true
 });
 
 /**
@@ -5727,15 +5726,23 @@ export function createCrdtAuthority(options = {}) {
 		 * The answer to a sync request, in v2 when the client reads it, asks for
 		 * the whole document and gets it in fewer bytes, else in v1. The client
 		 * needs `format` to read `diff`.
+		 *
+		 * `pieces` comes along when Yjs would take long to build that document
+		 * from one update, and less long in pieces. It is the state vector up to
+		 * which the client cuts `diff` with `orderedPieces`. `diff` is v1 then,
+		 * as it is without `pieces`.
 		 * @param {string} topic
 		 * @param {Uint8Array | number[] | null | undefined} stateVector
 		 * @param {boolean} readsV2 what `connectionAcceptsCrdtV2(ws)` says
-		 * @returns {{ format: 1 | 2, diff: Uint8Array | null }}
+		 * @returns {{ format: 1 | 2, diff: Uint8Array | null, pieces?: Uint8Array }}
 		 */
 		answerSync(topic, stateVector, readsV2) {
 			const rec = topics.get(topic);
-			if (readsV2 && stateVector?.length === 1 && stateVector[0] === 0 && rec?.loaded &&
-				!rec.doc.store.pendingStructs && !rec.doc.store.pendingDs) {
+			const whole = stateVector?.length === 1 && stateVector[0] === 0 && rec?.loaded &&
+				!rec.doc.store.pendingStructs && !rec.doc.store.pendingDs;
+			const pieces = whole ? syncBase(rec) : null;
+			if (pieces !== null) return { format: 1, diff: authority.diff(topic, stateVector), pieces };
+			if (whole && readsV2) {
 				const v1Bytes = rec.docBytesExact ? rec.encodedBytes : refreshExactBytes(rec).encodedBytes;
 				if (v1Bytes >= rec.v2FromBytes) {
 					const bytes = encodeWholeV2(rec.doc);
@@ -5745,23 +5752,6 @@ export function createCrdtAuthority(options = {}) {
 				}
 			}
 			return { format: 1, diff: authority.diff(topic, stateVector) };
-		},
-
-		/**
-		 * Whether a client that holds nothing should build the document in
-		 * pieces, because Yjs would take long to build it from one update and
-		 * less long that way: the state vector up to which it cuts the answer
-		 * with `orderedPieces`, or null. The answer itself stays what `diff`
-		 * gives, in v1. Null for every other sync.
-		 * @param {string} topic
-		 * @param {Uint8Array | number[] | null | undefined} stateVector
-		 * @returns {Uint8Array | null}
-		 */
-		syncPieces(topic, stateVector) {
-			const rec = topics.get(topic);
-			if (!rec?.loaded || !(stateVector?.length === 1 && stateVector[0] === 0)) return null;
-			if (rec.doc.store.pendingStructs || rec.doc.store.pendingDs) return null;
-			return syncBase(rec);
 		},
 
 		/**

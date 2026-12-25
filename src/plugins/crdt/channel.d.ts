@@ -28,10 +28,10 @@ export interface CrdtChannelTransport {
 		/** The Yjs update format of `diff`, both from `authority.answerSync`. Left out it is 1. */
 		format?: 1 | 2;
 		/**
-		 * What `authority.syncPieces` gave for this request: the state vector
-		 * up to which the channel cuts a v1 `diff` into several updates before
-		 * it applies them, for a document that Yjs takes long to build from
-		 * one. Left out or null, `diff` goes in as it is.
+		 * From `authority.answerSync`, for a document that Yjs takes long to
+		 * build from one update: the state vector up to which the channel cuts
+		 * a v1 `diff` into several updates before it applies them. Left out or
+		 * null, `diff` goes in as it is.
 		 */
 		pieces?: number[] | Uint8Array | null;
 		sv?: number[] | Uint8Array | null;

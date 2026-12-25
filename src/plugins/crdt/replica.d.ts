@@ -341,7 +341,6 @@ export const features: Readonly<{
 	documentBudget: true;
 	rootTypesLimit: true;
 	samePositionInsertLimit: true;
-	syncPieces: true;
 }>;
 
 /**
@@ -408,24 +407,17 @@ export interface CrdtAuthority {
 	 * `[0]`, v2 is shorter and no value in the document would change in it.
 	 * Spread the result into the answer: the client needs `format` to read
 	 * `diff`.
+	 *
+	 * `pieces` is there for a document that Yjs takes long to build from one
+	 * update. A channel of `createCrdtChannel` then builds it in pieces, which
+	 * takes less long. A client that does not know the field applies `diff` as
+	 * it is and ends with the same document.
 	 */
 	answerSync(
 		topic: string,
 		stateVector: Uint8Array | number[] | null | undefined,
 		readsV2: boolean
-	): { format: 1 | 2; diff: Uint8Array | null };
-	/**
-	 * Whether a client that holds nothing (state vector `[0]`) should build
-	 * the document in pieces: Yjs would take long to build it from one update
-	 * and less long that way. Returns the state vector up to which the client
-	 * cuts the answer, or null. Put it into the sync answer as `pieces`, and
-	 * answer with a v1 `diff` then (`diff(topic, stateVector)`, not
-	 * `answerSync`, which may choose v2). A channel of `createCrdtChannel`
-	 * does the cutting. A client that does not know the field applies `diff`
-	 * as it is and ends with the same document. Detect with
-	 * `features.syncPieces`.
-	 */
-	syncPieces(topic: string, stateVector: Uint8Array | number[] | null | undefined): Uint8Array | null;
+	): { format: 1 | 2; diff: Uint8Array | null; pieces?: Uint8Array };
 	/**
 	 * Current retained + pending byte size of a loaded topic (`encodeStateAsUpdate`
 	 * length plus retained `pendingStructs` and `pendingDs` bytes), or null when

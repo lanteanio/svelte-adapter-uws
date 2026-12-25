@@ -23,6 +23,32 @@ function expectV1(authority) {
 	expect(Buffer.from(diff).equals(authority.diff('doc', [0]))).toBe(true);
 }
 
+/**
+ * A guestbook: 3,000 visitors, each with an entry in front of the first one it
+ * sees, and four in ten do not see the last one or two. As one update Yjs
+ * compares more than a million items for it.
+ */
+function guestbook() {
+	const book = new Y.Doc({ gc: false });
+	let seed = 4242;
+	const rnd = (k) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % k; };
+	const heads = [null];
+	book.transact(() => {
+		for (let visitor = 0; visitor < 3000; visitor++) {
+			const head = heads[Math.max(0, heads.length - 1 - (rnd(100) < 43 ? 1 + rnd(2) : 0))];
+			const out = [];
+			const v = (n) => { for (; n > 127; n = Math.floor(n / 128)) out.push(128 | n % 128); out.push(n); };
+			[1, 1, 1000 + visitor * 7919 % 100003, 0].forEach(v);
+			if (head === null) out.push(8, 1, 1, 97);
+			else { out.push(8 | 64); v(head.client); v(head.clock); }
+			out.push(1, 125, 7, 0);
+			Y.applyUpdate(book, Uint8Array.from(out));
+			heads.push(book.getArray('a')._start.id);
+		}
+	});
+	return book;
+}
+
 async function authorityWith(bytes, options) {
 	const authority = createCrdtAuthority({ ...options, persist: { load: () => bytes } });
 	await authority.acquire('doc');
@@ -229,30 +255,31 @@ it('answers in v1 while something waits, and for a document it does not hold', a
 	for (const ws of [undefined, null, {}, { getUserData: () => ({}) }]) expect(connectionAcceptsCrdtV2(ws)).toBe(false);
 });
 
+it('says nothing about pieces while something waits', async () => {
+	const book = guestbook();
+	const authority = await authorityWith(Y.encodeStateAsUpdate(book));
+	expect(authority.answerSync('doc', [0], true)).toMatchObject({ format: 1, pieces: Y.encodeStateVector(book) });
+	const vector = Y.encodeStateVector(book);
+	book.getText('text').insert(0, 'first');
+	const later = Y.encodeStateVector(book);
+	book.getText('text').insert(0, 'second');
+	expect(authority.admitUpdate('doc', Y.encodeStateAsUpdate(book, later)).ok).toBe(true);
+	expectV1(authority);
+	expect(authority.answerSync('doc', [0], true)).not.toHaveProperty('pieces');
+	authority.applyUpdate('doc', Y.encodeStateAsUpdate(book, vector));
+	expect(authority.answerSync('doc', [0], true)).toMatchObject({ format: 1, pieces: expect.any(Uint8Array) });
+	expect(authority.answerSync('doc', vector, true)).not.toHaveProperty('pieces');
+	authority.destroy();
+});
+
 it.each(serverSurfaces)('lets a channel build a document that takes Yjs long in pieces on %s', async (_surface, boot) => {
 	const server = await boot({ subscribe() {} });
 	const { platform } = server;
-	// A guestbook: 3,000 visitors, each with an entry in front of the first one it
-	// sees, and four in ten do not see the last one or two. As one update Yjs
-	// compares more than a million items for it.
-	const book = new Y.Doc();
-	let seed = 4242;
-	const rnd = (k) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % k; };
-	const heads = [null];
-	book.transact(() => {
-		for (let visitor = 0; visitor < 3000; visitor++) {
-			const head = heads[Math.max(0, heads.length - 1 - (rnd(100) < 43 ? 1 + rnd(2) : 0))];
-			const out = [];
-			const v = (n) => { for (; n > 127; n = Math.floor(n / 128)) out.push(128 | n % 128); out.push(n); };
-			[1, 1, 1000 + visitor * 7919 % 100003, 0].forEach(v);
-			if (head === null) out.push(8, 1, 1, 97);
-			else { out.push(8 | 64); v(head.client); v(head.clock); }
-			out.push(1, 125, 7, 0);
-			Y.applyUpdate(book, Uint8Array.from(out));
-			heads.push(book.getArray('a')._start.id);
-		}
-	});
-	const authority = await authorityWith(Y.encodeStateAsUpdate(book));
+	const book = guestbook();
+	// The host removed 30 entries. Without gc the answer still has their content,
+	// and only its deletes say that they are gone.
+	for (let i = 0; i < 30; i++) book.getArray('a').delete(i * 90);
+	const authority = await authorityWith(Y.encodeStateAsUpdate(book), { gc: false });
 	const topic = CRDT_TOPIC_PREFIX + 'doc';
 	/** What Yjs compares while this is counting: it puts every item it passes into two sets. */
 	const add = Set.prototype.add;
@@ -277,9 +304,8 @@ it.each(serverSurfaces)('lets a channel build a document that takes Yjs long in 
 		client.on('answer').subscribe(event => { if (event) replies.get(event.data.id)?.(event.data.reply); });
 		let id = 0;
 		const answer = (ws, sv) => {
-			const pieces = authority.syncPieces('doc', sv);
+			const { format, diff, pieces } = authority.answerSync('doc', sv, connectionAcceptsCrdtV2(ws));
 			sent.push(pieces);
-			const { format, diff } = pieces ? { format: 1, diff: authority.diff('doc', sv) } : authority.answerSync('doc', sv, connectionAcceptsCrdtV2(ws));
 			return { topic: 'doc', access: { read: true, write: true }, format, diff: [...diff], ...(pieces && { pieces: [...pieces] }), sv: [...authority.stateVector('doc')] };
 		};
 		compared = 0;
@@ -300,7 +326,7 @@ it.each(serverSurfaces)('lets a channel build a document that takes Yjs long in 
 		await vi.waitFor(() => expect(channel.synced).toBe(true), 8000);
 		count(false);
 		expect(sent[0]).toBeInstanceOf(Uint8Array);
-		expect(list.length).toBe(3000);
+		expect(list.length).toBe(2970);
 		expect(list.toArray()).toEqual(book.getArray('a').toArray());
 		// The channel built it for less than a tenth of what one update takes.
 		expect(compared / 2).toBeLessThan(asOne / 10);
@@ -313,7 +339,7 @@ it.each(serverSurfaces)('lets a channel build a document that takes Yjs long in 
 		platform.forEachSubscriber('old', ws => { platform.send(ws, 'answer', 'reply', answer(ws, [0])); });
 		const { parsed } = await old.waitFor(frame => frame?.topic === 'answer', 4000);
 		expect(parsed.data.format).toBe(1);
-		expect(read(Uint8Array.from(parsed.data.diff), Y.applyUpdate)).toEqual(Buffer.from(authority.diff('doc')));
+		expect(read(Uint8Array.from(parsed.data.diff), Y.applyUpdate)).toEqual(read(authority.diff('doc'), Y.applyUpdate));
 	} finally {
 		count(false);
 		channel?.destroy();

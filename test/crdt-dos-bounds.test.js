@@ -1905,9 +1905,11 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 						Y.applyUpdate(whole, edit);
 					}
 					// The answer stays one update. The client cuts it up to this state.
-					const upTo = auth.syncPieces('t', [0]);
+					const { format, diff, pieces: upTo } = auth.answerSync('t', [0], true);
+					expect(format).toBe(1);
 					expect(upTo).toBeInstanceOf(Uint8Array);
-					const pieces = orderedPieces(auth.diff('t', [0]), upTo);
+					expect(Buffer.compare(diff, auth.diff('t', [0]))).toBe(0);
+					const pieces = orderedPieces(diff, upTo);
 					expect(pieces.length).toBeGreaterThan(1);
 					const joiner = new Y.Doc();
 					expect(compared(() => joiner.transact(() => { for (const piece of pieces) Y.applyUpdate(joiner, piece); }))).toBeLessThan(asOne / 10);
@@ -1917,9 +1919,9 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 					joiner.destroy();
 				}
 				// Only the first sync of a client that holds nothing comes in pieces.
-				expect(auth.syncPieces('t', Y.encodeStateVector(whole))).toBe(null);
-				expect(auth.syncPieces('t', null)).toBe(null);
-				expect(auth.syncPieces('other', [0])).toBe(null);
+				for (const [topic, vector] of [['t', Y.encodeStateVector(whole)], ['t', null], ['other', [0]]]) {
+					expect(auth.answerSync(topic, vector, true)).not.toHaveProperty('pieces');
+				}
 				whole.destroy();
 				auth.destroy();
 			}
@@ -1968,12 +1970,11 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 			expect(compared(() => Y.applyUpdate(new Y.Doc(), stored))).toBeLessThan(10_000);
 			const auth = createCrdtAuthority({ persist: { load: () => stored } });
 			await auth.acquire('t');
-			expect(auth.syncPieces('t', [0])).toBe(null);
+			expect(auth.answerSync('t', [0], false)).toEqual({ format: 1, diff: auth.diff('t', [0]) });
 			// A document in which no order takes long is not looked at twice.
 			const plain = createCrdtAuthority({ persist: { load: () => chain(3000) } });
 			await plain.acquire('t');
-			expect(plain.syncPieces('t', [0])).toBe(null);
-			expect(plain.syncPieces('t', [0])).toBe(null);
+			for (let i = 0; i < 2; i++) expect(plain.answerSync('t', [0], false)).toEqual({ format: 1, diff: plain.diff('t', [0]) });
 			auth.destroy();
 			plain.destroy();
 		}, 60_000);

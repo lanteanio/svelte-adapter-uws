@@ -35,7 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that only deletes is still applied, so the list that makes a document
   slow can be removed. Deletes cut items into parts, which count for what a
   held document costs to build like items that arrive. A client that holds nothing builds such a document in the same
-  pieces when the server says so with `authority.syncPieces`, see below. A client can still store a
+  pieces when the server says so in `authority.answerSync`, see below. A client can still store a
   document that is slow in every order, which keeps a worker for a little
   more than a second when it is opened, and a client that holds part of a
   slow document still builds the rest as one update.
@@ -224,16 +224,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the sync reply names `maxUpdateBytes`. Before, a server refused all of them at once, so
   a user could lose everything typed during an outage. One large paste goes up in parts
   too. See [CRDT documents](./docs/plugins.md#crdt-documents-replicas-sync-persistence).
-- `authority.syncPieces(topic, stateVector)` says whether a client that holds nothing
-  should build a CRDT document in pieces, because Yjs would take long to build it from
-  one update. An application with its own transport puts the answer into the sync reply
-  as `pieces`, with a v1 `diff`; `createCrdtChannel` does the rest, and a client that
-  does not know the field ends with the same document. See
-  [CRDT documents](./docs/plugins.md#crdt-documents-replicas-sync-persistence).
 - `authority.answerSync(topic, stateVector, connectionAcceptsCrdtV2(ws))` answers a first
   CRDT sync in the Yjs v2 format when that is shorter, for apps with their own transport.
-  A rich text with 5,000 edits went from 659 to 405 KB. See
-  [CRDT documents](./docs/plugins.md#crdt-documents-replicas-sync-persistence).
+  A rich text with 5,000 edits went from 659 to 405 KB. For a document that Yjs takes long
+  to build from one update it adds `pieces`, and `createCrdtChannel` then builds it faster.
+  See [CRDT documents](./docs/plugins.md#crdt-documents-replicas-sync-persistence).
 - Cursors in 3D scenes: positions with `z`, `yaw` and `pitch` glide and travel in binary
   form, and `cursor(topic, { canvas, project })` draws them where the camera of each page
   sees them. See [pointers in 3D scenes](./docs/plugins.md#pointers-in-3d-scenes-project).
