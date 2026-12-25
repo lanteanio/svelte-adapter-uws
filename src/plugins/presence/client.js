@@ -28,7 +28,7 @@ import { managedTopics } from '../../client-topics.js';
 import { monotonicNow, setIntervalTimer, clearIntervalTimer, microtask } from '../../client-runtime.js';
 import { clientWritable as writable, subscribeWithCleanup } from '../../client-store.js';
 import { decodePresence, PRESENCE_CAPABILITY } from './codec.js';
-import { keepTap, releaseTap, tapAsked } from '../_shared/tap.js';
+import { asked, leaveTap, readTap, releaseTap } from '../_shared/tap.js';
 
 // Register before the first hello. The stateless decoder supplies the
 // same roster and field changes that the JSON transport delivers.
@@ -162,7 +162,7 @@ export function presence(topic, options) {
 
 	function startListening() {
 		cancelled = false;
-		keepTap(presenceTopic);
+		readTap(presenceTopic);
 		// Fresh on() call each time - the underlying writable in client.js
 		// is cleaned up on full unsubscribe, so a stale reference would
 		// silently stop receiving events.
@@ -280,11 +280,11 @@ export function presence(topic, options) {
 					if (!cancelled && ack.type === 'subscribed' && ack.topic === topic) {
 						ackUnsub?.();
 						ackUnsub = null;
-						if (connection.send({ type: 'presence-snapshot', topic })) tapAsked(presenceTopic, connection);
+						if (connection.send({ type: 'presence-snapshot', topic })) asked.add(presenceTopic);
 					}
 				}) ?? null;
 				if (!freshDial || !ackUnsub || !connection._hasWireTopic?.(topic) || managedTopics.has(topic)) {
-					if (connection.send({ type: 'presence-snapshot', topic })) tapAsked(presenceTopic, connection);
+					if (connection.send({ type: 'presence-snapshot', topic })) asked.add(presenceTopic);
 				}
 			}
 		});
@@ -306,9 +306,7 @@ export function presence(topic, options) {
 			clearIntervalTimer(sweepTimer);
 			sweepTimer = null;
 		}
-		if (![...presenceStores.keys()].some(key => key !== cacheKey && key.startsWith(topic + '\0'))) {
-			releaseTap(presenceTopic);
-		}
+		if (leaveTap(presenceTopic)) releaseTap(presenceTopic);
 		userMap = new Map();
 		timestamps.clear();
 		output.set([]);
