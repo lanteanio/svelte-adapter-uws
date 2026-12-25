@@ -2787,7 +2787,8 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 				maxSamePos
 			);
 			for (const entry of placed) {
-				if (measuring) measureItem(entry, false);
+				// A count needs every item in its list, also past the pair budget.
+				if (measuring || (measured && pairsStand())) measureItem(entry, false);
 				else if (pairsStand()) break;
 				else placeItem(entry, false);
 			}
