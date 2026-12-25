@@ -1823,10 +1823,9 @@ if (WS_ENABLED) {
 					method,
 					headers: authHeaders,
 					body,
-					signal: controller.signal,
 					// @ts-expect-error
 					duplex: 'half'
-				});
+				}, controller);
 				// Inside the same guard: createCookies throws when handed no
 				// usable URL, and an unguarded throw here is a hung request
 				// plus a leaked pooled state. Request.url is absolute by spec

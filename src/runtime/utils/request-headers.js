@@ -49,6 +49,7 @@
  */
 
 import { joinCookieLines } from '../cookies.js';
+import { buildRequest } from './request-signal.js';
 
 /**
  * Headers where a second line refuses the request rather than being merged or
@@ -379,10 +380,11 @@ function encodeWideCookies(header) {
  *
  * @param {string | URL} input
  * @param {RequestInit & { headers: Record<string, string> }} init
+ * @param {import('./request-signal.js').RequestAbort | null} [abort] Ends the request's signal.
  */
-export function createRequest(input, init) {
+export function createRequest(input, init, abort) {
 	try {
-		return new Request(input, init);
+		return buildRequest(input, init, abort);
 	} catch (error) {
 		const wide = Object.entries(init.headers).filter(([, value]) => WIDE.test(value));
 		if (wide.length === 0) throw error;
@@ -390,6 +392,6 @@ export function createRequest(input, init) {
 		for (const [name, value] of wide) {
 			headers[name] = name === 'cookie' ? encodeWideCookies(value) : Buffer.from(value).toString('latin1');
 		}
-		return new Request(input, { ...init, headers });
+		return buildRequest(input, { ...init, headers }, abort);
 	}
 }
