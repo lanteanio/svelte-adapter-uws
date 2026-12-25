@@ -23,9 +23,11 @@ export interface GroupOptions {
 	onJoin?: (ws: WebSocket<any>, role: GroupRole) => GroupRole | false | void;
 
 	/**
-	 * Called after a member leaves. This callback and the two below may be
-	 * async: nothing waits for them, and a rejection is logged as
-	 * `runtime.callback.rejected`.
+	 * Called after a member leaves, not for a visitor whom `onJoin` let in but
+	 * who never became one.
+	 *
+	 * This callback and the two below may be async: nothing waits for them,
+	 * and a rejection is logged as `runtime.callback.rejected`.
 	 */
 	onLeave?: (ws: WebSocket<any>, role: GroupRole) => void;
 
