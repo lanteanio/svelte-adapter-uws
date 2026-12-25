@@ -2976,6 +2976,8 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 	const maxDepth = limits?.maxDepth;
 	const sized = maxDepth !== undefined;
 	let tooNested = 0;
+	/** The containers that wait in the replica, once one of them matters. @type {Set<string> | null} */
+	let waitingTypes = null;
 	/** @type {SizeChange} */
 	const size = { adds: 0, frees: 0, known: 0 };
 	/**
@@ -3497,6 +3499,18 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 		return depth;
 	}
 
+	/** Whether this container waits in the replica. @param {NormalizedStruct} st */
+	function waitsHere({ client, clock }) {
+		if (waitingTypes === null) {
+			waitingTypes = new Set();
+			const { pendingStructs } = doc.store;
+			if (pendingStructs !== null) for (const { id, content } of Y.decodeUpdateV2(pendingStructs.update).structs) {
+				if (content instanceof Y.ContentType) waitingTypes.add(id.client + ':' + id.clock);
+			}
+		}
+		return waitingTypes.has(client + ':' + clock);
+	}
+
 	/**
 	 * Dry-run `Item.integrate` for one item whose references are all there.
 	 * @param {NormalizedStruct} st
@@ -3513,6 +3527,10 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 		// Yjs puts an item between two lists into that of its origin. Its sender
 		// may have typed beside it there, so it stays.
 		if (!res.ok && (repaired || parentInfo === null)) return null;
+		// A container that waits can fit with an update of somebody else, whose
+		// upload can also bring it along. Refusing that update would keep out all
+		// that person types from then on, so the container goes in empty.
+		if (sized && st.isContentType && parentInfo !== null && depthIn(parentInfo.parentKey) >= maxDepth && (parked || waitsHere(st))) return null;
 		chargeItem(st, res, clock);
 		let { left } = res;
 		const { right } = res;

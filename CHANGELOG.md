@@ -9,10 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- A client that may write to a CRDT document could keep a worker busy with small
-  updates, up to seconds for each, and for minutes whenever the document was opened. The
-  authority now applies every update to the document in memory and never copies or
-  builds that again. Before it opens a stored document it counts what Yjs would
+- A client that may write to a CRDT document could make the authority copy or build it
+  again for a small update, which took up to seconds each time, and could store one that
+  took minutes to open. The authority now applies every update to the document in memory
+  and never copies or builds that again. Before it opens a stored document it counts what Yjs would
   compare, and it builds a slow one in an order that takes a fraction of the time. A
   document that takes too long in every order is refused with `UPDATE_TOO_COMPLEX`.
   See [documents that take long to build](./docs/plugins.md#documents-that-take-long-to-build).

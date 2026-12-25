@@ -392,6 +392,27 @@ describe('the size of a document after an update, told before it is applied', ()
 		authority.destroy();
 	});
 
+	it('can delete containers whose replaced values it merged', async () => {
+		const editor = editorOf(1);
+		const boxes = editor.getArray('boxes');
+		const updates = [sent(editor, () => boxes.push(Array.from({ length: 20 }, () => new Y.Map())))];
+		// Two values for a key of each and no third one. The letter keeps the
+		// deletes apart, so that they are too many to be applied one by one.
+		for (const box of boxes) {
+			updates.push(sent(editor, () => box.set('k', 'first')));
+			updates.push(sent(editor, () => box.set('k', 'second')));
+			updates.push(sent(editor, () => box.delete('k')));
+			updates.push(sent(editor, () => editor.getText('t').insert(0, 'x')));
+		}
+		const authority = await open(Uint8Array.of(0, 0));
+		expect(authority.admitUpdate('t', Y.mergeUpdates(updates))).toMatchObject({ applied: true });
+		expect(authority.admitUpdate('t', sent(editor, () => boxes.delete(0, 20)))).toMatchObject({ applied: true });
+		expect(authority.admitUpdate('t', sent(editor, () => editor.getText('t').insert(20, 'end')))).toMatchObject({ applied: true });
+		expect(authority.stateVector('t')).toEqual(Y.encodeStateVector(editor));
+		expect(Y.encodeStateAsUpdate(editorOf(1, authority.diff('t')))).toEqual(Y.encodeStateAsUpdate(editorOf(1, Y.encodeStateAsUpdate(editor))));
+		authority.destroy();
+	});
+
 	it('leaves the last bytes to updates that another instance has taken', async () => {
 		const editor = editorOf(7);
 		editor.getText('t').insert(0, 'n'.repeat(200_000));

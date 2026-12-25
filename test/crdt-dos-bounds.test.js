@@ -2440,6 +2440,91 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 			}
 		});
 
+		describe('that wait for the next letter of somebody else', () => {
+			/** Containers nested `levels` deep, the outermost one behind clock 5 of client 5. @param {number} levels @param {number} [from] the levels before it stay out */
+			const chain = (levels, from = 0) => {
+				const bytes = [];
+				const v = (n) => { for (; n > 127; n = Math.floor(n / 128)) bytes.push(128 | n % 128); bytes.push(n); };
+				[1, levels - from, 900, from].forEach(v);
+				for (let i = from; i < levels; i++) {
+					if (i === 0) [0x87, 5, 5].forEach((n) => bytes.push(n));
+					else { bytes.push(7, 0); v(900); v(i - 1); }
+					bytes.push(0);
+				}
+				bytes.push(0);
+				return Uint8Array.from(bytes);
+			};
+			/** How many letters a text holds, and how deep containers are nested in it. @param {Y.Doc} doc */
+			const shape = (doc) => {
+				const inside = (type) => { for (let i = type._start; i; i = i.right) if (!i.deleted && i.content instanceof Y.ContentType) return i.content.type; return null; };
+				let levels = 0;
+				for (let type = inside(doc.getText('t')); type; type = inside(type)) levels++;
+				return { letters: doc.getText('t').toString().length, levels, waits: doc.store.pendingStructs !== null };
+			};
+			const loaded = (bytes) => { const doc = new Y.Doc(); Y.applyUpdate(doc, bytes); return doc; };
+			/** Two instances, a subscriber and a person who has typed five letters. @param {(send: (update: Uint8Array) => any, person: Y.Doc, here: any) => void} scene */
+			const play = async (scene) => {
+				const [here, there] = [createCrdtAuthority(), createCrdtAuthority()];
+				await Promise.all([here.acquire('doc'), there.acquire('doc')]);
+				const subscriber = new Y.Doc();
+				const send = (update) => {
+					const result = here.admitUpdate('doc', update);
+					if (result.applied) {
+						Y.applyUpdate(subscriber, result.bytes);
+						expect(there.admitUpdate('doc', result.bytes, { source: 'cluster' })).toMatchObject({ applied: true });
+					}
+					return result;
+				};
+				const person = new Y.Doc();
+				person.clientID = 5;
+				try {
+					send(captureUpdate(person, () => person.getText('t').insert(0, 'hello')));
+					scene(send, person, here);
+					expect(there.diff('doc')).toEqual(here.diff('doc'));
+					const joiner = loaded(here.diff('doc'));
+					expect(shape(subscriber)).toEqual(shape(joiner));
+					// Everybody can still delete all of it.
+					expect(send(captureUpdate(joiner, () => joiner.getText('t').delete(0, joiner.getText('t').length)))).toMatchObject({ applied: true });
+					return shape(subscriber);
+				} finally {
+					here.destroy();
+					there.destroy();
+				}
+			};
+
+			it.each([[512, 512], [513, 512], [600, 512]])('keeps 512 of %i levels, and everything the person types', async (levels, kept) => {
+				await play((send, person, here) => {
+					expect(send(chain(levels))).toMatchObject({ applied: true });
+					for (let i = 0; i < 20; i++) expect(send(captureUpdate(person, () => person.getText('t').insert(5 + i, 'x')))).toMatchObject({ applied: true });
+					expect(shape(loaded(here.diff('doc')))).toEqual({ letters: 25, levels: kept, waits: false });
+				});
+			});
+
+			it.each([[512, 512], [513, 512], [600, 512]])('keeps 512 of %i levels when the person uploads them with what was typed offline', async (levels, kept) => {
+				await play((send, person, here) => {
+					Y.applyUpdate(person, send(chain(levels)).bytes);
+					person.getText('t').insert(5, 'x');
+					// The next update they get lets the containers fit in their editor.
+					Y.applyUpdate(person, here.diff('doc'));
+					expect(shape(person)).toEqual({ letters: 6, levels, waits: false });
+					for (let i = 0; i < 3; i++) {
+						expect(send(Y.encodeStateAsUpdate(person, here.stateVector('doc')))).toMatchObject({ applied: true });
+						expect(shape(loaded(here.diff('doc')))).toEqual({ letters: 6 + i, levels: kept, waits: false });
+						person.getText('t').insert(0, 'y');
+					}
+				});
+			});
+
+			it('still refuses a client that brings levels of its own below them', async () => {
+				await play((send, person, here) => {
+					send(chain(512));
+					send(captureUpdate(person, () => person.getText('t').insert(5, 'x')));
+					expect(send(chain(513, 512))).toMatchObject({ ...refused, actual: 513 });
+					expect(shape(loaded(here.diff('doc')))).toEqual({ letters: 6, levels: 512, waits: false });
+				});
+			});
+		});
+
 		it('refuses to delete more than 512 levels at once, which can fail half way, and takes them from the inside', async () => {
 			const stored = new Y.Doc();
 			nest(stored, 1200);
