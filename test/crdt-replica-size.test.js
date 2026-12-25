@@ -36,12 +36,12 @@ async function open(state, options = {}) {
  * The smallest maxDocumentBytes at which a document takes an update, and the
  * size before and after it. Checks on the way that no limit is passed, and that
  * a refused update changes nothing.
- * @param {Uint8Array} state @param {Uint8Array} update @param {object} [options]
+ * @param {Uint8Array} state @param {Uint8Array} update @param {object} [options] @param {'client' | 'cluster'} [source]
  */
-async function limitOf(state, update, options = {}) {
+async function limitOf(state, update, options = {}, source = 'client') {
 	const roomy = await open(state, options);
 	const before = roomy.documentBytes('t');
-	const result = roomy.admitUpdate('t', update);
+	const result = roomy.admitUpdate('t', update, { source });
 	expect(result).toMatchObject({ ok: true, applied: true });
 	const after = roomy.documentBytes('t');
 	expect(result.documentBytes).toBeGreaterThanOrEqual(after);
@@ -52,7 +52,7 @@ async function limitOf(state, update, options = {}) {
 		const maxDocumentBytes = (least + most) >> 1;
 		const authority = await open(state, { ...options, maxDocumentBytes });
 		const held = authority.diff('t');
-		const { applied, code, actual } = authority.admitUpdate('t', update);
+		const { applied, code, actual } = authority.admitUpdate('t', update, { source });
 		if (applied) {
 			expect(authority.documentBytes('t')).toBe(after);
 			expect(after).toBeLessThanOrEqual(maxDocumentBytes);
@@ -65,8 +65,8 @@ async function limitOf(state, update, options = {}) {
 		}
 		authority.destroy();
 	}
-	// The part of the limit that is left to other instances.
-	return { limit: least - Math.min(512, least >> 8), before, after };
+	// Clients leave a part of the limit to other instances.
+	return { limit: source === 'client' ? least - Math.min(512, least >> 8) : least, before, after };
 }
 
 /** The same bytes without the deletes at the end. @param {Uint8Array} update */
@@ -127,6 +127,73 @@ describe('the size of a document after an update, told before it is applied', ()
 		authority.destroy();
 	});
 
+	it.each(['client', 'cluster'])('does not read a container again for every value that loses against it (%s)', async (source) => {
+		const owner = editorOf(900);
+		owner.transact(() => {
+			const list = owner.getMap('m').set('board', new Y.Map()).set('list', new Y.Array());
+			list.push(Array.from({ length: 3000 }, (_, i) => i % 2 ? i : new Uint8Array([1])));
+		});
+		const stored = Y.encodeStateAsUpdate(owner);
+		const authority = await open(stored);
+		/** How many items a delete, a value or an answer reads: every item says so when it is asked whether it is deleted. */
+		const reads = (run) => {
+			const { get } = Object.getOwnPropertyDescriptor(Y.Item.prototype, 'deleted');
+			let count = 0;
+			const spy = vi.spyOn(Y.Item.prototype, 'deleted', 'get').mockImplementation(function () { count++; return get.call(this); });
+			try { run(); } finally { spy.mockRestore(); }
+			return count;
+		};
+		// Each of these editors never saw the board. Its value comes before the board and is dead at once.
+		for (let i = 1; i <= 20; i++) {
+			const late = new Y.Doc();
+			late.clientID = i;
+			const one = sent(late, () => late.getMap('m').set('board', 'mine'));
+			const two = sent(late, () => late.getMap('m').set('board', 'again'));
+			expect(reads(() => expect(authority.admitUpdate('t', i % 2 ? one : Y.mergeUpdates([one, two]), { source })).toMatchObject({ applied: true }))).toBeLessThan(500);
+		}
+		const replica = editorOf(1, authority.diff('t'));
+		expect(replica.getMap('m').get('board').get('list').length).toBe(3000);
+		// One that wins takes the board away, and that is counted.
+		const last = new Y.Doc();
+		last.clientID = 1000;
+		expect(reads(() => expect(authority.admitUpdate('t', sent(last, () => last.getMap('m').set('board', 'none')), { source })).toMatchObject({ applied: true }))).toBeGreaterThan(3000);
+		expect(authority.documentBytes('t')).toBeLessThan(1000);
+		authority.destroy();
+	});
+
+	it('counts for both cases when a key has too many values to tell which one stays', async () => {
+		// 16,400 dead values of two clients in turns, each behind the one before.
+		const bytes = [];
+		const varUint = (n) => { for (; n > 127; n >>>= 7) bytes.push((n & 127) | 128); bytes.push(n); };
+		varUint(2);
+		for (const client of [901, 900]) {
+			[8200, client, 0].forEach(varUint);
+			for (let i = 0; i < 8200; i++) {
+				if (client === 900 && i === 0) bytes.push(1 | 32, 1, 1, 109, 5, ...Buffer.from('board'));
+				else { bytes.push(1 | 128); (client === 901 ? [900, i] : [901, i - 1]).forEach(varUint); }
+				bytes.push(1);
+			}
+		}
+		[2, 901, 1, 0, 8200, 900, 1, 0, 8200].forEach(varUint);
+		const owner = editorOf(900, Uint8Array.from(bytes));
+		sent(owner, () => {
+			const entries = owner.getMap('m').set('board', new Y.Map());
+			for (let i = 0; i < 100; i++) { entries.set('e' + i, 'value ' + i); owner.getText('t').insert(0, 'x'); }
+		});
+		const stored = Y.encodeStateAsUpdate(owner);
+		const value = (client) => {
+			const doc = new Y.Doc();
+			doc.clientID = client;
+			return sent(doc, () => { doc.getMap('m').set('board', 'none'); doc.getText('u').insert(0, 'y'.repeat(300)); });
+		};
+		// The board stays, so nothing of it is taken off.
+		const lost = await limitOf(stored, value(5), {}, 'cluster');
+		expect(lost.after).toBeGreaterThan(lost.before + 300);
+		// It goes, and without garbage collection each of its entries needs one in the delete set.
+		const won = await limitOf(stored, value(1000), { gc: false }, 'cluster');
+		expect(won.after).toBeGreaterThan(won.before + 300 + 100 * 3);
+	});
+
 	it('counts the deletes that waited for what an update brings', async () => {
 		const author = editorOf(7, state);
 		const text = sent(author, () => author.getText('t').insert(5, 'ab'.repeat(200)));
@@ -180,6 +247,14 @@ describe('the size of a document after an update, told before it is applied', ()
 		const winner = editorOf(1000, seen);
 		const won = await limitOf(stored, sent(winner, () => winner.getMap('m').set('board', 'none')), { gc: false });
 		expect(won.after).toBeGreaterThan(won.before + 120 * 2);
+		expect(won.limit - won.after).toBeLessThan(120 * 8);
+		// The items of a list that one author wrote in one go share an entry.
+		const list = editorOf(900);
+		list.getMap('m').set('board', new Y.Map()).set('list', Y.Array.from(Array.from({ length: 300 }, (_, i) => i % 2 ? i : new Uint8Array([1]))));
+		const [board] = Y.decodeUpdate(Y.encodeStateAsUpdate(list)).structs;
+		const byName = Uint8Array.from([0, 1, 128 + board.id.client % 128, board.id.client >> 7, 1, 0, 1]);
+		const alone = await limitOf(Y.encodeStateAsUpdate(list), byName, { gc: false });
+		expect(alone.limit - alone.after).toBeLessThan(40);
 		// From a lower one a board goes with all its entries, although it follows another value of its author.
 		const loser = editorOf(5, seen);
 		const lost = sent(loser, () => { loser.getMap('m').set('title', 'mine'); interleaved(loser, 'title'); });

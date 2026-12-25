@@ -2259,17 +2259,23 @@ function deleteBytes(client, clock, len) {
 function freedBytes(content, from, to) {
 	if (content instanceof Y.ContentString) return Buffer.byteLength(content.str.slice(from, to), 'utf8');
 	if (content instanceof Y.ContentJSON) return to - from;
-	const encoder = new Y.UpdateEncoderV1();
+	if (content instanceof Y.ContentBinary) return content.content.length;
+	if (content instanceof Y.ContentType) return content.type.nodeName?.length ?? 0;
 	if (content instanceof Y.ContentAny) {
 		let bytes = 0;
 		for (let i = from; i < to; i++) {
 			const value = content.arr[i];
 			if (typeof value === 'string') bytes += 2 + Buffer.byteLength(value, 'utf8');
-			else if (value !== null && typeof value === 'object') encoder.writeAny(value);
-			else bytes++;
+			else if (value === null || typeof value !== 'object') bytes++;
+			else {
+				const encoder = new Y.UpdateEncoderV1();
+				encoder.writeAny(value);
+				bytes += encoder.toUint8Array().length;
+			}
 		}
-		return bytes + encoder.toUint8Array().length;
+		return bytes;
 	}
+	const encoder = new Y.UpdateEncoderV1();
 	content.write(encoder, 0);
 	return encoder.toUint8Array().length - 1;
 }
@@ -2397,29 +2403,23 @@ function resolveLiveType(parentKey, doc) {
  * Count what containers take with them that an update deletes. An editor names
  * every item in them, and what is named was counted there. Anything else gets
  * an entry in the delete set. With garbage collection Yjs keeps the number of
- * units of every item in them and nothing else.
+ * units of every item in them and nothing else. Nothing is counted for
+ * containers nested deeper than Yjs can delete.
  * @param {Map<Y.AbstractType<any> | string, SizeChange>} goes takes the containers in these, with what each counts towards
  * @param {Map<number, Array<{ clock: number, len: number }>>} named the deletes of the update
  * @param {Y.Doc} doc
  * @returns {number} how deep they are nested in each other
  */
 function countContainers(goes, named, doc) {
-	/** @param {Y.Item} item @param {SizeChange} size */
-	const count = ({ id: { client, clock }, length, deleted, content, origin, rightOrigin, parent, parentSub }, size) => {
-		if (doc.gc) size.frees += placeBytes(origin, rightOrigin, /** @type {Y.AbstractType<any>} */ (parent)._item.id, parentSub);
-		if (deleted) return;
-		if (content instanceof Y.ContentType && !goes.has(content.type)) goes.set(content.type, size);
-		const ranges = named.get(client);
-		if (isRangeCoveredByDeletes(ranges, undefined, clock, clock + length)) return;
-		size.adds += deleteBytes(client, clock, length);
-		if (doc.gc && isRangeUntouched(ranges, clock, clock + length)) size.frees += freedBytes(content, 0, length);
+	/** @param {Y.AbstractType<any>} type @param {(item: Y.Item, size: SizeChange) => void} visit @param {SizeChange} size */
+	const visitItems = (type, visit, size) => {
+		for (let item = type._start; item !== null; item = item.right) visit(item, size);
+		for (const value of type._map.values()) for (let item = value; item !== null; item = item.left) visit(item, size);
 	};
 	// A Map takes in what is added while it is walked, so each one is read once.
-	for (const [type, size] of goes) {
-		if (typeof type === 'string') continue;
-		for (let item = type._start; item !== null; item = item.right) count(item, size);
-		for (const value of type._map.values()) for (let item = value; item !== null; item = item.left) count(item, size);
-	}
+	for (const [type, size] of goes) if (typeof type !== 'string') visitItems(type, ({ deleted, content }) => {
+		if (!deleted && content instanceof Y.ContentType && !goes.has(content.type)) goes.set(content.type, size);
+	}, size);
 	let deepest = 0;
 	/** @type {Map<Y.AbstractType<any>, number>} */
 	const depths = new Map();
@@ -2431,6 +2431,30 @@ function countContainers(goes, named, doc) {
 		let depth = depths.get(above) ?? 0;
 		while (path.length > 0) depths.set(path.pop(), ++depth);
 		deepest = Math.max(deepest, depth);
+	}
+	if (deepest > MAX_ANY_DEPTH) return deepest;
+	for (const [type, size] of goes) {
+		if (typeof type === 'string') continue;
+		/** The units counted last. One entry holds all that follow each other. */
+		let of = -1;
+		let from = 0;
+		let to = 0;
+		visitItems(type, ({ id: { client, clock }, length, deleted, content, origin, rightOrigin, parentSub }) => {
+			if (doc.gc) size.frees += placeBytes(origin, rightOrigin, type._item.id, parentSub);
+			if (deleted) return;
+			const ranges = named.get(client);
+			const end = clock + length;
+			if (isRangeCoveredByDeletes(ranges, undefined, clock, end)) return;
+			if (doc.gc && isRangeUntouched(ranges, clock, end)) size.frees += freedBytes(content, 0, length);
+			if (client === of && (clock === to || end === from)) {
+				size.adds += varUintLen(to - from + length) - varUintLen(to - from);
+				if (clock === to) to = end;
+				else from = clock;
+				return;
+			}
+			size.adds += deleteBytes(client, clock, length);
+			[of, from, to] = [client, clock, end];
+		}, size);
 	}
 	return deepest;
 }
@@ -2942,8 +2966,10 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 	const cuts = counting ? new Set() : null;
 	/** @type {Map<Y.AbstractType, boolean>} */
 	const deletedParents = new Map();
-	/** The last value of each map key that comes with the frame. @type {Map<any, Map<string, StructEntry>>} */
+	/** The value of each map key that the frame brings and that stays, as far as known. @type {Map<any, Map<string, StructEntry>>} */
 	const values = new Map();
+	/** The keys whose stored value is a container and gets a rival. @type {ReturnType<typeof createListOrder> | null} */
+	let rivals = null;
 	/** How deep containers are nested, by type or by the key of one that comes with the frame. @type {Map<any, number>} */
 	const depths = new Map();
 	/** How deep a client may nest them. Not given for a document that is built, whose size is read afterwards. */
@@ -3112,6 +3138,11 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 		else built += steps - linked + linked / KEY_STEPS_PER_COMPARISON;
 	}
 
+	/** @param {AnchorId} id */
+	const holderOf = (id) => id.clock < Y.getState(doc.store, id.client) ? getDocItem(doc, id) : frameEntry(id.client, id.clock);
+	/** @param {StructEntry} entry */
+	const containerOf = (entry) => resolveLiveType(entry.parentInfo.parentKey, doc);
+
 	/**
 	 * The lists with the items integrated so far in place, once an item needs
 	 * them.
@@ -3119,13 +3150,7 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 	 */
 	function listOrder(measuring = false) {
 		if (order === null) {
-			order = createListOrder(
-				(id) => id.clock < Y.getState(doc.store, id.client) ? getDocItem(doc, id) : frameEntry(id.client, id.clock),
-				(entry) => resolveLiveType(entry.parentInfo.parentKey, doc),
-				walk,
-				pairWalk,
-				maxSamePos
-			);
+			order = createListOrder(holderOf, containerOf, walk, pairWalk, maxSamePos);
 			for (const entry of placed) {
 				// A count needs every item in its list, also past the pair budget.
 				if (measuring || (measured && pairsStand())) measureItem(entry, false);
@@ -3405,32 +3430,59 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 	}
 
 	/**
+	 * Whether a new value ends up behind the stored one of its key, or null if
+	 * that takes too long to tell.
+	 * @param {StructEntry} entry @param {boolean} covered
+	 */
+	function winsKey(entry, covered) {
+		if (rivals === null) {
+			const steps = { steps: 0, limit: DEFAULT_MAX_SAME_POSITION_INSERTS * 64 };
+			rivals = createListOrder(holderOf, containerOf, steps, steps, 0);
+		}
+		const { left, right } = entry;
+		const fits = rivals.place(entry, covered);
+		const last = entry.right === null;
+		entry.left = left;
+		entry.right = right;
+		return fits ? last : null;
+	}
+
+	/**
 	 * Of two values of a key Yjs keeps the later one in its list. That is the new
-	 * one for certain if it comes right behind the last one.
+	 * one for certain if it comes right behind the last one. If a stored
+	 * container is at stake it is looked up: one that stays would be counted
+	 * again for every value that loses against it.
 	 * @param {StructEntry} entry the new value
 	 * @param {Y.AbstractType<any> | null} type the map, if the document has it
+	 * @param {boolean} covered
 	 */
-	function chargeValue(entry, type) {
+	function chargeValue(entry, type, covered) {
 		const { client, clock, end, parentInfo: { parentKey, parentSub } } = entry;
 		let known = values.get(parentKey);
 		if (known === undefined) values.set(parentKey, known = new Map());
 		const own = known.get(parentSub);
-		known.set(parentSub, entry);
 		const stored = own === undefined ? type?._map.get(parentSub) : undefined;
-		if (own === undefined && stored === undefined) return;
-		const follows = sameId(entry.origin, own !== undefined ? { client: own.client, clock: own.end - 1 } : stored.lastId);
-		const goesWith = follows ? size : { adds: 0, frees: 0, known: 0 };
-		if (own !== undefined) {
-			goesUnnamed(own.client, own.clock, own.end);
-			if (own.isContentType) goes.set('i:' + own.client + ':' + own.clock, goesWith);
-		} else if (!stored.deleted) {
-			goesUnnamed(stored.id.client, stored.id.clock, stored.id.clock + stored.length);
-			if (stored.content instanceof Y.ContentType) goes.set(stored.content.type, goesWith);
+		if (own === undefined && stored === undefined) {
+			known.set(parentSub, entry);
+			return;
 		}
-		entry.last = follows && own?.last !== false;
-		if (entry.last) return;
+		const follows = sameId(entry.origin, own !== undefined ? { client: own.client, clock: own.end - 1 } : stored.lastId);
+		const wins = follows || (stored !== undefined && !stored.deleted && stored.content instanceof Y.ContentType ? winsKey(entry, covered) : null);
+		if (wins !== false) {
+			known.set(parentSub, entry);
+			const goesWith = wins ? size : { adds: 0, frees: 0, known: 0 };
+			if (own !== undefined) {
+				goesUnnamed(own.client, own.clock, own.end);
+				if (own.isContentType) goes.set('i:' + own.client + ':' + own.clock, goesWith);
+			} else if (!stored.deleted) {
+				goesUnnamed(stored.id.client, stored.id.clock, stored.id.clock + stored.length);
+				if (stored.content instanceof Y.ContentType) goes.set(stored.content.type, goesWith);
+			}
+			entry.last = wins === true && own?.last !== false;
+			if (entry.last) return;
+		}
 		goesUnnamed(client, clock, end);
-		if (entry.isContentType) goes.set('i:' + client + ':' + clock, { adds: 0, frees: 0, known: 0 });
+		if (entry.isContentType) goes.set('i:' + client + ':' + clock, wins === false ? size : { adds: 0, frees: 0, known: 0 });
 	}
 
 	/** How deep an item in this container is nested. @param {string | Y.AbstractType} parentKey */
@@ -3547,7 +3599,7 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 				sameId(getDocItem(doc, { client: before.id.client, clock: left.end })?.origin ?? null, st.origin))) {
 				(splitOff ??= []).push({ client: before.id.client, clock: before.id.clock, len: st.origin.clock + 1 - before.id.clock });
 			}
-			if (sized) chargeValue(entry, liveType);
+			if (sized) chargeValue(entry, liveType, offset > 0);
 		}
 		if (sized && (st.isDeletedContent || (liveType !== null && isTypeOrAncestorDeleted(liveType, deletedParents)))) goesUnnamed(client, clock, end);
 		return entry;
