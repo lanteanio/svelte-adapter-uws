@@ -54,7 +54,7 @@ import { closeResumeBuffer, openResumeBuffer, settleResumeBuffer } from './runti
 import { authorizeResumeTopics, replayDeniedFrame, replayTruncatedFrame, resumedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
 import { createOpenContext, getMountedMessageHook, runOpenHook, runDrainHook, runCloseHook } from './runtime/utils/hook-boundary.js';
 import { subscribeRecorded, unsubscribeRecorded, guardSocketTopics, receivedTopics, receivesTopic, subscribeToCohort } from './runtime/utils/subscription-topics.js';
-import { guardSocketReceiver, markSocketClosed, openUserData } from './runtime/utils/socket-receiver.js';
+import { guardSocketReceiver, isSocketClosed, markSocketClosed, openUserData } from './runtime/utils/socket-receiver.js';
 import { flushWireRetirements, retirementsFull, sendWireRetirement } from './runtime/utils/wire-retirement.js';
 import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, beforeOpenHook, corkUpgrade, guardCloseFrames, endWithCloseGuard, closeFrameReason, isClosePending, flushPendingClose, clearPendingClose, getCloseDeadlineIntent, isDeferredRecoveryClose } from './runtime/utils/close-frame.js';
 import { LEAVE_CLOSE_CODE } from './runtime/utils/close-contract.js';
@@ -1498,6 +1498,11 @@ export async function createTestServer(input = {}) {
 			json: topic + '\0json'
 		};
 	}
+	/** The connections a publish still reaches: production's index has let go of a closing one. */
+	function* openConnectionsT() {
+		for (const ws of wsConnections) if (!isClosePending(ws) && !isSocketClosed(ws)) yield ws;
+	}
+
 	/**
 	 * Establish membership before deciding whether a cold publish needs JSON.
 	 * A refused wire-id moves the subscriber to the JSON cohort. A full table
@@ -2606,7 +2611,9 @@ export async function createTestServer(input = {}) {
 					const cohortNoSeq = seqOnWire === 0 && capCountsT.count(WIRE_NO_SEQ_CAP) >= wsConnections.size;
 					const id = sharedWireIds.get(topic);
 					if (!isRelay) {
-						const binCount = Math.min(sharedWireIds.refs(topic), recipients);
+						// A closing socket keeps its shared id, as production.
+						const refs = sharedWireIds.refs(topic);
+						const binCount = Math.min(refs + sharedWireIds.jsonRefs(topic) > recipients ? app.numSubscribers(bin) : refs, recipients);
 						const jsonCount = recipients - binCount;
 						chargeEgressT(topic, egressTenant, 1, recipients,
 							binaryFrameChargeBytes(payload.length, seqOnWire, cohortNoSeq, id, epoch) * binCount +
@@ -2652,7 +2659,7 @@ export async function createTestServer(input = {}) {
 					topic, envelope: env,
 					getEnvelope: env !== null ? undefined : fallbackEnv,
 					epoch,
-					seq: seqOnWire, excludeWs, connections: wsConnections,
+					seq: seqOnWire, excludeWs, connections: openConnectionsT(),
 					ensureId: ensureWireIdT, isPoisoned: wireStatePoisonedT,
 					poison: poisonWireStateT, send: sendWireFanoutT,
 					cache: deliveryAuthorization.cache()

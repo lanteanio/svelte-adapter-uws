@@ -1328,7 +1328,10 @@ export const platform = {
 				const id = getSharedWireId(topic);
 				if (!isRelay) {
 					const frameBytes = binaryFrameChargeBytes(payload.length, seqOnWire, cohortNoSeq, id, epoch);
-					const binCount = Math.min(sharedWireIdRefs(topic), recipients);
+					// A closing socket is no recipient any more, but keeps its shared id
+					// until its close hook has returned. The transport has let go of it.
+					const refs = sharedWireIdRefs(topic);
+					const binCount = Math.min(refs + sharedJsonCohortRefs(topic) > recipients ? app.numSubscribers(bin) : refs, recipients);
 					const jsonBytes = envelope !== null ? chargeableBytes(envelope, recipients - binCount) : 0;
 					chargePublishEgress(topic, egressTenant, 1, recipients,
 						envelope !== null ? envelope.length : frameBytes,
