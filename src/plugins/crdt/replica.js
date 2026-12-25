@@ -61,7 +61,7 @@ import * as Y from 'yjs';
 import { now, monotonicNow, randomU32, setTimer, clearTimer } from '../../runtime/runtime.js';
 import { detachName } from '../../runtime/utils/topic.js';
 import { deletionsId } from './decode.js';
-import { orderedPieces } from './order.js';
+import { orderedPieces, relayRoom } from './order.js';
 
 import { readPluginOptions, assertBooleanOption, assertTimerCeiling } from '../_shared/options.js';
 
@@ -77,8 +77,6 @@ const APPLY_OPTION_KEYS = new Set(['source']);
 const DEFAULT_MAX_UPDATE_BYTES = 256 * 1024;
 /** Default ceiling on a topic's retained + pending CRDT state (1 MiB). */
 const DEFAULT_MAX_DOCUMENT_BYTES = 1024 * 1024;
-/** The part of it that no client fills. */
-const MAX_RELAY_ROOM = 512;
 /** Default ceiling on distinct root types per CRDT document. */
 const DEFAULT_MAX_ROOT_TYPES = 1024;
 /** Default ceiling on subdocuments per CRDT document. Yjs holds about 3 KB for each. */
@@ -192,8 +190,7 @@ const EMPTY_STATE_VECTOR = Uint8Array.of(0);
 export const features = /* @__PURE__ */ Object.freeze({
 	documentBudget: true,
 	rootTypesLimit: true,
-	samePositionInsertLimit: true,
-	syncPieces: true
+	samePositionInsertLimit: true
 });
 
 /**
@@ -4270,9 +4267,7 @@ export function createCrdtAuthority(options = {}) {
 	const maxSamePositionInserts = checkPositiveCapOrInfinity(options.maxSamePositionInserts, 'maxSamePositionInserts') ?? DEFAULT_MAX_SAME_POSITION_INSERTS;
 	const maxUpdateStructs = checkPositiveCapOrInfinity(options.maxUpdateStructs, 'maxUpdateStructs') ?? Infinity;
 	const maxUpdateCopies = checkPositiveCapOrInfinity(options.maxUpdateCopies, 'maxUpdateCopies') ?? DEFAULT_MAX_UPDATE_COPIES;
-	// Clients leave the last bytes to what other instances took at the same
-	// moment, which would leave the two with different documents if refused.
-	const relayRoom = Math.min(MAX_RELAY_ROOM, Math.floor(maxDocumentBytes / 256));
+	const leftFree = relayRoom(maxDocumentBytes);
 	const persistOnEmpty = options.persistOnEmpty !== false;
 	const gc = options.gc !== false;
 	const onError = options.onError;
@@ -5305,7 +5300,7 @@ export function createCrdtAuthority(options = {}) {
 		let waiting = rec.waitingBytes;
 		if (analysis.createsPending) waiting = waitingBytesWith(rec, u8, analysis.waiting);
 		else if (analysis.touchesPending && !analysis.stillWaits) waiting = waitingBytesOf(store, null, pendingDs);
-		const total = () => rec.historyBytes + growth + waiting + (source === 'client' ? relayRoom : 0);
+		const total = () => rec.historyBytes + growth + waiting + (source === 'client' ? leftFree : 0);
 		// An update that adds nothing fits whatever the document holds.
 		if (growth + waiting > rec.waitingBytes && total() > maxDocumentBytes) {
 			// What has to wait is no part of the history.
@@ -5478,15 +5473,25 @@ export function createCrdtAuthority(options = {}) {
 		 * The answer to a sync request, in v2 when the client reads it, asks for
 		 * the whole document and gets it in fewer bytes, else in v1. The client
 		 * needs `format` to read `diff`.
+		 *
+		 * `pieces` comes along with a whole document, also one asked for without
+		 * a state vector, when Yjs would take long to build it from one update,
+		 * and less long in pieces. It is the state vector up to which
+		 * `applySyncAnswer` cuts `diff` with `orderedPieces`. `diff` is v1 then,
+		 * as it is without `pieces`.
 		 * @param {string} topic
 		 * @param {Uint8Array | number[] | null | undefined} stateVector
 		 * @param {boolean} readsV2 what `connectionAcceptsCrdtV2(ws)` says
-		 * @returns {{ format: 1 | 2, diff: Uint8Array | null }}
+		 * @returns {{ format: 1 | 2, diff: Uint8Array | null, pieces?: Uint8Array }}
 		 */
 		answerSync(topic, stateVector, readsV2) {
 			const rec = topics.get(topic);
-			if (readsV2 && stateVector?.length === 1 && stateVector[0] === 0 && rec?.loaded &&
-				!rec.doc.store.pendingStructs && !rec.doc.store.pendingDs) {
+			const empty = stateVector?.length === 1 && stateVector[0] === 0;
+			const whole = (empty || stateVector === null || stateVector === undefined) && rec?.loaded &&
+				!rec.doc.store.pendingStructs && !rec.doc.store.pendingDs;
+			const pieces = whole ? syncBase(rec) : null;
+			if (pieces !== null) return { format: 1, diff: authority.diff(topic, stateVector), pieces };
+			if (whole && empty && readsV2) {
 				const v1Bytes = rec.docBytesExact ? rec.encodedBytes : refreshExactBytes(rec).encodedBytes;
 				if (v1Bytes >= rec.v2FromBytes) {
 					const bytes = encodeWholeV2(rec.doc);
@@ -5496,23 +5501,6 @@ export function createCrdtAuthority(options = {}) {
 				}
 			}
 			return { format: 1, diff: authority.diff(topic, stateVector) };
-		},
-
-		/**
-		 * Whether a client that holds nothing should build the document in
-		 * pieces, because Yjs would take long to build it from one update and
-		 * less long that way: the state vector up to which it cuts the answer
-		 * with `orderedPieces`, or null. The answer itself stays what `diff`
-		 * gives, in v1. Null for every other sync.
-		 * @param {string} topic
-		 * @param {Uint8Array | number[] | null | undefined} stateVector
-		 * @returns {Uint8Array | null}
-		 */
-		syncPieces(topic, stateVector) {
-			const rec = topics.get(topic);
-			if (!rec?.loaded || !(stateVector?.length === 1 && stateVector[0] === 0)) return null;
-			if (rec.doc.store.pendingStructs || rec.doc.store.pendingDs) return null;
-			return syncBase(rec);
 		},
 
 		/**

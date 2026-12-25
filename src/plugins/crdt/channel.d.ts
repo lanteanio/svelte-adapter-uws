@@ -6,7 +6,9 @@ export interface CrdtChannelTransport {
 	 * Reliable no-reply upstream send for one opaque update (bytes as a JSON
 	 * `number[]`). Must not silently drop while the connection is open; while
 	 * disconnected the channel does not call it (the next sync's state-vector
-	 * exchange uploads everything the server lacks).
+	 * exchange uploads everything the server lacks). With limits in the sync
+	 * reply it gets an update past them only when that cannot go up in parts,
+	 * so that the transport can refuse it.
 	 */
 	sendUpdate: (bytes: number[]) => void;
 	/**
@@ -16,7 +18,8 @@ export interface CrdtChannelTransport {
 	 * missing-structs diff, and the server's own state vector. The mount id
 	 * lets the server count mounts (not syncs) when several channels on one
 	 * connection resolve to the same document. A state vector of `[0]`
-	 * requests the full document, including after a write downgrade.
+	 * requests the full document, including after a write downgrade. The reply
+	 * tells what the updates that were sent before it have changed.
 	 */
 	sync: (stateVector: number[], mountId: number) => Promise<{
 		topic?: string;
@@ -25,13 +28,23 @@ export interface CrdtChannelTransport {
 		/** The Yjs update format of `diff`, both from `authority.answerSync`. Left out it is 1. */
 		format?: 1 | 2;
 		/**
-		 * What `authority.syncPieces` gave for this request: the state vector
-		 * up to which the channel cuts a v1 `diff` into several updates before
-		 * it applies them, for a document that Yjs takes long to build from
-		 * one. Left out or null, `diff` goes in as it is.
+		 * From `authority.answerSync`, for a document that Yjs takes long to
+		 * build from one update: the state vector up to which the channel cuts
+		 * a v1 `diff` into several updates before it applies them. Left out or
+		 * null, `diff` goes in as it is.
 		 */
 		pieces?: number[] | Uint8Array | null;
 		sv?: number[] | Uint8Array | null;
+		/**
+		 * The most bytes the server takes in one update. A larger upload goes up
+		 * in parts of whole transactions, one after the other. One transaction
+		 * that is larger is cut. Left out, all goes up as one update.
+		 */
+		maxUpdateBytes?: number;
+		/** The most bytes the server takes in one WebSocket message, which bounds a part as well. */
+		maxFrameBytes?: number;
+		/** The most bytes the server keeps for the document. A transaction it has no room for is not cut. */
+		maxDocumentBytes?: number;
 	} | null | undefined>;
 	/** Optional: tell the server this mount is gone (reference release before socket close). */
 	close?: (mountId: number) => void;
@@ -144,9 +157,9 @@ export interface CrdtChannel {
 	 * notifies existing facet observers before the channel reports synced.
 	 */
 	readonly readOnly: boolean;
-	/** True after a successful sync on the current connection. */
+	/** True after a successful sync on the current connection, with all parts of a large upload sent. */
 	readonly synced: boolean;
-	/** True while the last sync attempt failed and recovery is pending. */
+	/** True while the last sync attempt failed and recovery is pending, or while later edits go up in parts. */
 	readonly degraded: boolean;
 	/** The resolved wire topic (`__crdt:` + name), or null before the first sync reply. */
 	readonly topic: string | null;

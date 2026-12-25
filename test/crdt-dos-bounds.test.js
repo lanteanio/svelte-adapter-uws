@@ -1880,7 +1880,7 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 			expect(taken).toMatchObject({ ok: true, applied: true, code: null, documentBytes: stored.length });
 			expect(Buffer.compare(taken.bytes, stored)).toBe(0);
 			expect(Buffer.compare(auth.diff('blank'), stored)).toBe(0);
-			expect(compared(() => expect(auth.syncPieces('blank', [0])).toBeInstanceOf(Uint8Array))).toBe(0);
+			expect(compared(() => expect(auth.answerSync('blank', [0], false).pieces).toBeInstanceOf(Uint8Array))).toBe(0);
 			// It goes on as any other replica.
 			expect(auth.admitUpdate('blank', box(0)).applied).toBe(true);
 			expect(auth.admitUpdate('blank', stored, { source: 'cluster' })).toMatchObject({ ok: true, applied: false, code: 'DUPLICATE' });
@@ -2005,11 +2005,14 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 						Y.applyUpdate(whole, edit);
 					}
 					// The answer stays one update. The client cuts it up to this state.
-					let upTo;
+					let answer;
 					// The load has looked at that already, and the first joiner gets what it found.
-					expect(compared(() => { upTo = auth.syncPieces('t', [0]); })).toBe(0);
+					expect(compared(() => { answer = auth.answerSync('t', [0], true); })).toBe(0);
+					const { format, diff, pieces: upTo } = answer;
+					expect(format).toBe(1);
 					expect(upTo).toBeInstanceOf(Uint8Array);
-					const pieces = orderedPieces(auth.diff('t', [0]), upTo);
+					expect(Buffer.compare(diff, auth.diff('t', [0]))).toBe(0);
+					const pieces = orderedPieces(diff, upTo);
 					expect(pieces.length).toBeGreaterThan(1);
 					const joiner = new Y.Doc();
 					expect(compared(() => joiner.transact(() => { for (const piece of pieces) Y.applyUpdate(joiner, piece); }))).toBeLessThan(asOne / 10);
@@ -2019,9 +2022,11 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 					joiner.destroy();
 				}
 				// Only the first sync of a client that holds nothing comes in pieces.
-				expect(auth.syncPieces('t', Y.encodeStateVector(whole))).toBe(null);
-				expect(auth.syncPieces('t', null)).toBe(null);
-				expect(auth.syncPieces('other', [0])).toBe(null);
+				for (const [topic, vector] of [['t', Y.encodeStateVector(whole)], ['other', [0]], ['other', null]]) {
+					expect(auth.answerSync(topic, vector, true)).not.toHaveProperty('pieces');
+				}
+				// Without a state vector it is the whole document as well.
+				expect(auth.answerSync('t', null, true)).toEqual(auth.answerSync('t', [0], true));
 				whole.destroy();
 				auth.destroy();
 			}
@@ -2070,12 +2075,11 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 			expect(compared(() => Y.applyUpdate(new Y.Doc(), stored))).toBeLessThan(10_000);
 			const auth = createCrdtAuthority({ persist: { load: () => stored } });
 			await auth.acquire('t');
-			expect(auth.syncPieces('t', [0])).toBe(null);
+			expect(auth.answerSync('t', [0], false)).toEqual({ format: 1, diff: auth.diff('t', [0]) });
 			// A document in which no order takes long is not looked at twice.
 			const plain = createCrdtAuthority({ persist: { load: () => chain(3000) } });
 			await plain.acquire('t');
-			expect(plain.syncPieces('t', [0])).toBe(null);
-			expect(plain.syncPieces('t', [0])).toBe(null);
+			for (let i = 0; i < 2; i++) expect(plain.answerSync('t', [0], false)).toEqual({ format: 1, diff: plain.diff('t', [0]) });
 			auth.destroy();
 			plain.destroy();
 		}, 60_000);
@@ -2112,7 +2116,7 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 				await auth.acquire('t');
 				for (const update of [first, fan(1500), chain(3000)]) expect(auth.admitUpdate('t', update).applied).toBe(true);
 				/** What it takes to look at the document again, which builds it in pieces, or nothing. */
-				const ask = () => compared(() => expect(auth.syncPieces('t', [0])).toBeInstanceOf(Uint8Array));
+				const ask = () => compared(() => expect(auth.answerSync('t', [0], false).pieces).toBeInstanceOf(Uint8Array));
 				expect(ask()).toBeGreaterThan(1000);
 				expect(ask()).toBe(0);
 				const characters = (client, count) => rawUpdate((v, o) => {
@@ -2138,7 +2142,7 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 				expect(ask()).toBeGreaterThan(1000);
 				// What waits is not part of any piece.
 				expect(auth.admitUpdate('t', rawUpdate((v, o) => { [1, 1, 93, 5].forEach(v); o.push(4 | 128); v(93); v(4); o.push(1, 120); v(0); })).applied).toBe(true);
-				expect(auth.syncPieces('t', [0])).toBe(null);
+				expect(auth.answerSync('t', [0], false).pieces).toBeUndefined();
 				auth.destroy();
 			} finally {
 				releaseRuntimeClock();
@@ -2221,7 +2225,7 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 				const work = await comparedBy(() => auth.acquire('t'));
 				if (inPieces) expect(work).toBeLessThan(square * square * 1.1);
 				else expect(work).toBeLessThan(asOne * 1.5);
-				expect(compared(() => expect(auth.syncPieces('t', [0]) !== null).toBe(inPieces))).toBe(0);
+				expect(compared(() => expect(auth.answerSync('t', [0], false).pieces !== undefined).toBe(inPieces))).toBe(0);
 				// Asked again after more than a few edits it says the same.
 				for (let i = 0; i < 300; i++) {
 					expect(auth.admitUpdate('t', rawUpdate((v, o) => {
@@ -2231,7 +2235,7 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 						v(0);
 					})).applied).toBe(true);
 				}
-				expect(auth.syncPieces('t', [0]) !== null).toBe(inPieces);
+				expect(auth.answerSync('t', [0], false).pieces !== undefined).toBe(inPieces);
 				auth.destroy();
 			}
 		}, 60_000);
@@ -2261,7 +2265,7 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 			expect(asOne).toBeGreaterThan(300_000);
 			const auth = createCrdtAuthority({ persist: { load: () => stored } });
 			expect(await comparedBy(() => auth.acquire('t'))).toBe(asOne);
-			expect(auth.syncPieces('t', [0])).toBe(null);
+			expect(auth.answerSync('t', [0], false).pieces).toBeUndefined();
 			auth.destroy();
 		}, 60_000);
 

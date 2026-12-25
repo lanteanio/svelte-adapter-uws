@@ -12,9 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A client that may write to a CRDT document could make the authority copy or build it
   again for a small update, which took up to seconds each time, and could store one that
   took minutes to open. The authority now applies every update to the document in memory
-  and never copies or builds that again. Before it opens a stored document it counts what Yjs would
-  compare, and it builds a slow one in an order that takes a fraction of the time. A
-  document that takes too long in every order is refused with `UPDATE_TOO_COMPLEX`.
+  and never copies or builds that again. Before it opens a stored document it counts
+  what Yjs would compare, and it builds a slow one in an order that takes a fraction of
+  the time, as a page does that opens it. A document that takes too long in every order
+  is refused with `UPDATE_TOO_COMPLEX`.
   See [documents that take long to build](./docs/plugins.md#documents-that-take-long-to-build).
 - A client that may write to a CRDT document could keep a worker busy for seconds with
   edits to one map key, and again whenever the document was opened. That work now counts
@@ -193,16 +194,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `svelte-adapter-uws/plugins/smooth/commands` exports `createCommandBundler` alone, to be
   loaded with `import()` by apps that decide at run time whether they send binary commands.
-- `authority.syncPieces(topic, stateVector)` says whether a client that holds nothing
-  should build a CRDT document in pieces, because Yjs would take long to build it from
-  one update. An application with its own transport puts the answer into the sync reply
-  as `pieces`, with a v1 `diff`; `createCrdtChannel` does the rest, and a client that
-  does not know the field ends with the same document. See
+- A CRDT channel sends edits that are too large for one update together in parts when
+  the sync reply names `maxUpdateBytes`. Before, a server refused all of them at once, so
+  a user could lose everything typed during an outage. One large paste goes up in parts
+  too, so `maxUpdateBytes` limits a message and no longer an edit. See
   [CRDT documents](./docs/plugins.md#crdt-documents-replicas-sync-persistence).
 - `authority.answerSync(topic, stateVector, connectionAcceptsCrdtV2(ws))` answers a first
   CRDT sync in the Yjs v2 format when that is shorter, for apps with their own transport.
-  A rich text with 5,000 edits went from 659 to 405 KB. See
-  [CRDT documents](./docs/plugins.md#crdt-documents-replicas-sync-persistence).
+  A rich text with 5,000 edits went from 659 to 405 KB. For a document that Yjs takes long
+  to build from one update it adds `pieces`, and `createCrdtChannel` then builds it faster.
+  See [CRDT documents](./docs/plugins.md#crdt-documents-replicas-sync-persistence).
+- `applySyncAnswer(doc, answer, origin)` from `svelte-adapter-uws/plugins/crdt/sync` brings
+  such an answer into a `Y.Doc` of your own, in the browser or on the server. See
+  [sync answers](./docs/plugins.md#sync-answers-for-a-document-of-your-own).
 - Cursors in 3D scenes: positions with `z`, `yaw` and `pitch` glide and travel in binary
   form, and `cursor(topic, { canvas, project })` draws them where the camera of each page
   sees them. See [pointers in 3D scenes](./docs/plugins.md#pointers-in-3d-scenes-project).

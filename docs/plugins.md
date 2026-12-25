@@ -1891,7 +1891,7 @@ rng.reseed(42); // the next draw is spawnX again
 
 ### CRDT documents (replicas, sync, persistence)
 
-The building blocks for conflict-free shared documents: every participant holds a local replica, concurrent edits merge to the same value everywhere without a transform step, and reconnect/offline recovery is one idempotent state-vector exchange. The high-level surface lives in [svelte-realtime](https://github.com/lanteanio/svelte-realtime)'s `live.doc()` / `live.map()` / `live.array()`; the adapter ships the primitives for apps composing their own wire. Built on [yjs](https://github.com/yjs/yjs) (a regular dependency, loaded only when these subpaths are imported); Yjs types never appear on the public surface - documents are opaque bytes to everything but these two modules.
+The building blocks for conflict-free shared documents: every participant holds a local replica, concurrent edits merge to the same value everywhere without a transform step, and reconnect/offline recovery is one idempotent state-vector exchange. The high-level surface lives in [svelte-realtime](https://github.com/lanteanio/svelte-realtime)'s `live.doc()` / `live.map()` / `live.array()`; the adapter ships the primitives for apps composing their own wire. Built on [yjs](https://github.com/yjs/yjs) (a regular dependency, loaded only when these subpaths are imported). Only [`applySyncAnswer`](#sync-answers-for-a-document-of-your-own) takes a Yjs document. To everything else on the public surface documents are opaque bytes.
 
 ```js
 // Server: the per-topic authoritative replica set + the persistence schedule.
@@ -1920,14 +1920,12 @@ const codec = createCrdtWireCodec();
 
 // A joiner syncs: reference the replica, answer with exactly what it lacks.
 await authority.acquire(topic);
-// pieces: up to where the client cuts a document that Yjs takes long to build from one update
-const pieces = authority.syncPieces(topic, clientStateVector);
 const reply = {
-  // diff: the missing structs (full state for a new client), format: how to read them
-  ...(pieces
-    ? { pieces, format: 1, diff: authority.diff(topic, clientStateVector) }
-    : authority.answerSync(topic, clientStateVector, connectionAcceptsCrdtV2(ws))),
+  // diff: the missing structs (full state for a new client), format: how to read them,
+  // pieces: only for a document that takes long to build from one update
+  ...authority.answerSync(topic, clientStateVector, connectionAcceptsCrdtV2(ws)),
   sv: authority.stateVector(topic), // so the client can upload what the SERVER lacks
+  maxUpdateBytes: 262_144, // the limit of the authority: a larger upload comes in parts
 };
 
 // Merge a new edit; duplicate or already-held state returns null.
@@ -1955,6 +1953,24 @@ authority.destroy();
 
 `answerSync` sends the whole document in the Yjs v2 update format, `format: 2`, when the client reads it and it is shorter. That is what a first load gets, and an answer that takes back rejected edits. In our measurements a rich text of 300 paragraphs with 5,000 edits went from 659 to 405 KB, sent as base64 in JSON, a board of 200 cards after 5,000 moves from 81 to 62 KB, and a list of 1,000 objects stayed at 105 KB. Every other answer is v1, `format: 1`: a document in which edits wait for others, or with a value in an embed or a format that v2 would change (a key `__proto__`, half of a surrogate pair), and all that an open document still lacks. Live edits and uploads are v1 as well, because one typed character takes 38 bytes instead of 31 on the wire in v2. `authority.diff(topic, stateVector)` always gives v1. Send `format` and `sv` along with `diff`: the channel refuses bytes that do not fit `format`, stays `degraded` and asks again.
 
+Yjs can take seconds to build a large document from one update when many people wrote at the same places. For such a document `answerSync` adds `pieces` to a first load in v1, and the channel builds the document from several updates, in an order that takes a fraction of the time. Send `pieces` along as well. A client that does not know the field ends with the same document.
+
+#### Sync answers for a document of your own
+
+An application that keeps its own `Y.Doc` instead of a channel, in the browser or on the server, brings the answer into it with `applySyncAnswer`:
+
+```js
+import * as Y from "yjs";
+import { applySyncAnswer } from "svelte-adapter-uws/plugins/crdt/sync";
+
+const doc = new Y.Doc();
+applySyncAnswer(doc, reply, "server"); // like Y.applyUpdate, the last argument is the origin
+```
+
+It reads `diff` in the `format` of the answer and builds the document from `pieces` where the answer has them, all in one transaction. The bytes can be a `Uint8Array` or the array of numbers that JSON makes of them. An answer without `diff` changes nothing. To copy a document on the server, for a check of your own for example, ask for it without a state vector: `applySyncAnswer(doc, authority.answerSync(topic, null, false))`. The document has to come from the yjs that the adapter uses, so the function throws when two versions of yjs are installed and `doc` is from the other one.
+
+#### The client channel
+
 ```js
 // Client: the channel owns the local replica and the recovery loop.
 import { createCrdtChannel } from "svelte-adapter-uws/plugins/crdt/channel";
@@ -1975,6 +1991,10 @@ they are gone. An edit of a nested type while the document is read-only is
 taken back in the same way. Read nested types from the facet again once
 `synced` is reported, the ones from before no longer belong to the document.
 Disable editing while `channel.readOnly` is true.
+
+What a client uploads after a sync can be larger than one update may be, for example after an hour without a connection. Name the limits of your server in the sync reply: `maxUpdateBytes` and `maxDocumentBytes` of the authority and `maxFrameBytes`, the `platform.maxPayloadLength`. The channel then sends such an upload in parts. After each part it calls `sync` again, and the `sv` of the reply decides what comes next. So answer a sync after the updates that came before it on the connection; a part that is missing in the reply goes up again a second later, then after 2, 4 and up to 30 seconds, and at once after a reconnect. The channel does not give up. A part consists of whole transactions, which means that the server, a check of yours and other people only see states that the user had. Edits made meanwhile wait and go along. Until the last part is sent `synced` is false, or `degraded` is true if the channel was in sync before. A server that has lost the document gets it back in parts too. Those are cut from the document and not along transactions, so a check of yours can see a state there that nobody had. A part is measured in bytes only: an authority with `maxUpdateStructs` can still refuse one that holds many small edits.
+
+One transaction that is larger than an update, such as a large paste, is cut between its items, and a text or a row of values between two characters or values. So `maxUpdateBytes` limits a message, not an edit. To keep a paste small, check it before the edit, and limit the document with `maxDocumentBytes`. Others see such a transaction arrive in steps. What it deletes goes last: while a large text is replaced, they see the new text grow beside the old one, and if the upload stops halfway, the old one is still there. Only a value under the same key goes when the new one arrives, which for a nested type is before its content. When others edit the same rich text meanwhile, a few characters next to a cut can keep a format too many. The channel does not cut a transaction that `maxDocumentBytes` has no room for, with the old content beside the new, or one with a value that is too large by itself. After everything before it has arrived it hands that one to `sendUpdate` as it is, for your refusal. Without limits in the reply all goes up as one update.
 
 A transport may also supply `ingress`, the bind target of a `crdt.update:1` binary ingress binding, and `canSendBinaryUpdate(byteLength)`: the channel then sends each update the predicate allows as raw bytes over that binding and uses `sendUpdate` while the binding is not live or the predicate refuses. The server side decodes it with `decodeCrdtIngressUpdate` from `svelte-adapter-uws/plugins/crdt`; the decoded `bytes` is a view of the received frame, so copy it before keeping it past the ingress `route` call.
 
@@ -2031,7 +2051,7 @@ Yjs builds a document in another order than the one its updates arrived in, and 
 
 - **What is refused:** a document that takes more than 4,194,304 comparisons in both orders. A made-up one close to that opened in 1.3 seconds on a test server, the counting included. `acquire()` then rejects with `UPDATE_TOO_COMPLEX`, and `admitUpdate` returns it for the document of another instance. Whoever asks for a refused document again is answered at once. An open document is never refused for this: updates go into the document in memory, which is not built again.
 - **What to do then:** replace the stored document, or open it with a larger `maxSamePositionInserts`. That raises the limit in proportion, and `Infinity` removes it. A smaller value does not lower it, so a server that is stricter with client updates still opens every document.
-- **With a transport of your own:** a browser that opens the document builds it as well. For the first sync of a client that holds nothing the authority says whether pieces are the shorter way. Send that along as `pieces`, as in the example above, and `createCrdtChannel` does the rest. A client that does not know the field ends with the same document and only takes longer.
+- **In a browser:** a page that opens the document builds it as well. With `pieces` in the first [sync answer](#sync-answers-for-a-document-of-your-own) it takes the same short way as the server. A page that already holds a part of the document builds the rest as one update.
 
 Single-edit merge measures ~2us, a 500-edit offline flush applies in ~0.4ms, and full-state compaction at a 100-entry document costs ~51us (`bench/micro-crdt-apply.mjs`).
 

@@ -42,6 +42,7 @@
 | `svelte-adapter-uws/plugins/crdt/client` | Binary CRDT client sink | Browser | supported | [CRDT client sink](./plugins.md#crdt-binary-client-sink) | none |
 | `svelte-adapter-uws/plugins/crdt/replica` | Local CRDT replica primitives | Browser/Node | supported | [CRDT documents](./plugins.md#crdt-documents-replicas-sync-persistence) | none |
 | `svelte-adapter-uws/plugins/crdt/channel` | Reactive CRDT channel | Browser | supported | [CRDT documents](./plugins.md#crdt-documents-replicas-sync-persistence) | none |
+| `svelte-adapter-uws/plugins/crdt/sync` | Sync answers for a Yjs document of your own | Browser/Node | supported | [Sync answers](./plugins.md#sync-answers-for-a-document-of-your-own) | none |
 | `svelte-adapter-uws/plugins/smooth` | Server prediction authority and codec | Node runtime | supported | [Smooth](./plugins.md#smooth-prediction-and-reconciliation) | none |
 | `svelte-adapter-uws/plugins/smooth/client` | Prediction and interpolation client | Browser | supported | [Smooth](./plugins.md#smooth-prediction-and-reconciliation) | none |
 | `svelte-adapter-uws/plugins/smooth/commands` | Binary command sender on its own | Browser | supported | [Binary command batches](./plugins.md#binary-command-batches) | none |

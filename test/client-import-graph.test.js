@@ -25,7 +25,7 @@ const pkg = JSON.parse(readFileSync(resolve(pkgDir, 'package.json'), 'utf8'));
 // Every `/client` export subpath is picked up automatically so a future
 // client plugin is covered without touching this test; the extras are the
 // client-safe entries whose names do not carry the suffix.
-const CLIENT_SAFE_EXTRAS = ['./safe-url', './plugins/crdt/channel', './plugins/smooth/random', './plugins/smooth/commands'];
+const CLIENT_SAFE_EXTRAS = ['./safe-url', './plugins/crdt/channel', './plugins/crdt/sync', './plugins/smooth/random', './plugins/smooth/commands'];
 
 function clientEntryFiles() {
 	const files = [];
