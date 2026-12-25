@@ -1,4 +1,4 @@
-import { monotonicNow, setTimer, clearTimer } from '../runtime.js';
+import { deadlineNow, setTimer, clearTimer } from '../runtime.js';
 import { isClosePending } from './close-frame.js';
 import { receivedTopics, receivesTopic } from './subscription-topics.js';
 import { WS_CAPS, WS_STATS, WS_SUBSCRIPTIONS } from './ws-symbols.js';
@@ -41,7 +41,7 @@ export function createSkippedEvents(send) {
 		const subscriptions = ud[WS_SUBSCRIPTIONS];
 		if (state.topics === null) {
 			if (state.lostAt === -1) return;
-			const now = monotonicNow();
+			const now = deadlineNow();
 			if (now < state.nextAt) {
 				state.timer = setTimer(resume, state.nextAt - now, ws, ud);
 				return;
@@ -102,7 +102,7 @@ export function createSkippedEvents(send) {
 				return;
 			}
 			if (!ud?.[WS_CAPS]?.has(RELAY_RESYNC_CAP)) return;
-			const lostAt = monotonicNow();
+			const lostAt = deadlineNow();
 			if (state === undefined) connections.set(ws, { lostAt, nextAt: 0, pause: 0, topics: null, spread: 0, timer: null });
 			else state.lostAt = lostAt;
 			waiting++;

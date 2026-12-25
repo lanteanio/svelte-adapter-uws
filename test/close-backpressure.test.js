@@ -334,15 +334,15 @@ describe('guardCloseFrames backpressure deferral', () => {
 		expect(isClosePending(first.ws)).toBe(true);
 		expect(isClosePending(second.ws)).toBe(true);
 		expect(isClosePending(third.ws)).toBe(true);
-		// All three share the same timeoutMs and therefore one shared deadline timer.
-		expect(vi.getTimerCount()).toBe(1);
+		// Each has its own timer, because the timers are fake.
+		expect(vi.getTimerCount()).toBe(3);
 
 		clearPendingClose(first.ws);
 		expect(isClosePending(first.ws)).toBe(false);
 		expect(isClosePending(second.ws)).toBe(true);
 		expect(isClosePending(third.ws)).toBe(true);
 		expect(flushPendingClose(first.ws)).toBe(false);
-		expect(vi.getTimerCount()).toBe(1);
+		expect(vi.getTimerCount()).toBe(2);
 
 		second.ws._buffered = 0;
 		expect(flushPendingClose(second.ws)).toBe(true);
@@ -383,6 +383,20 @@ describe('guardCloseFrames backpressure deferral', () => {
 		expect(events.filter((event) => event.op === 'end')).toEqual([
 			{ op: 'end', args: [4429, 'cross-bundle'], recoveryActive: false }
 		]);
+	});
+
+	it('tells each copy of the module about its own deadline closes', async () => {
+		vi.useFakeTimers();
+		const dup = await import(pathToFileURL(path.join(ROOT, 'src/runtime/utils/close-frame.js')).href + '?dup=2');
+		const seen = [];
+		for (const [name, copy] of [['first', { guardCloseFrames, getCloseDeadlineIntent, isDeferredRecoveryClose }], ['second', dup]]) {
+			const { ws } = createProtoSocket({ buffered: 8192 });
+			Object.getPrototypeOf(ws).close = function () { seen.push([name, copy.getCloseDeadlineIntent(this)?.code, copy.isDeferredRecoveryClose(this)]); };
+			copy.guardCloseFrames(ws, { maxBackpressure: 4096, closeDrainTimeoutMs: 700, isRecoveryClose: () => true });
+			ws.end(4429, name);
+		}
+		vi.advanceTimersByTime(700);
+		expect(seen).toEqual([['first', 4429, true], ['second', 4429, true]]);
 	});
 
 	it('skips deferral when maxBackpressure is 0 (unlimited)', () => {

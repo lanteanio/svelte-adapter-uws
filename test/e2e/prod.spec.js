@@ -265,8 +265,9 @@ test.describe('browser client.js (production)', () => {
 			payload: { from: 'node' }
 		}));
 
+		// The sender's own open hook publishes to this topic as well.
 		const eventEl = page.locator('#event');
-		await expect(eventEl).not.toHaveText('none', { timeout: 5000 });
+		await expect(eventEl).toContainText('"prod-hello"', { timeout: 5000 });
 
 		const text = await eventEl.textContent();
 		const parsed = JSON.parse(text);

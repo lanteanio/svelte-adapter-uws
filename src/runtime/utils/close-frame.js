@@ -206,11 +206,13 @@ function closeFrameWireBytes(code, sent) {
 	return 4 + (typeof sent === 'string' ? Buffer.byteLength(sent) : sent.byteLength);
 }
 
-const CLOSE_DEADLINE_QUEUES_SLOT = Symbol.for('adapter-uws.ws.close-deadline-queues');
-/** @type {Map<number, ReturnType<typeof createFixedDelayQueue>>} */
-const closeDeadlineQueues = /** @type {Map<number, ReturnType<typeof createFixedDelayQueue>>} */ (
-	/** @type {any} */ (globalThis)[CLOSE_DEADLINE_QUEUES_SLOT] ??= new Map()
-);
+/**
+ * Not shared through globalThis: the callback below leaves the close code and
+ * the recovery flag in this copy, and the close hook of the socket reads them
+ * from the copy that deferred it.
+ * @type {Map<number, ReturnType<typeof createFixedDelayQueue>>}
+ */
+const closeDeadlineQueues = new Map();
 
 /**
  * Drop an empty per-timeout queue so distinct test timeouts do not accumulate.

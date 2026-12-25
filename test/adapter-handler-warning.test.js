@@ -31,7 +31,9 @@ it.runIf(hasUWS).each([
 ])('only suppresses the generated handler warning for %s', async (_label, options, userHandler) => {
 	const root = mkdtempSync(path.join(tmpdir(), 'uws-warning-'));
 	try {
-		const instance = adapter({ ...options, precompress: false });
+		// The adapter resolves out against cwd, even when Vite has its own root.
+		// Give each case fresh output so it never rewrites another build.
+		const instance = adapter({ ...options, out: path.join(root, 'build'), precompress: false });
 		instance.vite.plugins[0].configResolved({ root });
 		warnings.length = 0;
 		await instance.adapt({
@@ -51,7 +53,10 @@ it.runIf(hasUWS).each([
 			getAppPath: () => '_app',
 			prerendered: { paths: [] },
 			routes: [],
-			copy: (from, to) => cpSync(from, to, { recursive: true })
+			copy(from, to) {
+				expect(to).toBe(path.join(root, 'build'));
+				cpSync(from, to, { recursive: true });
+			}
 		});
 		const empty = warnings.filter(w => w.code === 'EMPTY_BUNDLE').flatMap(w => w.names);
 		expect(empty).toContain('__other');

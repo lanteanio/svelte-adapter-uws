@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { createCursor } from '../src/plugins/cursor/server.js';
 import { createPresence } from '../src/plugins/presence/server.js';
 import { createSnapshotRateLimit } from '../src/plugins/_shared/snapshot-rate-limit.js';
@@ -105,4 +105,63 @@ it('checks snapshot settings when either tracker starts', () => {
 		}
 		expect(() => create({ snapshotRateLimit: null })).not.toThrow();
 	}
+});
+
+it.each([
+	['fake timers', () => { vi.useFakeTimers(); return ms => vi.advanceTimersByTimeAsync(ms); }],
+	['timers without a clock', () => {
+		const timers = [];
+		setRuntimeEnv({ timers: { set: (cb, ms) => timers.push({ cb, ms }), clear() {} } });
+		return async ms => { expect(timers.map(timer => timer.ms)).toEqual([ms]); timers.pop().cb(); };
+	}]
+])('answers a waiting request on %s, and the same socket at once after them', async (_name, install) => {
+	try {
+		const limit = createSnapshotRateLimit('cursor', { burst: 2 });
+		const socket = {};
+		expect(limit.request(socket, 'before')).not.toBeInstanceOf(Promise);
+		const advance = install();
+		expect(limit.request(socket, 'room')).not.toBeInstanceOf(Promise);
+		let answered = false;
+		limit.request(socket, 'room').then(() => { answered = true; });
+		await advance(250);
+		expect(answered).toBe(true);
+		vi.useRealTimers();
+		resetRuntimeEnv();
+		expect(limit.request(socket, 'other')).not.toBeInstanceOf(Promise);
+	} finally {
+		vi.useRealTimers();
+		resetRuntimeEnv();
+	}
+});
+
+it('starts anew for a socket when fake timers bring another clock', () => {
+	const limit = createSnapshotRateLimit('cursor', { burst: 1 });
+	const socket = {};
+	expect(limit.request(socket, 'room')).not.toBeInstanceOf(Promise);
+	vi.useFakeTimers();
+	try {
+		expect(limit.request(socket, 'room')).not.toBeInstanceOf(Promise);
+		expect(limit.request(socket, 'room')).toBeInstanceOf(Promise);
+	} finally {
+		vi.useRealTimers();
+	}
+});
+
+it('answers a socket whose request waited when the fake timers ended', async () => {
+	const limit = createSnapshotRateLimit('cursor', { burst: 2 });
+	const socket = {};
+	const answered = [];
+	const ask = name => Promise.resolve(limit.request(socket, name)).then(() => { answered.push(name); });
+	vi.useFakeTimers();
+	try {
+		ask('room');
+		ask('room');
+	} finally {
+		vi.useRealTimers();
+	}
+	// The next clock is behind until the limit has seen it, or ahead of the wait.
+	await new Promise(resolve => setTimeout(resolve, 10));
+	ask('room');
+	ask('room');
+	await vi.waitFor(() => expect(answered).toEqual(['room', 'room', 'room', 'room']), { timeout: 5000 });
 });
