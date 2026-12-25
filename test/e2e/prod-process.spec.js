@@ -152,6 +152,23 @@ test.describe('answers larger than the socket takes at once', () => {
 			});
 		}
 
+		for (const CLUSTER_MODE of process.platform === 'linux' ? ['reuseport', 'acceptor'] : ['acceptor']) {
+			test(`are given up after SHUTDOWN_TIMEOUT, also with worker threads (${CLUSTER_MODE})`, async () => {
+				await server.stop();
+				server = await startServer({ SHUTDOWN_TIMEOUT: '1', CLUSTER_WORKERS: '2', CLUSTER_MODE });
+				await expect.poll(() => server.output().match(/Worker thread \d+ (listening|registered)/g)?.length).toBe(2);
+				const clients = [];
+				for (const request of Object.values(largeAnswers())) clients.push(await slowClient(server.port, request));
+				const started = Date.now();
+				await signalStop();
+				expect(await server.exited).toEqual({ code: 0, signal: null });
+				expect(Date.now() - started).toBeGreaterThan(900);
+				expect(Date.now() - started).toBeLessThan(10000);
+				expect(server.output().match(/Shutdown complete/g)?.length).toBe(2);
+				for (const { socket } of clients) socket.destroy();
+			});
+		}
+
 		test('do not hold it up once the client has left', async () => {
 			const clients = [];
 			for (const request of Object.values(largeAnswers())) clients.push(await slowClient(server.port, request));

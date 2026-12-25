@@ -259,11 +259,16 @@ if (is_primary) {
 			worker.postMessage({ type: 'shutdown' });
 		}
 
-		// Force terminate after timeout
+		// The workers give up after the same timeout and need a moment more to close
+		// their sockets. One that its `shutdown` hook still holds up is told to leave
+		// then, and one that does not answer either is terminated.
 		setTimeout(() => {
-			for (const [worker] of workers) worker.terminate();
-			process.exit(0);
-		}, shutdown_timeout * 1000).unref();
+			for (const [worker] of workers) worker.postMessage({ type: 'exit' });
+			setTimeout(() => {
+				for (const [worker] of workers) worker.terminate();
+				process.exit(0);
+			}, 1000).unref();
+		}, shutdown_timeout * 1000 + 1000).unref();
 	}
 
 	process.on('SIGTERM', () => graceful_shutdown('SIGTERM'));
@@ -301,6 +306,8 @@ if (is_primary) {
 		parentPort.on('message', (msg) => {
 			if (msg.type === 'shutdown') {
 				graceful_shutdown('shutdown');
+			} else if (msg.type === 'exit') {
+				leave();
 			} else if (msg.type === 'publish') {
 				relayPublish(msg.topic, msg.envelope);
 			} else if (msg.type === 'publish-batched') {
@@ -313,6 +320,17 @@ if (is_primary) {
 	}
 
 	let shutting_down = false;
+
+	async function leave() {
+		if (!isMainThread) {
+			// Node aborts the whole process, and with it the answers of the other
+			// workers, when a thread ends around an open socket. The sockets are
+			// gone a turn after they were closed.
+			closeSockets();
+			await new Promise((resolve) => setTimeout(resolve, 0));
+		}
+		process.exit(0);
+	}
 
 	/** @param {'SIGINT' | 'SIGTERM' | 'shutdown'} reason */
 	async function graceful_shutdown(reason) {
@@ -341,14 +359,7 @@ if (is_primary) {
 		// @ts-expect-error custom events cannot be typed
 		process.emit('sveltekit:shutdown', reason);
 		console.log(`${prefix}Shutdown complete.`);
-		if (!isMainThread) {
-			// Node aborts the whole process, and with it the answers of the other
-			// workers, when a thread ends around an open socket. The sockets are
-			// gone a turn after they were closed.
-			closeSockets();
-			await new Promise((resolve) => setTimeout(resolve, 0));
-		}
-		process.exit(0);
+		await leave();
 	}
 
 	if (isMainThread) {
