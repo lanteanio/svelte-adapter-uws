@@ -1793,6 +1793,63 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 			auth.destroy();
 		}, 30_000);
 
+		it('charges a value put in front of the first value of its key for the way Yjs walks to link it', async () => {
+			/** `count` values of the key "k" from `clock` on, each directly in front of the one before. Nothing lies between their anchors. */
+			const inFront = (clock, count) => rawUpdate((v, o) => {
+				[1, count, 7, clock].forEach(v);
+				for (let i = clock; i < clock + count; i++) {
+					if (i === 0) o.push(4 | 32, 1, 1, 109, 1, 107, 1, 121);
+					else { o.push(4 | 64); v(7); v(i - 1); o.push(1, 120); }
+				}
+				v(0);
+			});
+			/** How many values of the key have no left neighbour to name, and how many there are. */
+			const shape = (doc) => {
+				let values = 0;
+				let unanchored = 0;
+				for (let item = doc.getMap('m')._map.get('k'); item; item = item.left) {
+					values += item.length;
+					if (item.origin === null) unanchored++;
+				}
+				return { values, unanchored, live: doc.getMap('m').get('k') };
+			};
+			// From a client: past the budget of the update the values go behind
+			// the first one, where no replica walks the key for them.
+			const auth = createCrdtAuthority();
+			await auth.acquire('t');
+			const sent = inFront(0, 4000);
+			const result = auth.admitUpdate('t', sent);
+			expect(result.applied).toBe(true);
+			expect(result.bytes).not.toEqual(sent);
+			const viewer = new Y.Doc();
+			Y.applyUpdate(viewer, auth.diff('t'));
+			const seen = shape(viewer);
+			expect(seen.values).toBe(4000);
+			expect(seen.live).toBe('y');
+			expect(seen.unanchored).toBeLessThan(200);
+			viewer.destroy();
+			auth.destroy();
+			// In a stored document: 4,000 such values are a million steps, 12,000
+			// are nine times as many and over the limit in every order.
+			const storedWith = (count) => {
+				const doc = new Y.Doc();
+				Y.applyUpdate(doc, inFront(0, count));
+				const stored = Y.encodeStateAsUpdate(doc);
+				doc.destroy();
+				return stored;
+			};
+			const few = createCrdtAuthority({ persist: { load: () => storedWith(4000) } });
+			await few.acquire('t');
+			const replica = new Y.Doc();
+			Y.applyUpdate(replica, few.diff('t'));
+			expect(shape(replica)).toEqual({ values: 4000, unanchored: 4000, live: 'y' });
+			replica.destroy();
+			few.destroy();
+			const many = createCrdtAuthority({ persist: { load: () => storedWith(12000) }, onError: () => {} });
+			await expect(many.acquire('t')).rejects.toMatchObject({ code: 'UPDATE_TOO_COMPLEX', limit: LIMIT });
+			many.destroy();
+		}, 30_000);
+
 		it('opens a document that takes Yjs long as one update, in an order of its own', async () => {
 			// In the order of arrival the chain is compared with the fan once. As one
 			// update Yjs builds the chain first, and each of the 1,500 fan items

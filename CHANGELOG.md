@@ -33,6 +33,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   document that is slow in every order, which keeps a worker for a little
   more than a second when it is opened, and a client that holds part of a
   slow document still builds the rest as one update.
+- A client could put values of a map key in front of the first value of that
+  key, one after the other. Nothing lies between the anchors of such a value,
+  so nothing was counted for it, but Yjs walks the whole key to link every
+  one of them: 40,000 values in ten small updates kept the server for three
+  seconds each, and every open of the document after that as well. The
+  authority now charges that walk to the update like any other walk along a
+  list, and past the budget of the update the values go behind the first one
+  of the key, where they are as dead as in front of it and cost nothing. A
+  stored document that holds such values is counted in the same way when it
+  is opened.
 - Every way to publish now reaches exactly the connections that are on the
   topic, however they joined or left it, on all three servers.
   See [the socket methods](./docs/hooks.md).

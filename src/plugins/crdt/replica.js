@@ -1878,7 +1878,10 @@ function createListOrder(holderOf, container, walk, pairWalk, coveredCost) {
 			// The second cut can split the item the first one found whole.
 			const stop = startOf(cut);
 			let left = start;
-			let cur = start !== null ? rightOf(start) : stop !== null && leftOf(stop) === null ? stop : firstOf(list);
+			// A value of a key that names no left anchor always costs the way to
+			// the first one, also when it names that one as its right anchor and
+			// nothing lies between: Yjs still follows the key to link it.
+			let cur = start !== null ? rightOf(start) : !keyed && stop !== null && leftOf(stop) === null ? stop : firstOf(list);
 			let fits = cur !== undefined;
 			let found = fits;
 			// Its writer put it in front of an own item of the frame with the same
@@ -1921,6 +1924,10 @@ function createListOrder(holderOf, container, walk, pairWalk, coveredCost) {
 			}
 			if (covered ? !fits : !found) {
 				left = follows ? leftOf(stop) : start !== null ? start : stop !== null ? leftOf(stop) : keyed ? lastOf(list) : null;
+				// In front of the first value of its key it would have no left
+				// neighbour again, and every replica would walk the key for it.
+				// Behind that value it is as dead as in front of it.
+				if (left === null && keyed && stop !== null && rightOf(stop) !== null) left = stop;
 			}
 			const right = left !== null ? rightOf(left) : stop !== null && leftOf(stop) === null ? stop : startOf(list.first ?? null);
 			entry.left = left === null ? null : { client: left.id.client, clock: left.id.clock + left.length - 1 };
@@ -3015,6 +3022,10 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 	function liesBeside(entry, left) {
 		const { origin, rightOrigin } = entry;
 		const { parentKey, parentSub } = /** @type {NonNullable<StructEntry['parentInfo']>} */ (entry.parentInfo);
+		// Yjs links a value without a left anchor by walking its key from the
+		// last value to the first one, whatever lies between its anchors. Only
+		// the first value of a key has no walk, and that one names no anchor.
+		if (origin === null && parentSub !== null && rightOrigin !== null) return false;
 		// Most items of a frame go behind the last unit of another one of it. That
 		// one keeps what follows it itself, without a map for each of them.
 		if (left !== null && left.docItem === null && origin.clock === left.end - 1) {
