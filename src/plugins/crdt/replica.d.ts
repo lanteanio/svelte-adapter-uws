@@ -340,6 +340,7 @@ export const features: Readonly<{
 	documentBudget: true;
 	rootTypesLimit: true;
 	samePositionInsertLimit: true;
+	syncPieces: true;
 }>;
 
 /**
@@ -412,6 +413,17 @@ export interface CrdtAuthority {
 		stateVector: Uint8Array | number[] | null | undefined,
 		readsV2: boolean
 	): { format: 1 | 2; diff: Uint8Array | null };
+	/**
+	 * The whole document as several updates for a client that holds nothing
+	 * (state vector `[0]`), when Yjs would take long to build it from one
+	 * update and less long from these. Send them to that client in this order
+	 * as ordinary v1 updates, before any update that comes later, and tell it
+	 * that it is in sync only after the last one: that one holds the deletes
+	 * and what arrived since the others were cut. Null for every other sync
+	 * and for a document that one update builds as well: answer with
+	 * `answerSync` then. Detect with `features.syncPieces`.
+	 */
+	syncPieces(topic: string, stateVector: Uint8Array | number[] | null | undefined): Uint8Array[] | null;
 	/**
 	 * Current retained + pending byte size of a loaded topic (`encodeStateAsUpdate`
 	 * length plus retained `pendingStructs` and `pendingDs` bytes), or null when

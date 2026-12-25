@@ -120,6 +120,18 @@ const ORDERED_BUILD_SHARE = 16;
 /** Structs of several clients that go into one piece of such a build. Yjs takes its own order for them. */
 const ORDERED_PIECE_STRUCTS = 64;
 /**
+ * Structs that may have arrived since the pieces for a joiner were cut. They
+ * go out behind the pieces as one update, and Yjs can compare each of them
+ * with all the others there.
+ */
+const SYNC_SUFFIX_STRUCTS = 256;
+/**
+ * How many times the time it took to look at a document the answer is kept,
+ * when the document changed in a way that could have changed the answer. A
+ * document that many join does not get looked at for each of them.
+ */
+const SYNC_REST = 64;
+/**
  * How many values of a map key Yjs follows in the time of one comparison. For
  * a value without a left anchor it goes from the last value of its key to the
  * first one, and once more to link it, without comparing anything. Both walks
@@ -157,7 +169,8 @@ const EMPTY_STATE_VECTOR = Uint8Array.of(0);
 export const features = /* @__PURE__ */ Object.freeze({
 	documentBudget: true,
 	rootTypesLimit: true,
-	samePositionInsertLimit: true
+	samePositionInsertLimit: true,
+	syncPieces: true
 });
 
 /**
@@ -4311,6 +4324,7 @@ export function createCrdtAuthority(options = {}) {
 	 *   cachedEncoded: Uint8Array | null,
 	 *   countedBuild: Uint8Array | null,
 	 *   bound: { value: number, each: number, admitted: number, placed: number } | null,
+	 *   sync: { pieces: Uint8Array[] | null, vector: Uint8Array | null, bound: number, each: number, admitted: number, placed: number, at: number, took: number } | null,
 	 *   admitted: number,
 	 *   placed: number,
 	 *   v2FromBytes: number,
@@ -4738,6 +4752,7 @@ export function createCrdtAuthority(options = {}) {
 			cachedEncoded: null,
 			countedBuild: null,
 			bound: null,
+			sync: null,
 			admitted: 0,
 			placed: 0,
 			v2FromBytes: 0,
@@ -5044,24 +5059,25 @@ export function createCrdtAuthority(options = {}) {
 	 * way what Yjs compares for it.
 	 * @param {Uint8Array} bytes the document, valid and with nothing that waits
 	 * @param {number} clientID for the new replica
+	 * @param {{ pieces: Uint8Array[] | null, compared: number } | null} [built] takes the pieces and what Yjs compared for them
 	 * @returns {Y.Doc | null} null if it cannot be cut into pieces, or takes more than a load may take in this order as well
 	 */
-	function buildInOrder(bytes, clientID) {
+	function buildInOrder(bytes, clientID, built = null) {
 		const pieces = orderedPieces(rewriteFrame(bytes, { deletes: false }));
 		if (pieces === null) return null;
 		const deletes = rewriteFrame(bytes, { keep: () => false });
-		const built = new Y.Doc({ gc });
-		built.clientID = clientID;
+		const doc = new Y.Doc({ gc });
+		doc.clientID = clientID;
 		let compared = 0;
 		let done = false;
 		try {
-			Y.transact(built, (transaction) => {
+			Y.transact(doc, (transaction) => {
 				try {
 					for (const piece of pieces) {
-						const count = analyzeUpdate(piece, built, { maxBuildComparisons: maxBuildComparisons - compared, countAll: true }, null, false, true, true, true);
+						const count = analyzeUpdate(piece, doc, { maxBuildComparisons: maxBuildComparisons - compared, countAll: true }, null, false, true, true, true);
 						if (!count.valid || count.createsPending) return;
 						compared += count.compared;
-						Y.applyUpdate(built, piece, REMOTE_ORIGIN);
+						Y.applyUpdate(doc, piece, REMOTE_ORIGIN);
 					}
 					if (deletes.length > EMPTY_DOC_ENCODED_BYTES) applyInParts(transaction, deletes, null);
 					done = true;
@@ -5069,7 +5085,7 @@ export function createCrdtAuthority(options = {}) {
 					// As in `applyAndDetectChange`.
 					for (const type of transaction.changed.keys()) {
 						if (type._item === null) continue;
-						built.on('beforeObserverCalls', suppressNestedEvents);
+						doc.on('beforeObserverCalls', suppressNestedEvents);
 						break;
 					}
 				}
@@ -5077,9 +5093,78 @@ export function createCrdtAuthority(options = {}) {
 		} catch {
 			done = false;
 		}
-		if (done && built.store.pendingStructs === null && built.store.pendingDs === null) return built;
-		try { built.destroy(); } catch { /* ignore */ }
+		if (done && doc.store.pendingStructs === null && doc.store.pendingDs === null) {
+			if (built !== null) {
+				built.pieces = pieces;
+				built.compared = compared;
+			}
+			return doc;
+		}
+		try { doc.destroy(); } catch { /* ignore */ }
 		return null;
+	}
+
+	/**
+	 * How a client that holds nothing gets a document without building it in
+	 * the order Yjs takes for one update, when that order is the long one:
+	 * the pieces of `orderedPieces` for a state the document had not long ago,
+	 * and the state vector of that state. What came since goes out behind them.
+	 *
+	 * A client cannot count, so the choice is made here, as for a load: the
+	 * order of Yjs unless it takes long, the pieces only if they are shorter.
+	 * The answer is kept. It holds as long as it is proved to (see `noteGrowth`),
+	 * and for a short while after something arrived that could have changed
+	 * it, so that looking at the document costs a small share of the time
+	 * however many clients join.
+	 * @param {TopicRecord} rec a loaded topic in which nothing waits
+	 * @returns {{ pieces: Uint8Array[], vector: Uint8Array } | null} null to send the document as one update
+	 */
+	function syncBase(rec) {
+		let structs = 0;
+		for (const list of rec.doc.store.clients.values()) structs += list.length;
+		if (structs ** 2 * 3 <= orderedBuildAt) return null;
+		const kept = rec.sync;
+		if (kept !== null) {
+			const added = rec.admitted - kept.admitted;
+			const quiet = kept.placed === rec.placed;
+			let holds;
+			if (kept.pieces !== null) holds = added <= SYNC_SUFFIX_STRUCTS;
+			else if (quiet && (added === 0 || kept.bound + added * kept.each <= orderedBuildAt)) holds = true;
+			else holds = added <= SYNC_SUFFIX_STRUCTS && monotonicNow() - kept.at < kept.took * SYNC_REST;
+			if (holds) return kept.pieces === null ? null : /** @type {{ pieces: Uint8Array[], vector: Uint8Array }} */ (kept);
+		}
+		const started = monotonicNow();
+		const grows = { most: 0, unanchored: 0 };
+		const bound = buildBound(rec.doc, grows);
+		const each = 2 * (grows.most + 1) + grows.unanchored / KEY_STEPS_PER_COMPARISON;
+		rec.bound = { value: bound, each, admitted: rec.admitted, placed: rec.placed };
+		/** @type {Uint8Array[] | null} */
+		let pieces = null;
+		let vector = null;
+		if (bound > orderedBuildAt) {
+			const bytes = rec.cachedEncoded ?? refreshExactBytes(rec, true).encoded;
+			const blank = new Y.Doc({ gc });
+			try {
+				const longAs = (limit) => analyzeUpdate(bytes, blank, { maxBuildComparisons: limit }, null, false, true, true).refusalCode === 'UPDATE_TOO_COMPLEX';
+				if (longAs(orderedBuildAt)) {
+					const built = { pieces: null, compared: 0 };
+					const doc = buildInOrder(bytes, blank.clientID, built);
+					if (doc !== null) {
+						try { doc.destroy(); } catch { /* ignore */ }
+						// The pieces have to be the shorter way of the two.
+						if (built.compared <= orderedBuildAt || longAs(built.compared)) {
+							({ pieces } = built);
+							vector = Y.encodeStateVector(rec.doc);
+						}
+					}
+				}
+			} finally {
+				try { blank.destroy(); } catch { /* ignore */ }
+			}
+		}
+		const at = monotonicNow();
+		rec.sync = { pieces, vector, bound, each, admitted: rec.admitted, placed: rec.placed, at, took: at - started };
+		return pieces === null ? null : /** @type {{ pieces: Uint8Array[], vector: Uint8Array }} */ (rec.sync);
 	}
 
 	/**
@@ -5726,6 +5811,27 @@ export function createCrdtAuthority(options = {}) {
 				}
 			}
 			return { format: 1, diff: authority.diff(topic, stateVector) };
+		},
+
+		/**
+		 * The whole document as several updates for a client that holds
+		 * nothing, when Yjs would take long to build it from one. The client
+		 * applies them in this order and ends with the same document. All of
+		 * them are v1. The last one holds the deletes and what arrived since the
+		 * others were cut, so the client has the document only after it.
+		 * Null for every other sync, and when one update is the shorter way:
+		 * answer with `answerSync` then.
+		 * @param {string} topic
+		 * @param {Uint8Array | number[] | null | undefined} stateVector
+		 * @returns {Uint8Array[] | null}
+		 */
+		syncPieces(topic, stateVector) {
+			const rec = topics.get(topic);
+			if (!rec?.loaded || !(stateVector?.length === 1 && stateVector[0] === 0)) return null;
+			if (rec.doc.store.pendingStructs || rec.doc.store.pendingDs) return null;
+			const base = syncBase(rec);
+			if (base === null) return null;
+			return [...base.pieces, encodeState(rec.doc, base.vector)];
 		},
 
 		/**

@@ -1654,6 +1654,43 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 			return stored;
 		};
 		const LIMIT = 256 * 64 * 256;
+		/** What Yjs compares while `run` runs: it puts every item it passes into two sets. */
+		const compared = (run) => {
+			const add = Set.prototype.add;
+			let count = 0;
+			Set.prototype.add = function (value) {
+				if (value instanceof Y.Item) count++;
+				return add.call(this, value);
+			};
+			try { run(); } finally { Set.prototype.add = add; }
+			return count / 2;
+		};
+		/** A guestbook: every visitor puts an entry in front of the first one it sees, and four in ten do not see the last one or two. */
+		const guestbook = (entries) => {
+			const book = new Y.Doc();
+			let seed = 4242;
+			const rnd = (k) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % k; };
+			const heads = [null];
+			const visitors = new Set();
+			while (visitors.size < entries) visitors.add(1000 + rnd(1 << 30));
+			// In one transaction: Yjs reads the clocks of all clients for each one.
+			book.transact(() => {
+				for (const client of visitors) {
+					const head = heads[Math.max(0, heads.length - 1 - (rnd(100) < 43 ? 1 + rnd(2) : 0))];
+					Y.applyUpdate(book, rawUpdate((v, o) => {
+						[1, 1, client, 0].forEach(v);
+						if (head === null) o.push(8, 1, 1, 97);
+						else { o.push(8 | 64); v(head.client); v(head.clock); }
+						o.push(1, 126);
+						v(0);
+					}));
+					heads.push(book.getArray('a')._start.id);
+				}
+			});
+			const stored = Y.encodeStateAsUpdate(book);
+			book.destroy();
+			return stored;
+		};
 		const timed = async (run) => {
 			const started = performance.now();
 			const result = await run();
@@ -1760,36 +1797,99 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 			// update Yjs builds the chain first, and each of the 1,500 fan items
 			// passes all of it: 4.5 million comparisons.
 			const attack = await storedAfter([fan(1500), chain(3000)]);
-			// 6,000 visitors of a guestbook, each with an entry in front of the first
-			// one it sees. Four in ten do not see the last one or two. As one update
-			// that is 5 million comparisons, and a few thousand as they arrived.
-			const book = new Y.Doc();
-			let seed = 4242;
-			const rnd = (k) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % k; };
-			const heads = [null];
-			const visitors = new Set();
-			while (visitors.size < 6000) visitors.add(1000 + rnd(1 << 30));
-			// In one transaction: Yjs reads the clocks of all clients for each one.
-			book.transact(() => {
-				for (const client of visitors) {
-					const head = heads[Math.max(0, heads.length - 1 - (rnd(100) < 43 ? 1 + rnd(2) : 0))];
-					Y.applyUpdate(book, rawUpdate((v, o) => {
-						[1, 1, client, 0].forEach(v);
-						if (head === null) o.push(8, 1, 1, 97);
-						else { o.push(8 | 64); v(head.client); v(head.clock); }
-						o.push(1, 126);
-						v(0);
-					}));
-					heads.push(book.getArray('a')._start.id);
-				}
-			});
-			for (const stored of [attack, Y.encodeStateAsUpdate(book)]) {
+			// 6,000 visitors of a guestbook. As one update that is 5 million
+			// comparisons, and a few thousand as they arrived.
+			for (const stored of [attack, guestbook(6000)]) {
 				const auth = createCrdtAuthority({ persist: { load: () => stored } });
 				await auth.acquire('t');
 				expect(Buffer.compare(auth.diff('t'), stored)).toBe(0);
 				auth.destroy();
 			}
-			book.destroy();
+		}, 60_000);
+
+		it('gives a client that holds nothing such a document in pieces, and the same document', async () => {
+			const typed = rawUpdate((v, o) => { [1, 1, 78, 0].forEach(v); o.push(4, 1, 1, 122, 1, 120); v(0); });
+			for (const stored of [await storedAfter([fan(1500), chain(3000)]), guestbook(6000)]) {
+				const auth = createCrdtAuthority({ persist: { load: () => stored } });
+				await auth.acquire('t');
+				const whole = new Y.Doc();
+				const asOne = compared(() => Y.applyUpdate(whole, auth.diff('t')));
+				expect(asOne).toBeGreaterThan(LIMIT);
+				for (const edit of [null, typed]) {
+					// The second time something arrived since the pieces were cut.
+					if (edit !== null) {
+						expect(auth.admitUpdate('t', edit).applied).toBe(true);
+						Y.applyUpdate(whole, edit);
+					}
+					const pieces = auth.syncPieces('t', [0]);
+					expect(pieces.length).toBeGreaterThan(1);
+					const joiner = new Y.Doc();
+					expect(compared(() => { for (const piece of pieces) Y.applyUpdate(joiner, piece); })).toBeLessThan(asOne / 10);
+					expect(joiner.store.pendingStructs).toBe(null);
+					expect(Buffer.compare(Y.encodeStateAsUpdate(joiner), Y.encodeStateAsUpdate(whole))).toBe(0);
+					expect(Buffer.compare(Y.encodeStateAsUpdate(joiner), auth.diff('t'))).toBe(0);
+					joiner.destroy();
+				}
+				// Only the first sync of a client that holds nothing comes in pieces.
+				expect(auth.syncPieces('t', Y.encodeStateVector(whole))).toBe(null);
+				expect(auth.syncPieces('t', null)).toBe(null);
+				expect(auth.syncPieces('other', [0])).toBe(null);
+				whole.destroy();
+				auth.destroy();
+			}
+		}, 60_000);
+
+		it('gives a document as one update when that is the shorter way, or short enough', async () => {
+			// Made against the pieces: 600 clients put an item behind the end of a long
+			// list of its own and then one behind (5,0), so the second one is late in
+			// the pieces. Then a chain of 600 beside those. As one update Yjs takes
+			// the 600 first and compares next to nothing; the pieces take the chain
+			// first and compare every one of the 600 with all of it.
+			const deep = 640;
+			const against = [
+				first,
+				rawUpdate((v, o) => {
+					[1, deep, 4, 0].forEach(v);
+					for (let i = 0; i < deep; i++) {
+						const kind = i % 2 ? 4 : 8;
+						if (i === 0) o.push(kind, 1, 1, 122);
+						else { o.push(kind | 128); v(4); v(i - 1); }
+						o.push(1, kind === 4 ? 120 : 126);
+					}
+					v(0);
+				}),
+				...Array.from({ length: 600 }, (_, j) => rawUpdate((v, o) => {
+					[1, 2, 700 - j, 0].forEach(v);
+					o.push(4 | 128); v(4); v(deep - 1); o.push(1, 120);
+					o.push(8 | 128); v(5); v(0); o.push(1, 126);
+					v(0);
+				})),
+				rawUpdate((v, o) => {
+					[1, 600, 9, 0].forEach(v);
+					for (let i = 0; i < 600; i++) {
+						const kind = i % 2 ? 4 : 8;
+						o.push(kind | 128);
+						if (i === 0) { v(5); v(0); } else { v(9); v(i - 1); }
+						o.push(1, kind === 4 ? 120 : 126);
+					}
+					v(0);
+				})
+			];
+			const doc = new Y.Doc();
+			doc.transact(() => { for (const update of against) Y.applyUpdate(doc, update); });
+			const stored = Y.encodeStateAsUpdate(doc);
+			doc.destroy();
+			expect(compared(() => Y.applyUpdate(new Y.Doc(), stored))).toBeLessThan(10_000);
+			const auth = createCrdtAuthority({ persist: { load: () => stored } });
+			await auth.acquire('t');
+			expect(auth.syncPieces('t', [0])).toBe(null);
+			// A document in which no order takes long is not looked at twice.
+			const plain = createCrdtAuthority({ persist: { load: () => chain(3000) } });
+			await plain.acquire('t');
+			expect(plain.syncPieces('t', [0])).toBe(null);
+			expect(plain.syncPieces('t', [0])).toBe(null);
+			auth.destroy();
+			plain.destroy();
 		}, 60_000);
 
 		it('builds a document it holds once more in that order, for an update that replaces a container', async () => {
@@ -1808,17 +1908,6 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 		}, 60_000);
 
 		it('reads the lists of a held document again once an item arrives with something between its anchors', async () => {
-			/** What Yjs compares while `run` runs: it puts every item it passes into two sets. */
-			const compared = (run) => {
-				const add = Set.prototype.add;
-				let count = 0;
-				Set.prototype.add = function (value) {
-					if (value instanceof Y.Item) count++;
-					return add.call(this, value);
-				};
-				try { run(); } finally { Set.prototype.add = add; }
-				return count / 2;
-			};
 			const auth = createCrdtAuthority();
 			await auth.acquire('t');
 			// 700 items one behind the other in a list of their own, so that the
