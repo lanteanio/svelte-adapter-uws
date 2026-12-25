@@ -16,7 +16,7 @@ import { hasUWS, startRealRuntime, connectRealClient } from './helpers/real-runt
 import { bootViteDev } from './helpers/vite-dev.js';
 import * as client from '../src/client.js';
 import { variantOut } from './fixture/variants.js';
-import { runGatedOrder } from './helpers/gated-room-orders.js';
+import { brokenLater, runGatedOrder } from './helpers/gated-room-orders.js';
 import * as fixtureHandler from './fixture/src/hooks.ws.presence-grace.js';
 
 const GRACE_MS = fixtureHandler.GRACE_MS;
@@ -333,12 +333,91 @@ for (const surface of surfaces) {
 			expect(await standing(p, topic, 'end')).toMatchObject({ waiting: 0, member: false, room: false, tap: false });
 		}, 30_000);
 
-		it('keeps the presence list and the room together in every order', async () => {
-			const p = await peer('gated-orders', []);
-			for (let seed = 1; seed <= 40; seed++) {
-				const { order, standing } = await runGatedOrder(p, seed);
-				expect(standing, `seed ${seed}: ${order}`).toEqual({ member: standing.room, room: standing.room, tap: standing.room, waiting: 0 });
+		// The calls of the hook that wait are named in the order they came.
+		async function room(topic) {
+			const p = await peer(topic, []);
+			let asked = 0;
+			const look = async () => {
+				const { calls, member, room, tap } = await standing(p, topic, 'look ' + asked++);
+				return { calls, has: Object.entries({ member, room, tap }).filter(([, has]) => has).map(([name]) => name) };
+			};
+			return {
+				p,
+				/** What the connection has of the room. */
+				has: async () => (await look()).has,
+				/** Send a frame, and name the calls of the hook it starts. */
+				async send(frame, order = {}) {
+					const before = (await look()).calls.map((call) => call.id);
+					p.send({ type: 'gate-order', ...order });
+					await look();
+					p.send({ type: frame.type, topic, ...frame });
+					return (await look()).calls.map((call) => call.id).filter((id) => !before.includes(id));
+				},
+				/** Let a call go on, and name the ones it starts. */
+				async answer(call, admit = true, after) {
+					const before = (await look()).calls.map((waiting) => waiting.id);
+					p.send({ type: 'gate', call, admit, after });
+					return (await look()).calls.map((waiting) => waiting.id).filter((id) => !before.includes(id));
+				},
+				answered: async (ref) => (await p.waitFor((f) => f?.type?.startsWith('subscribe') && f.ref === ref && f.topic === topic, 3000))?.parsed.type
+			};
+		}
+		const everything = ['member', 'room', 'tap'];
+
+		it('keeps a member whose hook has joined while a later subscribe is refused', async () => {
+			const { has, send, answer, answered } = await room('gated-refused-in-between');
+			const [left] = await send({ type: 'subscribe', ref: 1 });
+			await send({ type: 'unsubscribe' });
+			const [back] = await send({ type: 'subscribe', ref: 2 }, { early: true });
+			await answer(left);
+			await send({ type: 'subscribe', ref: 3 }, { limited: true });
+			expect(await answered(3)).toBe('subscribe-denied');
+			await answer(back);
+			expect(await answered(2)).toBe('subscribed');
+			expect(await has()).toEqual(everything);
+		}, 30_000);
+
+		it('keeps a member whose batch still waits while another plugin checks a snapshot request', async () => {
+			const { has, send, answer, answered } = await room('gated-batch-in-between');
+			const [left] = await send({ type: 'subscribe', ref: 1 });
+			await send({ type: 'unsubscribe' });
+			const [back, other] = await send({ type: 'subscribe-batch', topics: ['gated-batch-in-between', 'gated-batch-other'], ref: 2 });
+			await answer(left);
+			await answer(back);
+			await send({ type: 'plugin-snapshot' });
+			await answer(other);
+			expect(await answered(2)).toBe('subscribed');
+			expect(await has()).toEqual(everything);
+		}, 30_000);
+
+		it('refuses a subscribe whose hook had joined before the member was taken back', async () => {
+			const { has, send, answer, answered } = await room('gated-joined-before');
+			const [first] = await send({ type: 'subscribe', ref: 1 });
+			await send({ type: 'remove' });
+			const [second] = await send({ type: 'subscribe', ref: 2 });
+			await answer(first);
+			const [third] = await send({ type: 'subscribe', ref: 3 }, { early: true });
+			await answer(second, false);
+			expect(await has()).toEqual([]);
+			await answer(third);
+			expect(await answered(3)).toBe('subscribe-denied');
+			expect(await has()).toEqual([]);
+		}, 30_000);
+
+		it('keeps a room, its presence list and its channel together in every order', async () => {
+			// GATED_ORDERS=from-to runs other orders than these.
+			const [from, to] = (process.env.GATED_ORDERS ?? '1-60').split('-').map(Number);
+			let p, rooms = [];
+			for (let seed = from; seed <= to; seed++) {
+				// A connection may join 100 presence rooms.
+				if ((seed - from) % 40 === 0) p = await peer('gated-orders-' + seed, []);
+				const { order, topics, waiting, broken } = await runGatedOrder(p, seed);
+				expect.soft(waiting + broken.length, `seed ${seed} leaves ${broken.join(' and ')} after ${order}`).toBe(0);
+				rooms.push(...topics);
+				if (rooms.length < 80 && seed < to) continue;
+				expect.soft(await brokenLater(p, rooms), 'what came later').toEqual([]);
+				rooms = [];
 			}
-		}, 60_000);
+		}, 600_000);
 	});
 }

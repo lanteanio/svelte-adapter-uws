@@ -4,7 +4,7 @@
 
 import { describe, it, expect } from 'vitest';
 import { pendingSubscribe, trackedSubscribe, trackedUnsubscribe } from 'svelte-adapter-uws/subscriptions';
-import { WS_PLATFORM, WS_REVOKED_UNSUBSCRIBE, beginPendingSubscribe, pendingSubscribeTotal, settleDeniedSubscribe, settleHeldSubscribe, tombstonePendingSubscribe } from '../src/runtime/utils/ws-symbols.js';
+import { WS_PENDING_SUBSCRIBES, WS_PENDING_SUBSCRIBES_TOTAL, WS_PLATFORM, WS_REVOKED_UNSUBSCRIBE, beginPendingSubscribe, isPendingSubscribeCancelled, landPendingSubscribe, pendingSubscribeTotal, settleDeniedSubscribe, settleHeldSubscribe, settlePendingSubscribe, tombstonePendingSubscribe } from '../src/runtime/utils/ws-symbols.js';
 import { MAX_SUBSCRIPTIONS_PER_CONNECTION } from '../src/runtime/utils/caps.js';
 import { MAX_PENDING_SUBSCRIBES_PER_CONNECTION } from '../src/runtime/utils/caps.js';
 import { mockWs } from './_helpers.js';
@@ -169,6 +169,53 @@ describe('pendingSubscribe', () => {
 			return false;
 		});
 		expect(settleDeniedSubscribe(ud, 'room', sibling, true)).toBe('deny');
+	});
+
+	it('shares its record with a plugin that carries an older copy of these helpers', () => {
+		// What 0.6.0-next.99 does with the same Map.
+		const older = {
+			begin(ud, topic) {
+				const pending = ud[WS_PENDING_SUBSCRIBES] ??= new Map();
+				if (!pending.has(topic)) pending.set(topic, { epoch: 0, inflight: 0, granted: false });
+				pending.get(topic).inflight++;
+				ud[WS_PENDING_SUBSCRIBES_TOTAL] = (ud[WS_PENDING_SUBSCRIBES_TOTAL] ?? 0) + 1;
+				return pending.get(topic).epoch;
+			},
+			revoke(ud, topic) { const entry = ud[WS_PENDING_SUBSCRIBES].get(topic); entry.epoch++; entry.granted = false; },
+			settle(ud, topic, token) {
+				const entry = ud[WS_PENDING_SUBSCRIBES].get(topic);
+				if (--entry.inflight <= 0) ud[WS_PENDING_SUBSCRIBES].delete(topic);
+				ud[WS_PENDING_SUBSCRIBES_TOTAL]--;
+				return entry.epoch === token;
+			}
+		};
+		const { ws, ud } = socket();
+		const undone = [];
+		ud[WS_PLATFORM] = { [WS_REVOKED_UNSUBSCRIBE]: (_ws, topic) => { undone.push(topic); } };
+		const theirs = older.begin(ud, 'room');
+		const first = beginPendingSubscribe(ud, 'room');
+		older.revoke(ud, 'room');
+		const second = beginPendingSubscribe(ud, 'room');
+		expect([first, second].map((token) => isPendingSubscribeCancelled(ud, 'room', token))).toEqual([true, false]);
+		expect(landPendingSubscribe(ws, ud, 'room', first)).toBe(false);
+		tombstonePendingSubscribe(ud, 'room');
+		expect(landPendingSubscribe(ws, ud, 'room', second)).toBe(false);
+		expect(undone, 'their attempt has no hook to wait for').toEqual(['room']);
+		expect(older.settle(ud, 'room', theirs)).toBe(false);
+		expect([pendingSubscribeTotal(ud), ud[WS_PENDING_SUBSCRIBES].size]).toEqual([0, 0]);
+		const fresh = beginPendingSubscribe(ud, 'room');
+		expect(settlePendingSubscribe(ud, 'room', fresh, true)).toBe(true);
+	});
+
+	it('takes back what a hook set up when the adapter refuses the topic it admitted', () => {
+		const { ws, ud } = socket();
+		const undone = [];
+		ud[WS_PLATFORM] = { [WS_REVOKED_UNSUBSCRIBE]: (_ws, topic) => { undone.push(topic); } };
+		const first = beginPendingSubscribe(ud, 'room'), second = beginPendingSubscribe(ud, 'room');
+		expect(landPendingSubscribe(ws, ud, 'room', first, false)).toBe(false);
+		expect(undone, 'the second one can still be admitted').toEqual([]);
+		expect(landPendingSubscribe(ws, ud, 'room', second, false)).toBe(false);
+		expect(undone).toEqual(['room']);
 	});
 
 	it('does not run land on a socket whose surface already reports it closed', async () => {
