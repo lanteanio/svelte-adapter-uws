@@ -27,10 +27,10 @@
  *   - When the reply names `maxUpdateBytes` and an upload is larger, it goes
  *     up in parts, and so does one edit that is larger. There is one part on
  *     the way at a time. The channel asks for the server's state after each, and
- *     that decides what comes next, so a part that got lost or was refused
- *     leaves no hole. Edits made meanwhile wait and go along. A part is made of
- *     whole local transactions, so the document is as the user had it after
- *     every part. Only a transaction that is too large by itself is cut.
+ *     that decides what comes next, so a part that got lost leaves no hole.
+ *     Edits made meanwhile wait and go along. A part is made of whole local
+ *     transactions, so the document is as the user had it after every part.
+ *     Only a transaction that is too large by itself is cut.
  *   - Frames that arrive while the FIRST sync is in flight (before the wire
  *     topic is known) are buffered and replayed after the reply names the
  *     topic; replaying overlap is a no-op because the merge is idempotent.
@@ -58,7 +58,7 @@
 import * as Y from 'yjs';
 import { restoreSnapshot, detachTypeTree } from './rollback.js';
 import { orderedPieces } from './order.js';
-import { firstPart, lacks, pack } from './parts.js';
+import { cut, lacks, pack } from './parts.js';
 import { on, status, bindIngress, registerWireCodec } from '../../client.js';
 import { formatDiagnostic } from '../../client-diagnostic.js';
 import { randomU32, setTimer, clearTimer } from '../../client-runtime.js';
@@ -237,7 +237,7 @@ export function createCrdtChannel(options) {
 	let localWrites = false;
 	/**
 	 * Local edits that the server may lack, one update each, the oldest first.
-	 * An upload in parts is made of them.
+	 * They are the parts of an upload that is too large for one update.
 	 * @type {Uint8Array[]}
 	 */
 	let edits = [];
@@ -245,7 +245,7 @@ export function createCrdtChannel(options) {
 	let maxUpdateBytes = Infinity, maxFrameBytes = Infinity, maxDocumentBytes = Infinity;
 	/** The size of a part. It fits into a JSON frame too, where a byte takes up to four characters. */
 	let partBytes = Infinity;
-	/** An upload in parts is under way. Local edits wait for their turn in it. */
+	/** An upload in parts is under way. Local edits wait in `edits` meanwhile. */
 	let uploading = false;
 	/** Where the part begins that the next sync asks about. */
 	let sentPart = '';
@@ -315,6 +315,11 @@ export function createCrdtChannel(options) {
 		(u8.length + 16 <= maxFrameBytes && canSendBinary(u8.length)) ||
 		JSON.stringify(Array.from(u8)).length + frameOverhead <= maxFrameBytes));
 
+	/** Make one of small edits that follow each other. */
+	function packEdits() {
+		edits = pack(edits, Math.min(KEPT_EDIT_BYTES, partBytes));
+	}
+
 	/**
 	 * Send one local update upstream via binary ingress when live and within
 	 * the transport's binary size guard, otherwise fall back to JSON.
@@ -351,7 +356,7 @@ export function createCrdtChannel(options) {
 		localWrites = true;
 		if (!everSynced || partBytes < Infinity) {
 			edits.push(update);
-			if (edits.length % KEPT_EDITS === 0) edits = pack(edits, KEPT_EDIT_BYTES);
+			if (edits.length % KEPT_EDITS === 0) packEdits();
 		}
 		if (!synced || uploading) return;
 		if (fits(update)) return sendUpstream(update);
@@ -525,6 +530,25 @@ export function createCrdtChannel(options) {
 		try { transport.close(mountId); } catch { /* never throw out of destroy or sync settle */ }
 	}
 
+	/** Make parts of the edits: small ones become one, one that is too large several. */
+	function divideEdits() {
+		if (!edits.every(fits)) {
+			// The size of the document with an edit, but without those after it.
+			let size = Y.encodeStateAsUpdate(doc).length;
+			const parts = [];
+			for (let i = edits.length - 1; i >= 0; i--) {
+				const edit = edits[i];
+				// Nothing of an edit goes up that the document has no room for.
+				const own = fits(edit) || size > maxDocumentBytes ? null : cut(edit, partBytes);
+				parts.push(...(own?.reverse() ?? [edit]));
+				size -= edit.length;
+			}
+			edits = parts.reverse();
+		}
+		packEdits();
+		edits = pack(edits, partBytes);
+	}
+
 	/**
 	 * Send what the server lacks. If that is too large for one update, send a
 	 * part of it and ask then what the server has.
@@ -537,29 +561,22 @@ export function createCrdtChannel(options) {
 	function upload(mine, vector, known, asked) {
 		const clocks = Y.decodeStateVector(vector);
 		edits = edits.filter((edit) => lacks(edit, clocks, known));
-		let next = mine, last = true;
-		if (!fits(mine)) {
-			const { from } = Y.parseUpdateMeta(mine), own = doc.clientID;
-			if (edits.length > 0 && [...from.keys()].every((client) => client === own)) {
-				// A part of the first edit can have arrived.
-				edits[0] = Y.diffUpdate(edits[0], vector);
-				edits = pack(pack(edits, KEPT_EDIT_BYTES), partBytes);
-				// A server that lost something older needs that first.
-				if (!(Y.parseUpdateMeta(edits[0]).from.get(own) > (from.get(own) ?? Infinity))) next = edits[0];
-			}
-			last = next !== mine && edits.length === 1;
-			if (!fits(next)) {
-				// Nothing of an edit goes up when the document has no room for all of it.
-				const size = next === mine ? 0 : edits.reduce((left, edit) => (edit === next ? left : left - edit.length), Y.encodeStateAsUpdate(doc).length);
-				const part = size > maxDocumentBytes ? null : firstPart(next, partBytes, known());
-				// The server has all deletes, and there is nothing else.
-				if (part === null && next[0] === 0) return true;
-				// What cannot be cut goes to the transport as it is, for its refusal.
-				last = part === null;
-				next = part ?? next;
-			}
+		if (fits(mine)) {
+			sendUpstream(mine);
+			return true;
 		}
-		if (last) {
+		/** Where the edits begin for each client. @type {Map<number, number>} */
+		const kept = new Map();
+		for (const edit of edits) for (const [client, clock] of Y.parseUpdateMeta(edit).from) if (!kept.has(client)) kept.set(client, clock);
+		// A server that was restarted can lack more than the last edits.
+		if (edits.length === 0 || ![...Y.parseUpdateMeta(mine).from].every(([client, clock]) => clock >= /** @type {number} */ (kept.get(client)))) {
+			edits = cut(mine, partBytes, known()) ?? [mine];
+			if (edits.length === 0) return true;
+		}
+		divideEdits();
+		const [next] = edits;
+		// The transport refuses what cannot be cut. Everything before it has arrived.
+		if (edits.length === 1 || !fits(next)) {
 			sendUpstream(next);
 			return true;
 		}
@@ -1118,6 +1135,15 @@ export function createCrdtChannel(options) {
 
 		destroy() {
 			if (destroyed) return;
+			// The rest of an upload in parts goes out now. Nobody asks for the
+			// server's state after each of them any more.
+			if (uploading && (lastStatus === 'open' || lastStatus === 'suspended')) {
+				divideEdits();
+				for (const edit of edits) {
+					if (!fits(edit)) break;
+					sendUpstream(edit);
+				}
+			}
 			destroyed = true;
 			// Tell the server this mount is gone so its reference releases
 			// now, not at socket close. Cover in-flight syncs so a mount

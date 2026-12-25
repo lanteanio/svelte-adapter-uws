@@ -7,7 +7,7 @@ import * as Y from 'yjs';
 import { hasUWS } from './helpers/real-runtime.js';
 import { createCrdtAuthority } from '../src/plugins/crdt/replica.js';
 import { CRDT_TOPIC_PREFIX } from '../src/plugins/crdt/server.js';
-import { firstPart, pack } from '../src/plugins/crdt/parts.js';
+import { cut, pack } from '../src/plugins/crdt/parts.js';
 
 const cleanups = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
@@ -225,6 +225,16 @@ function editBoard({ channel, cards, order, text, mine }, steps, seed = 7) {
 		expect(test.sent.at(-1).length).toBeLessThan(5100);
 	});
 
+	it('leaves out all of a transaction in which one value cannot be cut', async () => {
+		const test = await open({ limits: { maxUpdateBytes: 4000 } });
+		test.cards.set('first', {});
+		test.channel.transact(() => {
+			for (let i = 0; i < 10; i++) { test.order.push('c' + i); test.cards.set('c' + i, 'n'.repeat(i === 9 ? 5000 : 1000)); }
+		});
+		await vi.waitFor(() => expect(test.refused).toEqual(['UPDATE_TOO_LARGE']), 4000);
+		expect(test.view).toEqual({ cards: { first: {} }, order: [], text: '' });
+	});
+
 	it('leaves out an edit that the document has no room for, and keeps those before it', async () => {
 		const test = await open({ limits: { maxUpdateBytes: 4000, maxDocumentBytes: 30_000 } });
 		for (let i = 0; i < 10; i++) test.cards.set('c' + i, 'n'.repeat(1000));
@@ -247,6 +257,20 @@ function editBoard({ channel, cards, order, text, mine }, steps, seed = 7) {
 		expect(test.refused).toEqual([]);
 		expect(updates).toBeGreaterThan(8);
 		expect(test.states.map((state) => states.indexOf(state))).not.toContain(-1);
+	});
+
+	it('sends the rest at once when the channel closes', async () => {
+		const test = await open({ limits: { maxUpdateBytes: 4096 } });
+		await test.done();
+		for (let i = 0; i < 10; i++) test.cards.set('c' + i, 'n'.repeat(1000));
+		test.text.insert(0, 'x'.repeat(10_000));
+		test.text.insert(0, 'last ');
+		const mine = test.mine();
+		test.onSync = () => { if (test.updates.length === 12) test.channel.destroy(); };
+		await vi.waitFor(() => expect(test.view).toEqual(mine), 4000);
+		expect(test.refused).toEqual([]);
+		// The first ten went up by themselves. No sync is between the last parts.
+		expect(test.arrived.filter((entry) => entry === 'sync').length).toBeLessThan(5);
 	});
 
 	it('asks again after a second when the server did not take a part', async () => {
@@ -335,22 +359,26 @@ describe('cutting an update', () => {
 	}
 
 	it('gives any document in parts that fit, wait for nothing and add up to it', () => {
-		let parts = 0;
-		for (let seed = 1; seed <= 150; seed++) {
+		let count = 0, whole = 0;
+		for (let seed = 1; seed <= 300; seed++) {
 			const source = randomDocument(seed, 80), copy = new Y.Doc();
 			// Half of the copies hold the beginning of the document already.
 			if (seed % 2) Y.applyUpdate(copy, Y.encodeStateAsUpdate(randomDocument(seed, 30)));
-			const limit = 150 + seed * 3;
-			for (let round = 0; ; round++) {
-				expect(round).toBeLessThan(400);
-				const missing = Y.encodeStateAsUpdate(source, Y.encodeStateVector(copy));
-				const part = firstPart(missing, limit, Y.createDeleteSetFromStructStore(copy.store).clients);
-				if (part === null) break;
+			const limit = 60 + seed * 3;
+			const missing = Y.encodeStateAsUpdate(source, Y.encodeStateVector(copy));
+			const parts = cut(missing, limit, Y.createDeleteSetFromStructStore(copy.store).clients);
+			if (parts === null) {
+				// A struct that is not a text or a row of values stays whole.
+				expect(limit).toBeLessThan(200);
+				whole++;
+				continue;
+			}
+			for (const part of parts) {
 				expect(part.length).toBeLessThanOrEqual(limit);
 				Y.applyUpdate(copy, part);
 				expect(copy.store.pendingStructs ?? copy.store.pendingDs).toBeNull();
-				parts++;
 			}
+			count += parts.length;
 			// Which neighbours Yjs has merged into one item is the only difference.
 			const [mine, theirs] = [copy, source].map((doc) => {
 				const fresh = new Y.Doc();
@@ -359,7 +387,8 @@ describe('cutting an update', () => {
 			});
 			expect(mine, 'seed ' + seed).toBe(theirs);
 		}
-		expect(parts).toBeGreaterThan(1000);
+		expect(count).toBeGreaterThan(1000);
+		expect(whole).toBeGreaterThan(0);
 	});
 
 	it('merges neighbours up to a size and keeps their order', () => {
