@@ -161,9 +161,9 @@ export function createCrdtChannel(options: {
 	 * state-vector exchange that converges a terminally-dropped fan-out frame
 	 * (a loss with no causally-later update, which the pending-structs
 	 * detector cannot see) without waiting for a reconnect. An in-sync
-	 * exchange costs one tiny request answered with an empty diff. `0`
-	 * disables it. A present value must be finite, non-negative and no greater
-	 * than 2147483647 ms. Null uses the default of 30000.
+	 * exchange uploads nothing and gets an empty `diff`. `0` disables it. A
+	 * present value must be finite, non-negative and no greater than
+	 * 2147483647 ms. Null uses the default of 30000.
 	 */
 	reconcileIntervalMs?: number;
 }): CrdtChannel;

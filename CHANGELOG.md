@@ -670,6 +670,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   any more until it connected again. End it with `ws.unsubscribe` or `platform.unsubscribe`,
   see the [migration guide](./docs/migrations/0.5-to-0.6.md#end-topics-that-server-code-joined).
   A join your `subscribe` or `subscribeBatch` hook makes for its topic still ends with the page.
+- An open CRDT document no longer sends all its deletions both ways with every background
+  sync. For a rich text after 5,000 edits that is 234 bytes instead of 11 KB, every 30
+  seconds and for each tab.
 - A replay buffer whose first row was sent before the publish threw no longer gives a later
   row the same epoch and number, when another row was published during that call. A client
   with the first row was told that it had everything. The same holds when the buffer

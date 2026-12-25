@@ -28,7 +28,17 @@ import {
 	CRDT_INGRESS_KIND,
 	CRDT_INGRESS_SCHEMA_VERSION
 } from '../src/plugins/crdt/codec.js';
+import { deletionsId } from '../src/plugins/crdt/decode.js';
 import * as crdtServer from '../src/plugins/crdt/server.js';
+
+// Worked out from the formula in PROTOCOL.md, which every implementation shares.
+it.each([
+	[[], 6774958124032887],
+	[[0, 1, 7, 1, 0, 40], 8205527497209574],
+	[[0, 2, 9, 1, 0, 40, 7, 2, 3, 200, 1, 255, 1, 5], 5975767097556793]
+])('names the deletions %j with the id %d', (update, id) => {
+	expect(deletionsId(Uint8Array.from(update))).toBe(id);
+});
 
 const SV = CRDT_SCHEMA_VERSION;
 

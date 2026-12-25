@@ -59,6 +59,7 @@ import { isUtf8 } from 'node:buffer';
 import * as Y from 'yjs';
 import { now, monotonicNow, randomU32, setTimer, clearTimer } from '../../runtime/runtime.js';
 import { detachName } from '../../runtime/utils/topic.js';
+import { deletionsId } from './decode.js';
 
 import { readPluginOptions, assertBooleanOption, assertTimerCeiling } from '../_shared/options.js';
 
@@ -4897,6 +4898,8 @@ export function createCrdtAuthority(options = {}) {
 		 * `stateVector` lacks, independent of how long it was away. A missing,
 		 * empty, oversized, or malformed state vector yields the full document
 		 * state - always correct, because re-applying known structs is a no-op.
+		 * No bytes at all when the vector names the same deletions and nothing is
+		 * missing (`deletionsId`).
 		 * When a differential sync expands past the canonical full state or
 		 * `maxDocumentBytes`, the smaller bounded full state is returned instead.
 		 * @param {string} topic
@@ -4918,6 +4921,9 @@ export function createCrdtAuthority(options = {}) {
 						if (withheld) return encodeIntegrated(rec.doc, norm.bytes, true);
 						const delta = encodeState(rec.doc, norm.bytes);
 						if (delta.byteLength <= EMPTY_DOC_ENCODED_BYTES) return delta;
+						const clocks = Y.decodeStateVector(norm.bytes);
+						// Only the entry for the deletions has clock 0, do not hash without it.
+						if ([...clocks.values()].includes(0) && clocks.has(deletionsId(delta))) return new Uint8Array(0);
 						if (rec.docBytesExact) {
 							if (delta.byteLength <= rec.encodedBytes && delta.byteLength <= maxDocumentBytes) {
 								return delta;

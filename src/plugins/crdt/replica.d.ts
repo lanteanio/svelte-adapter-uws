@@ -383,6 +383,8 @@ export interface CrdtAuthority {
 	 * expands past the canonical full state or `maxDocumentBytes`), or null when
 	 * the topic is unloaded. When more than 4,096 structs wait for others, a
 	 * joiner gets the document without them. Leave the vector out to store it.
+	 * No bytes (length 0) when the vector comes from a channel that has every
+	 * edit and every deletion.
 	 */
 	diff(topic: string, stateVector?: Uint8Array | number[] | null): Uint8Array | null;
 	/**
