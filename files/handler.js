@@ -14,7 +14,7 @@ import { server } from './_init.js';
 import { wsModule } from './ws-handler-bridge.js';
 import { parseCookies, createCookies } from './cookies.js';
 import { mergeStaticHeaders, revalidationHeaders } from './static-headers.js';
-import { mimeLookup, parse_as_bytes, parse_origin, writeChunkWithBackpressure, responseChunkBytes, readReady, isDedupBufferable, declaresBodyPastCap, readBodyUpTo, drainCoalesced, computePressureReason, computeTopPublishers, nextTopicSeq, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, esc, isValidWireTopic, createScopedTopic, isOriginAllowed, isAuthOriginAccepted, describeUnsafeSameOriginConfig, originFromHeaders, OriginHeaderError, refusedHeaderSetting, createUpgradeAdmission, resolveRequestId, assert, readAssertionCounts, WS_SUBSCRIPTIONS, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, WS_REQUEST_ID_KEY, WS_CAPS, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX, runHook, runUnsubscribeHook } from './utils.js';
+import { mimeLookup, parse_as_bytes, parse_origin, writeChunkWithBackpressure, responseChunkBytes, readReady, isDedupBufferable, declaresBodyPastCap, readBodyUpTo, drainCoalesced, computePressureReason, computeTopPublishers, nextTopicSeq, completeEnvelope, wrapBatchEnvelope, canShareBatchFrame, collapseByCoalesceKey, esc, isValidWireTopic, createScopedTopic, isOriginAllowed, isAuthOriginAccepted, describeUnsafeSameOriginConfig, originFromHeaders, OriginHeaderError, refusedHeaderSetting, createUpgradeAdmission, resolveRequestId, assert, readAssertionCounts, WS_SUBSCRIPTIONS, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, WS_REQUEST_ID_KEY, WS_CAPS, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX, runHook, runUnsubscribeHook } from './utils.js';
 
 /* global ENV_PREFIX */
 /* global PRECOMPRESS */
@@ -1535,78 +1535,8 @@ const platform = {
 		messages = collapseByCoalesceKey(messages);
 		if (messages.length === 0) return;
 
-		// Pick the fanout strategy before allocating per-event envelopes.
-		// uWS's C++ TopicTree dispatch via app.publish is genuinely faster
-		// than a JS-side per-subscriber loop for mixed-subscriber-set
-		// batches; the wire-batching win is real only when every relevant
-		// subscriber receives the same event slice. Two such cases:
-		//
-		//   1. Single-topic batch: every subscriber to that topic gets
-		//      every event. Build one shared batch frame.
-		//   2. All-see-all: a multi-topic batch where every connection
-		//      subscribed to ANY batch topic is subscribed to ALL of
-		//      them. Same shared-frame outcome.
-		//
-		// Otherwise we fall back to per-event publish() so the caller
-		// pays no penalty for choosing publishBatched on small / disjoint
-		// shapes (verified by `bench/27-publish-batched-ab.mjs`).
-		const firstTopic = messages[0].topic;
-		let allSameTopic = true;
-		for (let i = 1; i < messages.length; i++) {
-			if (messages[i].topic !== firstTopic) { allSameTopic = false; break; }
-		}
-
-		// Combined detection pass: walk the subscriber set once to
-		// determine whether the batch qualifies for the fast path
-		// (single-topic or all-see-all) AND whether every interested
-		// connection has advertised the 'batch' capability. We need
-		// both: the shared-frame fast path is only safe when every
-		// recipient can decode the {type:'batch',...} envelope.
-		let allSeeAll = true;
-		let everyoneCapable = true;
-		/** @type {Set<string> | null} */
-		let batchTopics = null;
-		if (!allSameTopic) {
-			batchTopics = new Set();
-			for (let i = 0; i < messages.length; i++) batchTopics.add(messages[i].topic);
-		}
-		for (const ws of wsConnections) {
-			const ud = ws.getUserData();
-			const subs = ud[WS_SUBSCRIPTIONS];
-			if (!subs || subs.size === 0) continue;
-			let touchesAny = false;
-			if (allSameTopic) {
-				touchesAny = subs.has(firstTopic);
-			} else {
-				let touchesAll = true;
-				for (const t of /** @type {Set<string>} */ (batchTopics)) {
-					if (subs.has(t)) touchesAny = true;
-					else touchesAll = false;
-				}
-				if (touchesAny && !touchesAll) { allSeeAll = false; break; }
-			}
-			if (!touchesAny) continue;
-			const caps = ud[WS_CAPS];
-			if (!caps || !caps.has('batch')) { everyoneCapable = false; break; }
-		}
-
-		// Slow-path fallback: per-event publish() so the caller pays
-		// no penalty on small / disjoint shapes. Also the safe
-		// degradation when any interested subscriber is non-cap-able -
-		// they would otherwise receive an unparseable batch frame.
-		if ((!allSameTopic && !allSeeAll) || !everyoneCapable) {
-			for (let i = 0; i < messages.length; i++) {
-				const m = messages[i];
-				platform.publish(m.topic, m.event, m.data, m.options);
-			}
-			return;
-		}
-
-		// Fast path: build per-event envelopes (also stamps seq + bumps
-		// per-topic stats), wrap into a shared batch frame, and hand
-		// fanout to uWS's C++ TopicTree via app.publish. In all-see-all
-		// every interested subscriber is subscribed to every batch
-		// topic, so dispatching on any one of them reaches them all.
+		// Build the per-event envelopes (also stamps seq + bumps per-topic
+		// stats). Both ways to send them below use these.
 		/** @type {Array<{ topic: string, env: string }>} */
 		const events = new Array(messages.length);
 		for (let i = 0; i < messages.length; i++) {
@@ -1629,12 +1559,31 @@ const platform = {
 			s.b += env.length;
 		}
 
+		// One frame for everybody needs the same recipients for every topic, all
+		// able to read it. Asked after the envelopes were built, because the
+		// data's own toJSON() has run by then.
+		const shared = canShareBatchFrame(events, wsConnections, platform.subscribers);
+		if (!shared) {
+			// Otherwise the events go out one by one, as publish() sends them.
+			for (let i = 0; i < events.length; i++) {
+				const { topic, env } = events[i];
+				const o = messages[i].options;
+				const result = app.publish(topic, env, false, false);
+				const relayed = !!(parentPort && (!o || o.relay !== false));
+				if (relayed) batchRelay(topic, env);
+				if (wsDebug) {
+					console.log('[ws] publish topic=%s event=%s bytes=%d delivered=%s',
+						topic, messages[i].event, env.length, result || relayed);
+				}
+			}
+			return;
+		}
+
 		// Cross-worker relay: a single 'publish-batched' IPC carrying the
-		// pre-built per-event envelopes. The receiving worker re-runs the
-		// detection (allSeeAll + everyoneCapable for ITS local subscriber
-		// set) and dispatches via its own fast or slow path. This keeps
-		// the wire-batching benefit cluster-wide instead of degrading to
-		// per-event relays on worker boundaries.
+		// pre-built per-event envelopes. The receiving worker asks the same
+		// question about ITS local subscribers and sends one frame or single
+		// events. This keeps the wire-batching benefit cluster-wide instead of
+		// degrading to per-event relays on worker boundaries.
 		if (parentPort) {
 			const relayed = [];
 			for (let i = 0; i < messages.length; i++) {
@@ -1657,16 +1606,14 @@ const platform = {
 			warnLargeBatchFrame(sharedBatchEnv.length);
 		}
 
-		// Hand fanout to uWS's C++ TopicTree. Any batch topic works
-		// as the dispatch channel because every interested subscriber
-		// is subscribed to every batch topic in the all-see-all case
-		// (single-topic is the trivial sub-case).
-		const fanoutTopic = allSameTopic ? firstTopic : messages[0].topic;
+		// Hand fanout to uWS's C++ TopicTree. Any batch topic works as the
+		// dispatch channel because they all have the same subscribers.
+		const fanoutTopic = events[0].topic;
 		const result = app.publish(fanoutTopic, sharedBatchEnv, false, false);
 
 		if (wsDebug) {
-			console.log('[ws] publishBatched events=%d single-topic=%s fanoutTopic=%s delivered=%s',
-				events.length, allSameTopic, fanoutTopic, result);
+			console.log('[ws] publishBatched events=%d fanoutTopic=%s delivered=%s',
+				events.length, fanoutTopic, result);
 		}
 	},
 
@@ -3923,11 +3870,10 @@ export function relayPublish(topic, envelope) {
 }
 
 /**
- * Re-dispatch a relayed publishBatched call from another worker. The
- * detection (allSeeAll + everyoneCapable) is re-run against THIS
- * worker's local subscriber set: a worker with a different cap profile
- * or different subscription overlap may take the slow path even when
- * the originating worker took the fast path. Seqs were stamped by the
+ * Re-dispatch a relayed publishBatched call from another worker. Whether
+ * one frame fits everybody is asked again for THIS worker's subscribers:
+ * they can differ from those of the originating worker in topics and in
+ * capabilities. Seqs were stamped by the
  * originator and ride along in each per-event envelope; we never
  * re-stamp and never re-relay.
  *
@@ -3942,44 +3888,7 @@ export function relayPublishBatched(events) {
 		first: typeof events[0].env
 	});
 
-	const firstTopic = events[0].topic;
-	let allSameTopic = true;
-	for (let i = 1; i < events.length; i++) {
-		if (events[i].topic !== firstTopic) { allSameTopic = false; break; }
-	}
-
-	let allSeeAll = true;
-	let everyoneCapable = true;
-	let batchTopics = null;
-	if (!allSameTopic) {
-		batchTopics = new Set();
-		for (let i = 0; i < events.length; i++) batchTopics.add(events[i].topic);
-	}
-	for (const ws of wsConnections) {
-		const ud = ws.getUserData();
-		const subs = ud[WS_SUBSCRIPTIONS];
-		if (!subs || subs.size === 0) continue;
-		let touchesAny = false;
-		if (allSameTopic) {
-			touchesAny = subs.has(firstTopic);
-		} else {
-			let touchesAll = true;
-			for (const t of /** @type {Set<string>} */ (batchTopics)) {
-				if (subs.has(t)) touchesAny = true;
-				else touchesAll = false;
-			}
-			if (touchesAny && !touchesAll) { allSeeAll = false; break; }
-		}
-		if (!touchesAny) continue;
-		const caps = ud[WS_CAPS];
-		if (!caps || !caps.has('batch')) { everyoneCapable = false; break; }
-	}
-
-	if ((!allSameTopic && !allSeeAll) || !everyoneCapable) {
-		// Slow path: per-event app.publish, mirroring the local
-		// fallback and matching the receive-side semantics that
-		// cap-able subs on this worker would have seen if the
-		// originator had taken its slow path too.
+	if (!canShareBatchFrame(events, wsConnections, platform.subscribers)) {
 		for (let i = 0; i < events.length; i++) {
 			app.publish(events[i].topic, events[i].env, false, false);
 		}
@@ -3990,6 +3899,5 @@ export function relayPublishBatched(events) {
 	const slice = new Array(events.length);
 	for (let i = 0; i < events.length; i++) slice[i] = events[i].env;
 	const sharedBatchEnv = wrapBatchEnvelope(slice);
-	const fanoutTopic = allSameTopic ? firstTopic : events[0].topic;
-	app.publish(fanoutTopic, sharedBatchEnv, false, false);
+	app.publish(events[0].topic, sharedBatchEnv, false, false);
 }

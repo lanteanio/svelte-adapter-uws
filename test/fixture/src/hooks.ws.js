@@ -1,3 +1,4 @@
+import { threadId } from 'node:worker_threads';
 import { upgradeResponse } from 'svelte-adapter-uws/upgrade-response';
 import { large } from './lib/large.js';
 import { record } from './lib/probe.js';
@@ -57,7 +58,11 @@ export function message(ws, { data, platform }) {
 			msg.payload
 		);
 	}
-	if (msg.type === 'join') ws.subscribe(msg.topic);
+	if (msg.type === 'join') {
+		ws.subscribe(msg.topic);
+		platform.send(ws, 'test-topic', 'joined', { threadId });
+	}
+	if (msg.type === 'batch') platform.publishBatched(msg.events);
 	if (msg.type === 'leave') {
 		platform.send(ws, 'test-topic', 'left', platform.unsubscribe(ws, msg.topic));
 	}

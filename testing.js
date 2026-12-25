@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { parseCookies } from './files/cookies.js';
-import { nextTopicSeq, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, esc, isValidWireTopic, createScopedTopic, resolveRequestId, createChaosState, createUpgradeAdmission, readAssertionCounts, assert, WS_SUBSCRIPTIONS, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, WS_REQUEST_ID_KEY, WS_CAPS, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, runHook, runUnsubscribeHook } from './files/utils.js';
+import { nextTopicSeq, completeEnvelope, wrapBatchEnvelope, canShareBatchFrame, collapseByCoalesceKey, esc, isValidWireTopic, createScopedTopic, resolveRequestId, createChaosState, createUpgradeAdmission, readAssertionCounts, assert, WS_SUBSCRIPTIONS, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, WS_REQUEST_ID_KEY, WS_CAPS, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, runHook, runUnsubscribeHook } from './files/utils.js';
 
 // Curated re-exports for downstream test code (extensions, app-side
 // integration tests, custom transport bridges that need to assert on
@@ -208,26 +208,32 @@ export async function createTestServer(options = {}) {
 		return result;
 	}
 
+	/**
+	 * Send a frame to every subscriber of a topic. Fast path: hand fan-out to
+	 * uWS's C++ TopicTree. Chaos cannot intercept C++ dispatch, so when a
+	 * scenario is active this degrades to a JS-side fanout that consults the
+	 * chaos state per recipient.
+	 *
+	 * @param {string} topic
+	 * @param {string} payload
+	 */
+	function fanOutT(topic, payload) {
+		if (chaos.scenario === null) return app.publish(topic, payload, false, false);
+		let delivered = false;
+		for (const ws of wsConnections) {
+			if (!ws.isSubscribed(topic)) continue;
+			sendOutboundT(ws, payload);
+			delivered = true;
+		}
+		return delivered;
+	}
+
 	const platform = {
 		publish(topic, event, data, options) {
 			const seq = (options && options.seq === false)
 				? null
 				: nextTopicSeq(topicSeqs, topic);
-			const msg = envelope(topic, event, data, seq);
-			// Fast path: hand fan-out to uWS's C++ TopicTree. Chaos cannot
-			// intercept C++ dispatch, so when a scenario is active we
-			// degrade to a JS-side fanout that consults the chaos state
-			// per recipient.
-			if (chaos.scenario === null) {
-				return app.publish(topic, msg, false, false);
-			}
-			let delivered = false;
-			for (const ws of wsConnections) {
-				if (!ws.isSubscribed(topic)) continue;
-				sendOutboundT(ws, msg);
-				delivered = true;
-			}
-			return delivered;
+			return fanOutT(topic, envelope(topic, event, data, seq));
 		},
 		send(ws, topic, event, data) {
 			const payload = envelope(topic, event, data);
@@ -321,45 +327,6 @@ export async function createTestServer(options = {}) {
 			if (!Array.isArray(messages) || messages.length === 0) return;
 			messages = collapseByCoalesceKey(messages);
 			if (messages.length === 0) return;
-			const firstTopic = messages[0].topic;
-			let allSameTopic = true;
-			for (let i = 1; i < messages.length; i++) {
-				if (messages[i].topic !== firstTopic) { allSameTopic = false; break; }
-			}
-			let allSeeAll = true;
-			let everyoneCapable = true;
-			let batchTopics = null;
-			if (!allSameTopic) {
-				batchTopics = new Set();
-				for (let i = 0; i < messages.length; i++) batchTopics.add(messages[i].topic);
-			}
-			for (const ws of wsConnections) {
-				const ud = ws.getUserData();
-				const subs = ud[WS_SUBSCRIPTIONS];
-				if (!subs || subs.size === 0) continue;
-				let touchesAny = false;
-				if (allSameTopic) {
-					touchesAny = subs.has(firstTopic);
-				} else {
-					let touchesAll = true;
-					for (const t of batchTopics) {
-						if (subs.has(t)) touchesAny = true;
-						else touchesAll = false;
-					}
-					if (touchesAny && !touchesAll) { allSeeAll = false; break; }
-				}
-				if (!touchesAny) continue;
-				const caps = ud[WS_CAPS];
-				if (!caps || !caps.has('batch')) { everyoneCapable = false; break; }
-			}
-			if ((!allSameTopic && !allSeeAll) || !everyoneCapable) {
-				// Slow-path fallback: per-event publish().
-				for (let i = 0; i < messages.length; i++) {
-					const m = messages[i];
-					platform.publish(m.topic, m.event, m.data, m.options);
-				}
-				return;
-			}
 			const events = new Array(messages.length);
 			for (let i = 0; i < messages.length; i++) {
 				const m = messages[i];
@@ -368,31 +335,13 @@ export async function createTestServer(options = {}) {
 					: nextTopicSeq(topicSeqs, m.topic);
 				events[i] = { topic: m.topic, env: envelope(m.topic, m.event, m.data, seq) };
 			}
-			const slice = new Array(events.length);
-			for (let i = 0; i < events.length; i++) slice[i] = events[i].env;
-			const sharedBatchEnv = wrapBatchEnvelope(slice);
-			// Chaos check: when active, sendOutboundT consults drop /
-			// delay state per recipient, so we cannot use the C++
-			// fanout shortcut. Walk subs in JS and route through the
-			// chaos chokepoint.
-			if (chaos.scenario !== null) {
-				for (const ws of wsConnections) {
-					const subs = ws.getUserData()[WS_SUBSCRIPTIONS];
-					if (!subs || subs.size === 0) continue;
-					let receives = false;
-					if (allSameTopic) {
-						receives = subs.has(firstTopic);
-					} else {
-						for (const t of batchTopics) {
-							if (subs.has(t)) { receives = true; break; }
-						}
-					}
-					if (receives) sendOutboundT(ws, sharedBatchEnv);
-				}
+			if (!canShareBatchFrame(events, wsConnections, platform.subscribers)) {
+				for (let i = 0; i < events.length; i++) fanOutT(events[i].topic, events[i].env);
 				return;
 			}
-			const fanoutTopic = allSameTopic ? firstTopic : messages[0].topic;
-			app.publish(fanoutTopic, sharedBatchEnv, false, false);
+			const slice = new Array(events.length);
+			for (let i = 0; i < events.length; i++) slice[i] = events[i].env;
+			fanOutT(events[0].topic, wrapBatchEnvelope(slice));
 		},
 		request(ws, event, data, options) {
 			let userData;

@@ -12,6 +12,8 @@ import {
 	nextTopicSeq,
 	completeEnvelope,
 	wrapBatchEnvelope,
+	canShareBatchFrame,
+	WS_CAPS,
 	collapseByCoalesceKey,
 	esc,
 	isValidWireTopic,
@@ -2763,6 +2765,47 @@ describe('createChaosState', () => {
 });
 
 // - wrapBatchEnvelope ------------------------------------------------------
+
+describe('canShareBatchFrame', () => {
+	// Every way that up to four connections can hold three topics and be able to
+	// read a shared frame or not, against the definition.
+	it('is true exactly when all topics have the same subscribers and these can read it', () => {
+		const names = ['a', 'b', 'c'];
+		const connection = (state) => ({
+			able: state >= 8,
+			isSubscribed: (topic) => (state >> names.indexOf(topic) & 1) === 1,
+			getUserData: () => state >= 8 ? { [WS_CAPS]: new Set(['batch']) } : {}
+		});
+		const wrong = [];
+		for (let n = 1; n <= 4; n++) {
+			for (let code = 0; code < 16 ** n; code++) {
+				const list = Array.from({ length: n }, (_, i) => connection(code >> 4 * i & 15));
+				const subscribers = (topic) => list.filter((ws) => ws.isSubscribed(topic)).length;
+				for (const topics of [['a'], ['a', 'b'], ['a', 'b', 'c', 'a']]) {
+					const expected = list.every((ws) => {
+						const held = topics.filter((topic) => ws.isSubscribed(topic)).length;
+						return held === 0 || (held === topics.length && ws.able);
+					});
+					if (canShareBatchFrame(topics.map((topic) => ({ topic })), new Set(list), subscribers) !== expected) {
+						wrong.push(`${topics} ${code.toString(16).padStart(n, '0')}`);
+					}
+				}
+			}
+		}
+		expect(wrong.length, wrong.slice(0, 5).join('; ')).toBe(0);
+	});
+
+	it('passes over a connection that has closed meanwhile', () => {
+		const closed = { isSubscribed() { throw new Error('closed'); }, getUserData() { throw new Error('closed'); } };
+		const open = { isSubscribed: () => true, getUserData: () => ({ [WS_CAPS]: new Set(['batch']) }) };
+		for (const topics of [['a'], ['a', 'b']]) {
+			for (const others of [0, 3]) {
+				const list = new Set([closed, open, ...Array.from({ length: others }, () => ({ ...open, isSubscribed: () => false }))]);
+				expect(canShareBatchFrame(topics.map((topic) => ({ topic })), list, () => 1)).toBe(true);
+			}
+		}
+	});
+});
 
 describe('wrapBatchEnvelope', () => {
 	it('produces a {type:"batch",events:[]} frame for an empty list', () => {

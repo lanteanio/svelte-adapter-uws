@@ -2,6 +2,7 @@ import { test, expect } from '@playwright/test';
 import { readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
+import WebSocket from 'ws';
 import { SIZE, large } from '../fixture/src/lib/large.js';
 import { BUILD_DIR, startServer } from './server-process.js';
 
@@ -184,6 +185,54 @@ test.describe('answers larger than the socket takes at once', () => {
 		expect(received.split('static file content').length - 1).toBe(50);
 		expect(received.endsWith('\r\n\r\nOK')).toBe(true);
 	});
+});
+
+test.describe('events published together', () => {
+	/** A client in a topic of its own that the hook joined it to, and the thread that serves it. */
+	async function member(port, topic) {
+		const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+		const frames = [];
+		ws.on('message', (raw) => frames.push(JSON.parse(raw.toString())));
+		await new Promise((resolve, reject) => ws.on('open', resolve).on('error', reject));
+		ws.send(JSON.stringify({ type: 'join', topic }));
+		await expect.poll(() => frames.some((f) => f.event === 'joined')).toBe(true);
+		return {
+			ws, topic,
+			thread: frames.find((f) => f.event === 'joined').data.threadId,
+			events: () => frames.flatMap((f) => f.type === 'batch' ? f.events : [f]).filter((f) => f.topic?.startsWith('user:')).map((f) => [f.topic, f.data])
+		};
+	}
+
+	for (const threads of [1, 2]) {
+		test(`reach the members of their own topic only (${threads} ${threads === 1 ? 'thread' : 'worker threads'})`, async () => {
+			const server = await startServer(threads === 1 ? {} : { CLUSTER_WORKERS: '2' });
+			const members = [];
+			try {
+				// The connections spread over the threads by chance: go on until each serves three.
+				const served = (thread) => members.filter((m) => m.thread === thread).length;
+				await expect.poll(async () => {
+					members.push(await member(server.port, `user:${members.length}`));
+					const all = new Set(members.map((m) => m.thread));
+					return all.size === threads && [...all].every((thread) => served(thread) >= 3);
+				}, { timeout: 30000, intervals: [0] }).toBe(true);
+
+				// Each thread sends to all, and to the members that only the other thread has.
+				const notes = (list) => JSON.stringify({ type: 'batch', events: list.map(({ topic }) => ({ topic, event: 'note', data: `for ${topic}` })) });
+				for (const thread of new Set(members.map((m) => m.thread))) {
+					const { ws } = members.find((m) => m.thread === thread);
+					ws.send(notes(members));
+					ws.send(notes(members.filter((m) => m.thread !== thread)));
+				}
+				const expected = threads === 1 ? 1 : 3;
+				for (const m of members) await expect.poll(() => m.events().length).toBeGreaterThanOrEqual(expected);
+				await new Promise((resolve) => setTimeout(resolve, 300));
+				for (const m of members) expect(m.events()).toEqual(Array(expected).fill([m.topic, `for ${m.topic}`]));
+			} finally {
+				for (const { ws } of members) ws.terminate();
+				await server.stop();
+			}
+		});
+	}
 });
 
 test.describe('static file validators across restarts', () => {

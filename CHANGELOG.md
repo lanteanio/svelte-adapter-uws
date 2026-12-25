@@ -23,6 +23,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A POST without a body is answered even if its header arrives in several packets, as it does with a few cookies. An endpoint, a form action or an `authenticate` hook that read the body waited for an end that never came.
 - Static files are sent with one `Date` header instead of two. A 304 repeats the caching headers of the file and no longer says `Content-Length: 0`.
 
+### Security
+
+- `platform.publishBatched()` gives every connection the events of its own topics and no others. Update if your application calls it or uses svelte-realtime.
+
 ## [0.5.12] - 2026-10-23
 
 ### Fixed

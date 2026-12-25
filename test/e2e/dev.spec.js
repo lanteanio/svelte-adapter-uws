@@ -210,6 +210,20 @@ test.describe('WebSocket platform API coverage', () => {
 		client.close();
 	});
 
+	test('publishBatched sends each event to the members of its topic', async () => {
+		const clients = await Promise.all([1, 2, 3].map(async (id) => {
+			const ws = await connectWs();
+			const joined = waitFor(ws, (m) => m.event === 'joined');
+			ws.send(JSON.stringify({ type: 'join', topic: `user:${id}` }));
+			await joined;
+			return { ws, received: collect(ws, 500) };
+		}));
+		clients[0].ws.send(JSON.stringify({ type: 'batch', events: [1, 2, 3].map((id) => ({ topic: `user:${id}`, event: 'note', data: id })) }));
+		const received = await Promise.all(clients.map(async (c) => (await c.received).filter((m) => m.topic?.startsWith('user:') || m.type === 'batch').map((m) => m.data)));
+		expect(received).toEqual([[1], [2], [3]]);
+		for (const { ws } of clients) ws.close();
+	});
+
 	test('cork wraps send in a batched call', async () => {
 		const client = await connectWs();
 		subscribe(client, 'test-topic');

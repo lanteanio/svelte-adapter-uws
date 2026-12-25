@@ -400,6 +400,131 @@ describeUWS('platform.publishBatched', () => {
 	});
 });
 
+// The memberships of uWS decide who receives a publish. A hook can change them
+// with ws.subscribe() and ws.unsubscribe(), without the adapter hearing of it.
+describeUWS('platform.publishBatched and the recipients', () => {
+	const opened = [];
+	/** The server's side of each connection, in the order they opened. */
+	const sockets = [];
+
+	/** Resolves once the server has read all that was sent and its answers are here. */
+	const settled = (client) => new Promise((resolve) => { client.ws.once('pong', resolve); client.ws.ping(); });
+
+	/** What each client received since the last call: `event:data`, a shared frame as a list. */
+	async function received(...clients) {
+		await Promise.all(clients.map(settled));
+		return clients.map((client) => client.frames.splice(0).map(({ parsed }) => parsed.type === 'batch'
+			? parsed.events.map((e) => `${e.event}:${e.data}`)
+			: `${parsed.event}:${parsed.data}`));
+	}
+
+	/** A client that joins `topics` in a hook and subscribes to `tracked` by itself. */
+	async function client(topics, { tracked = [], hello = true } = {}) {
+		const c = await connectAndCollect(server.wsUrl, hello);
+		opened.push(c);
+		for (const topic of topics) c.ws.send(JSON.stringify({ type: 'join', topic }));
+		for (const topic of tracked) c.ws.send(JSON.stringify({ type: 'subscribe', topic }));
+		await settled(c);
+		c.frames.length = 0;
+		return c;
+	}
+
+	async function start() {
+		const { createTestServer } = await import('../testing.js');
+		server = await createTestServer({
+			handler: {
+				open(ws) { sockets.push(ws); },
+				message(ws, { data }) {
+					const msg = JSON.parse(Buffer.from(data).toString());
+					if (msg.type === 'join') ws.subscribe(msg.topic);
+					if (msg.type === 'quit') ws.unsubscribe(msg.topic);
+				}
+			}
+		});
+		return (...events) => server.platform.publishBatched(events.map(([topic, data]) => ({ topic, event: topic, data })));
+	}
+
+	afterEach(async () => {
+		for (const { ws } of opened.splice(0)) ws.terminate();
+		sockets.length = 0;
+		await server?.close();
+		server = null;
+	});
+
+	it('gives connections that joined in a hook the events of their own topic only', async () => {
+		const publish = await start();
+		const users = [await client(['user:1']), await client(['user:2']), await client(['user:3'])];
+		publish(['user:1', 'a'], ['user:2', 'b'], ['user:3', 'c']);
+		expect(await received(...users)).toEqual([['user:1:a'], ['user:2:b'], ['user:3:c']]);
+	});
+
+	it('keeps a tracked subscriber of every topic and a joined one of the first apart', async () => {
+		const publish = await start();
+		const all = await client([], { tracked: ['x', 'y'] });
+		const first = await client(['x']);
+		const last = await client(['y']);
+		publish(['x', 1], ['y', 2]);
+		expect(await received(all, first, last)).toEqual([['x:1', 'y:2'], ['x:1'], ['y:2']]);
+	});
+
+	// Who is asked depends on whether the subscribers are the smaller part.
+	it.each([0, 6])('tells equal numbers of different subscribers apart, with %i other connections', async (others) => {
+		const publish = await start();
+		for (let i = 0; i < others; i++) await client(['z']);
+		const both = await client(['x', 'y']);
+		const x = await client(['x']);
+		const y = await client(['y']);
+		publish(['x', 1], ['y', 2], ['x', 3]);
+		expect(await received(both, x, y)).toEqual([['x:1', 'y:2', 'x:3'], ['x:1', 'x:3'], ['y:2']]);
+	});
+
+	it('leaves out a topic that a hook has ended for a tracked subscriber', async () => {
+		const publish = await start();
+		const c = await client([], { tracked: ['x', 'y'] });
+		c.ws.send(JSON.stringify({ type: 'quit', topic: 'y' }));
+		await settled(c);
+		publish(['x', 1], ['y', 2]);
+		publish(['y', 3], ['x', 4]);
+		expect(await received(c)).toEqual([['x:1', 'x:4']]);
+	});
+
+	it('sends single events to a joined connection that cannot read a shared frame', async () => {
+		const publish = await start();
+		const plain = await client(['x'], { hello: false });
+		const able = await client(['x']);
+		publish(['x', 1], ['x', 2]);
+		expect(await received(plain, able)).toEqual([['x:1', 'x:2'], ['x:1', 'x:2']]);
+	});
+
+	it.each([0, 6])('still sends one frame when everybody holds every topic, however they joined, with %i other connections', async (others) => {
+		const publish = await start();
+		for (let i = 0; i < others; i++) await client(['z']);
+		const room = [await client(['x', 'y']), await client([], { tracked: ['x', 'y'] }), await client(['x'], { tracked: ['y'] })];
+		const other = await client(['z'], { hello: false });
+		publish(['x', 1], ['y', 2]);
+		publish(['z', 3]);
+		expect(await received(...room, other)).toEqual([[['x:1', 'y:2']], [['x:1', 'y:2']], [['x:1', 'y:2']], ['z:3']]);
+	});
+
+	it('asks for the recipients after the data was turned into JSON', async () => {
+		const publish = await start();
+		const stays = await client(['x', 'y']);
+		const quits = await client(['x', 'y']);
+		publish(['x', 1], ['y', { toJSON() { sockets[1].unsubscribe('y'); return 2; } }]);
+		expect(await received(stays, quits)).toEqual([['x:1', 'y:2'], ['x:1']]);
+	});
+
+	it('drops the events of a connection that has left', async () => {
+		const publish = await start();
+		const stays = await client(['x']);
+		const leaves = await client(['y']);
+		leaves.ws.terminate();
+		await waitForClose(leaves.ws);
+		publish(['y', 1], ['x', 2]);
+		expect(await received(stays)).toEqual([['x:2']]);
+	});
+});
+
 describeUWS('client capability handshake', () => {
 	afterEach(async () => {
 		await server?.close();

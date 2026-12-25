@@ -478,6 +478,61 @@ export function wrapBatchEnvelope(eventEnvelopes) {
 }
 
 /**
+ * Whether one frame with every event of a batch, published on its first topic,
+ * reaches exactly the connections that are to get all of them, and all of these
+ * can read it. This asks uWS for the memberships, because those decide who
+ * receives a publish: a connection that joined with `ws.subscribe()` in a hook
+ * is not in the adapter's own list.
+ *
+ * @param {Array<{ topic: string }>} events
+ * @param {Set<{ isSubscribed: (topic: string) => boolean, getUserData: () => any }>} connections
+ * @param {(topic: string) => number} subscribers
+ * @returns {boolean}
+ */
+export function canShareBatchFrame(events, connections, subscribers) {
+	if (connections.size === 0) return true;
+	const first = events[0].topic;
+	/** @type {Set<string> | null} */
+	let others = null;
+	for (let i = 1; i < events.length; i++) {
+		if (events[i].topic !== first) (others ??= new Set()).add(events[i].topic);
+	}
+	const count = subscribers(first);
+	if (others !== null) {
+		for (const topic of others) if (subscribers(topic) !== count) return false;
+	}
+	if (count === 0) return true;
+	if (others === null) {
+		// One topic: only a subscriber that cannot read the frame matters.
+		for (const ws of connections) {
+			try {
+				if (!ws.getUserData()[WS_CAPS]?.has('batch') && ws.isSubscribed(first)) return false;
+			} catch { /* closed, and so not a subscriber */ }
+		}
+		return true;
+	}
+	// The numbers are equal, so the subscribers are the same if those of the first
+	// topic have all the others, and just as well if nobody else has any of them.
+	// Ask the smaller group.
+	const askMembers = count * 2 <= connections.size;
+	let found = 0;
+	for (const ws of connections) {
+		try {
+			const member = ws.isSubscribed(first);
+			if (member) {
+				if (!ws.getUserData()[WS_CAPS]?.has('batch')) return false;
+				found++;
+			}
+			if (member === askMembers) {
+				for (const topic of others) if (ws.isSubscribed(topic) !== member) return false;
+			}
+		} catch { continue; }
+		if (askMembers && found === count) return true;
+	}
+	return found === count;
+}
+
+/**
  * Collapse events that share a `coalesceKey` so only the latest value
  * survives in the batch. Events without a `coalesceKey` pass through
  * unchanged. The latest occurrence's position is preserved (so the
