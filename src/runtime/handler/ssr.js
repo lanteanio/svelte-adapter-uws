@@ -209,6 +209,9 @@ const COMPRESSIBLE_TYPES = new Set([
 	'image/svg+xml'
 ]);
 
+// A Content-Range that counts bytes. The unit is not case-sensitive.
+const BYTE_RANGE = /^bytes(?:[ \t]|$)/i;
+
 // Bytes the request stream queues before it asks uWS to stop reading.
 const BODY_HIGH_WATER_MARK = 64 * 1024;
 
@@ -1789,12 +1792,14 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 				}
 				let body = firstBytes;
 				let encoding = '';
-				// A partial answer and any other with a Content-Range stay as
-				// they are: the range counts the bytes the app wrote. Bodies above
-				// MAX_DYNAMIC_COMPRESS_BYTES skip synchronous compression so a
-				// multi-megabyte dynamic response cannot stall the event loop.
+				// A partial answer and any other with a Content-Range in bytes
+				// stay as they are: the range counts the bytes the app wrote. One
+				// in another unit, such as the rows of a list, says nothing about
+				// them. Bodies above MAX_DYNAMIC_COMPRESS_BYTES skip synchronous
+				// compression so a multi-megabyte dynamic response cannot stall the
+				// event loop.
 				if (acceptEncoding && body.byteLength >= COMPRESS_MIN_SIZE && body.byteLength <= MAX_DYNAMIC_COMPRESS_BYTES &&
-					response.status !== 206 && !response.headers.has('content-encoding') && !response.headers.has('content-range') && !declaresOtherLength(response, body) &&
+					response.status !== 206 && !response.headers.has('content-encoding') && !BYTE_RANGE.test(response.headers.get('content-range') ?? '') && !declaresOtherLength(response, body) &&
 					responseMayBeCompressed(response.headers)) {
 					const ctRaw = response.headers.get('content-type') || '';
 					const semi = ctRaw.indexOf(';');
