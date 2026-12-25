@@ -1814,6 +1814,7 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 			expect(taken).toMatchObject({ ok: true, applied: true, code: null, documentBytes: stored.length });
 			expect(Buffer.compare(taken.bytes, stored)).toBe(0);
 			expect(Buffer.compare(auth.diff('blank'), stored)).toBe(0);
+			expect(compared(() => expect(auth.syncPieces('blank', [0])).toBeInstanceOf(Uint8Array))).toBe(0);
 			// It goes on as any other replica.
 			expect(auth.admitUpdate('blank', box(0)).applied).toBe(true);
 			expect(auth.admitUpdate('blank', stored, { source: 'cluster' })).toMatchObject({ ok: true, applied: false, code: 'DUPLICATE' });
@@ -1938,7 +1939,9 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 						Y.applyUpdate(whole, edit);
 					}
 					// The answer stays one update. The client cuts it up to this state.
-					const upTo = auth.syncPieces('t', [0]);
+					let upTo;
+					// The load has looked at that already, and the first joiner gets what it found.
+					expect(compared(() => { upTo = auth.syncPieces('t', [0]); })).toBe(0);
 					expect(upTo).toBeInstanceOf(Uint8Array);
 					const pieces = orderedPieces(auth.diff('t', [0]), upTo);
 					expect(pieces.length).toBeGreaterThan(1);
@@ -2127,6 +2130,72 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 			expect(Buffer.compare(Y.encodeStateAsUpdate(replica), Y.encodeStateAsUpdate(expected))).toBe(0);
 			replica.destroy();
 			expected.destroy();
+			auth.destroy();
+		}, 60_000);
+
+		it('takes the pieces only if they are half as long or less', async () => {
+			/** As `forced`, in a list of its own. */
+			const apart = (n, m) => {
+				const item = (v, o, i, left) => { o.push((i % 2 ? 4 : 8) | 128); left.forEach(v); o.push(1, i % 2 ? 120 : 126); };
+				return [
+					rawUpdate((v, o) => { [1, 1, 25, 0].forEach(v); o.push(4, 1, 1, 98, 1, 120); v(0); }),
+					rawUpdate((v, o) => { [1, 1, 24, 0].forEach(v); item(v, o, 0, [25, 0]); v(0); }),
+					rawUpdate((v, o) => { [1, m, 27, 0].forEach(v); for (let i = 0; i < m; i++) item(v, o, i, i ? [27, i - 1] : [24, 0]); v(0); }),
+					rawUpdate((v, o) => { [1, n, 27, m].forEach(v); for (let i = 0; i < n; i++) item(v, o, i, [25, 0]); v(0); })
+				];
+			};
+			// A map value that an undo restored holds two values, and goes out with the first one deleted.
+			const undone = rawUpdate((v, o) => { [1, 1, 88, 0].forEach(v); o.push(8 | 32, 1, 1, 109, 1, 117); v(2); o.push(126, 126); v(0); });
+			// 320,000 comparisons that the pieces save, and 160,000 or 360,000 that every order takes.
+			for (const [square, inPieces, more] of [[400, true, []], [400, true, [undone]], [600, false, []]]) {
+				const stored = Y.mergeUpdates([first, fan(400), chain(800), ...apart(square, square), ...more]);
+				const asOne = compared(() => Y.applyUpdate(new Y.Doc(), stored));
+				expect(asOne).toBeGreaterThan(320_000 + square * square);
+				const auth = createCrdtAuthority({ persist: { load: () => stored } });
+				const work = await comparedBy(() => auth.acquire('t'));
+				if (inPieces) expect(work).toBeLessThan(square * square * 1.1);
+				else expect(work).toBeLessThan(asOne * 1.5);
+				expect(compared(() => expect(auth.syncPieces('t', [0]) !== null).toBe(inPieces))).toBe(0);
+				// Asked again after more than a few edits it says the same.
+				for (let i = 0; i < 300; i++) {
+					expect(auth.admitUpdate('t', rawUpdate((v, o) => {
+						[1, 1, 90, i].forEach(v);
+						if (i === 0) o.push(8, 1, 1, 99); else { o.push((i % 2 ? 4 : 8) | 128); v(90); v(i - 1); }
+						o.push(1, i % 2 ? 120 : 126);
+						v(0);
+					})).applied).toBe(true);
+				}
+				expect(auth.syncPieces('t', [0]) !== null).toBe(inPieces);
+				auth.destroy();
+			}
+		}, 60_000);
+
+		it('builds a large document from one update while the pieces would save little for each of its structs', async () => {
+			// 1,600 entries of a guestbook, and beside them a text of three authors
+			// who write a word each in turn.
+			const doc = new Y.Doc();
+			Y.applyUpdate(doc, guestbook(1600));
+			const words = 13_000;
+			Y.applyUpdate(doc, rawUpdate((v, o) => {
+				v(3);
+				for (let author = 13; author > 10; author--) {
+					const count = Math.ceil((words - author + 11) / 3);
+					[count, author, 0].forEach(v);
+					for (let i = 0; i < count; i++) {
+						if (author === 11 && i === 0) o.push(4, 1, 1, 116);
+						else { o.push(4 | 128); v(author === 11 ? 13 : author - 1); v(author === 11 ? i - 1 : i); }
+						o.push(1, 120);
+					}
+				}
+				v(0);
+			}));
+			const stored = Y.encodeStateAsUpdate(doc);
+			doc.destroy();
+			const asOne = compared(() => Y.applyUpdate(new Y.Doc(), stored));
+			expect(asOne).toBeGreaterThan(300_000);
+			const auth = createCrdtAuthority({ persist: { load: () => stored } });
+			expect(await comparedBy(() => auth.acquire('t'))).toBe(asOne);
+			expect(auth.syncPieces('t', [0])).toBe(null);
 			auth.destroy();
 		}, 60_000);
 
