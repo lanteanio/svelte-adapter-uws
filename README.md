@@ -2376,6 +2376,8 @@ replay.clear()                                         // reset everything
 replay.clearTopic(topic)                               // reset one topic
 ```
 
+The buffer keeps the JSON form of `data`, so a replayed event carries exactly what the live one did, and `toJSON()` applies to both. `since()` returns that form too: a `Date` is an ISO string there. Data without a JSON form, such as a `BigInt`, makes `publish()` throw and is not stored.
+
 #### Client API
 
 ```js

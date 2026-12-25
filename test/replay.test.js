@@ -47,6 +47,97 @@ describe('replay plugin - server', () => {
 		});
 	});
 
+	// A client that catches up has to get what the others got live.
+	describe('the data of a replayed event', () => {
+		class User {
+			constructor(id, name) { this.id = id; this.name = name; this.note = 'internal'; }
+			toJSON() { return { id: this.id, name: this.name }; }
+		}
+
+		it.each([
+			['an object whose toJSON() leaves a field out', () => new User(1, 'Ada')],
+			['such objects in an object and in an array', () => ({ owner: new User(1, 'Ada'), members: [new User(2, 'Bo')] })],
+			['an array whose toJSON() leaves an entry out', () => Object.assign([1, 'internal'], { toJSON: () => [1] })],
+			['a Date', () => ({ at: new Date(0), never: new Date(NaN) })],
+			['a Map and a Set', () => ({ map: new Map([[1, 2]]), set: new Set([1]) })],
+			['a Buffer', () => Buffer.from('ab')],
+			['a typed array', () => new Uint8Array([1, 2])],
+			['undefined', () => undefined],
+			['undefined in an object and in an array', () => ({ gone: undefined, list: [undefined, , null, [undefined]] })],
+			['numbers without a JSON form', () => [NaN, -0, Infinity]],
+			['a number without a JSON form alone', () => NaN],
+			['functions and symbols', () => ({ run() {}, list: [() => {}, Symbol('s')], left: { toJSON() {} } })],
+			['a toJSON() that returns nothing', () => ({ toJSON() {} })],
+			['an own __proto__ field', () => JSON.parse('{"__proto__":{"a":1}}')],
+			['an object without a prototype', () => Object.assign(Object.create(null), { b: 1, 2: 'two', a: null })],
+			['a deeply nested object', () => { let o = new User(1, 'Ada'); for (let i = 0; i < 50; i++) o = { o }; return o; }],
+			['a plain object with everything plain in it', () => ({ id: 1, tags: ['a', 'b'], by: { name: 'Ada', on: true }, none: null, 7: [] })],
+			['a string', () => 'say "hi"'],
+			['false', () => false],
+			['a number', () => 42]
+		])('is that of the live one for %s', (_name, make) => {
+			const live = [];
+			const sent = [];
+			const platform = {
+				publish(_topic, _event, data) { live.push(JSON.stringify(data ?? null) ?? 'null'); return true; },
+				send(_ws, _topic, event, data) { sent.push({ event, text: JSON.stringify(data) }); return 1; }
+			};
+			replay.publish(platform, 'feed', 'created', make());
+			expect(JSON.stringify(replay.since('feed', 0)[0].data)).toBe(live[0]);
+			replay.replay({}, 'feed', 0, platform);
+			expect(sent[0]).toEqual({ event: 'msg', text: `{"seq":1,"event":"created","data":${live[0]}}` });
+		});
+
+		it('throws for data without a JSON form and keeps nothing of it', () => {
+			replay.publish(mockPlatform, 'feed', 'created', 1);
+			const circle = {};
+			circle.self = circle;
+			const failing = { toJSON() { throw new Error('no JSON'); } };
+			for (const data of [{ id: 1n }, 1n, circle, failing]) {
+				expect(() => replay.publish(mockPlatform, 'feed', 'created', data)).toThrow();
+				expect(() => replay.publish(mockPlatform, 'other', 'created', data)).toThrow();
+			}
+			replay.publish(mockPlatform, 'feed', 'created', 2);
+			expect(replay.since('feed', 0).map(({ seq, data }) => [seq, data])).toEqual([[1, 1], [2, 2]]);
+			expect(replay.seq('other')).toBe(0);
+			expect(mockPlatform.published).toHaveLength(2);
+		});
+
+		it('is the same on a real connection', async () => {
+			let uWS = null;
+			try { uWS = await import('uWebSockets.js'); } catch { /* not on this platform */ }
+			if (!uWS) return;
+			const { createTestServer } = await import('../testing.js');
+			const { WebSocket } = await import('ws');
+			const server = await createTestServer({
+				handler: {
+					message(ws, { data, platform }) {
+						const msg = JSON.parse(Buffer.from(data).toString());
+						if (msg.type === 'replay') replay.replay(ws, msg.topic, msg.since, platform, msg.reqId);
+					}
+				}
+			});
+			const ws = new WebSocket(server.wsUrl);
+			try {
+				const frames = [];
+				ws.on('message', (raw) => frames.push(JSON.parse(raw.toString())));
+				await new Promise((resolve, reject) => ws.on('open', resolve).on('error', reject));
+				ws.send(JSON.stringify({ type: 'subscribe', topic: 'users', ref: 1 }));
+				await expect.poll(() => frames.some((f) => f.type === 'subscribed')).toBe(true);
+				replay.publish(server.platform, 'users', 'created', { user: new User(1, 'Ada'), at: new Date(0) });
+				ws.send(JSON.stringify({ type: 'replay', topic: 'users', since: 0 }));
+				await expect.poll(() => frames.some((f) => f.event === 'end')).toBe(true);
+				const live = frames.find((f) => f.topic === 'users' && f.event === 'created');
+				const replayed = frames.find((f) => f.topic === '__replay:users' && f.event === 'msg');
+				expect(live.data).toEqual({ user: { id: 1, name: 'Ada' }, at: '1970-01-01T00:00:00.000Z' });
+				expect(replayed.data.data).toEqual(live.data);
+			} finally {
+				ws.terminate();
+				await server.close();
+			}
+		});
+	});
+
 	describe('publish', () => {
 		it('calls platform.publish with the same arguments', () => {
 			replay.publish(mockPlatform, 'chat', 'created', { id: 1 });

@@ -33,7 +33,7 @@ const TOPIC_PREFIX = '__replay:';
  * @property {number} seq - Sequence number
  * @property {string} topic - Topic name
  * @property {string} event - Event name
- * @property {unknown} data - Event payload
+ * @property {unknown} data - Event payload in its JSON form, as clients receive it
  */
 
 /**
@@ -58,6 +58,61 @@ const TOPIC_PREFIX = '__replay:';
  * @property {(topic: string) => void} clearTopic -
  *   Clear the buffer and reset the sequence number for a single topic.
  */
+
+/** The answer of `copyPlain` for a value it leaves to the JSON text. */
+const NOT_PLAIN = Symbol('not plain');
+
+/**
+ * Copy plain data in its JSON form without writing the text: strings, numbers,
+ * booleans, null, arrays, dates and objects without a class. Everything else,
+ * and data nested deeper than `depth`, is NOT_PLAIN.
+ *
+ * @param {any} value
+ * @param {number} depth
+ * @returns {any} undefined where an object leaves the field out
+ */
+function copyPlain(value, depth) {
+	if (typeof value === 'string' || typeof value === 'boolean' || value == null) return value;
+	if (typeof value === 'number') return Number.isFinite(value) ? value + 0 : null;
+	if (typeof value !== 'object' || depth === 0) return NOT_PLAIN;
+	const proto = Object.getPrototypeOf(value);
+	if (proto === Date.prototype) return copyPlain(value.toJSON(), depth - 1);
+	if (value.toJSON !== undefined) return NOT_PLAIN;
+	if (Array.isArray(value)) {
+		const list = [];
+		for (let i = 0; i < value.length; i++) {
+			const item = copyPlain(value[i], depth - 1);
+			if (item === NOT_PLAIN) return NOT_PLAIN;
+			list.push(item === undefined ? null : item);
+		}
+		return list;
+	}
+	if (proto !== Object.prototype) return NOT_PLAIN;
+	/** @type {Record<string, any>} */
+	const copy = {};
+	for (const key of Object.keys(value)) {
+		const field = key === '__proto__' ? NOT_PLAIN : copyPlain(value[key], depth - 1);
+		if (field === NOT_PLAIN) return NOT_PLAIN;
+		if (field !== undefined) copy[key] = field;
+	}
+	return copy;
+}
+
+/**
+ * What the buffer keeps of published data: its JSON form, as `platform.publish()`
+ * sends it, taken now so that later changes to the object do not reach it. A
+ * structured clone would lose the class of an object, and with it a `toJSON()`
+ * that hides fields.
+ *
+ * @param {unknown} data
+ * @returns {unknown}
+ */
+function jsonForm(data) {
+	const copy = copyPlain(data, 32);
+	if (copy !== NOT_PLAIN) return copy ?? null;
+	const text = JSON.stringify(data);
+	return text === undefined ? null : JSON.parse(text);
+}
 
 /**
  * Create a replay buffer.
@@ -213,13 +268,12 @@ export function createReplay(options = {}) {
 
 	return {
 		publish(platform, topic, event, data) {
+			// First of all: data without a JSON form throws here, and then nothing
+			// of it stays behind to fail every later replay.
+			const kept = jsonForm(data);
 			const state = getTopic(topic);
 			state.seq++;
-			let snapshot = data;
-			if (data != null && typeof data === 'object') {
-				try { snapshot = structuredClone(data); } catch { snapshot = JSON.parse(JSON.stringify(data)); }
-			}
-			pushMessage(state, { seq: state.seq, topic, event, data: snapshot });
+			pushMessage(state, { seq: state.seq, topic, event, data: kept });
 			return platform.publish(topic, event, data);
 		},
 

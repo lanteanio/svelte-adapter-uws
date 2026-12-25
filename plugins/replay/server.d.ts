@@ -25,7 +25,10 @@ export interface BufferedMessage {
 	topic: string;
 	/** Event name. */
 	event: string;
-	/** Event payload. */
+	/**
+	 * Event payload in its JSON form, exactly as clients receive it: what
+	 * `toJSON()` returns, a `Date` as an ISO string, `undefined` as `null`.
+	 */
 	data: unknown;
 }
 
@@ -33,6 +36,10 @@ export interface ReplayBuffer {
 	/**
 	 * Publish a message through the buffer. Stores it with a sequence number,
 	 * then calls `platform.publish()` as normal.
+	 *
+	 * The buffer keeps the JSON form of `data`, so a replayed event looks like
+	 * the live one. Data without a JSON form, such as a `BigInt`, throws and is
+	 * not stored.
 	 *
 	 * Use this instead of `platform.publish()` for any topic you want
 	 * replay support on.
