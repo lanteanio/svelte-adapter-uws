@@ -414,17 +414,17 @@ export interface CrdtAuthority {
 		readsV2: boolean
 	): { format: 1 | 2; diff: Uint8Array | null };
 	/**
-	 * The whole document as several updates for a client that holds nothing
-	 * (state vector `[0]`), when Yjs would take long to build it from one
-	 * update and less long from these. Put them into the sync answer as
-	 * `pieces`, in place of `diff`, for a connection that
-	 * `connectionAcceptsCrdtPieces`: a channel applies them in this order. All
-	 * are v1. The last one holds the deletes and what arrived since the
-	 * others were cut. Null for every other sync and for a document that one
-	 * update builds as well: answer with `answerSync` then. Detect with
+	 * Whether a client that holds nothing (state vector `[0]`) should build
+	 * the document in pieces: Yjs would take long to build it from one update
+	 * and less long that way. Returns the state vector up to which the client
+	 * cuts the answer, or null. Put it into the sync answer as `pieces`, and
+	 * answer with a v1 `diff` then (`diff(topic, stateVector)`, not
+	 * `answerSync`, which may choose v2). A channel of `createCrdtChannel`
+	 * does the cutting. A client that does not know the field applies `diff`
+	 * as it is and ends with the same document. Detect with
 	 * `features.syncPieces`.
 	 */
-	syncPieces(topic: string, stateVector: Uint8Array | number[] | null | undefined): Uint8Array[] | null;
+	syncPieces(topic: string, stateVector: Uint8Array | number[] | null | undefined): Uint8Array | null;
 	/**
 	 * Current retained + pending byte size of a loaded topic (`encodeStateAsUpdate`
 	 * length plus retained `pendingStructs` and `pendingDs` bytes), or null when

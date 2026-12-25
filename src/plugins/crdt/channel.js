@@ -50,11 +50,12 @@
 
 import * as Y from 'yjs';
 import { restoreSnapshot, detachTypeTree } from './rollback.js';
+import { orderedPieces } from './order.js';
 import { on, status, bindIngress, registerWireCodec } from '../../client.js';
 import { formatDiagnostic } from '../../client-diagnostic.js';
 import { randomU32, setTimer, clearTimer } from '../../client-runtime.js';
 import { onCrdtFrame, CRDT_TOPIC_PREFIX } from './client.js';
-import { CRDT_INGRESS_KIND, CRDT_INGRESS_SCHEMA_VERSION, CRDT_SYNC_V2_CAPABILITY, CRDT_SYNC_PIECES_CAPABILITY, deletionsId, encodeCrdtIngressUpdate } from './decode.js';
+import { CRDT_INGRESS_KIND, CRDT_INGRESS_SCHEMA_VERSION, CRDT_SYNC_V2_CAPABILITY, deletionsId, encodeCrdtIngressUpdate } from './decode.js';
 
 import { readPluginOptions, assertBooleanOption, assertTimerCeiling } from '../_shared/options.js';
 
@@ -180,7 +181,6 @@ export function createCrdtChannel(options) {
 		// Only a channel reads such an answer. It comes over the transport of the
 		// application: no topic has this prefix.
 		registerWireCodec('__crdt.sync:', { capability: CRDT_SYNC_V2_CAPABILITY, decode: () => null });
-		registerWireCodec('__crdt.pieces:', { capability: CRDT_SYNC_PIECES_CAPABILITY, decode: () => null });
 	}
 
 	/** Takes over nested types deleted here: a snapshot can bring them back, and a kept handle must not write into it. @type {Y.Doc | null} */
@@ -330,15 +330,20 @@ export function createCrdtChannel(options) {
 		presyncBuffer.push({ topic, bytes: new Uint8Array(bytes) });
 	}
 
-	/** Apply remote bytes; a malformed update drops without corrupting the doc. `apply` reads their update format. */
-	function applyRemote(u8, apply = Y.applyUpdate) {
+	/**
+	 * Apply remote bytes; a malformed update drops without corrupting the doc.
+	 * `apply` reads their update format. `pieces` are the same bytes cut into
+	 * several v1 updates, which go in one after the other, in one transaction.
+	 */
+	function applyRemote(u8, apply = Y.applyUpdate, pieces = null) {
 		if (u8.length === 0) return; // an empty diff carries nothing
 		if (replacing()) return bufferFrame(wireTopic, u8);
 		const events = access?.write === false ? cleanupEvents : [];
 		applying = true;
 		for (const [name, mark] of events) doc.on(name, mark);
 		try {
-			apply(doc, u8, REMOTE_ORIGIN);
+			if (pieces === null) apply(doc, u8, REMOTE_ORIGIN);
+			else Y.transact(doc, () => { for (const piece of pieces) Y.applyUpdate(doc, piece, REMOTE_ORIGIN); }, REMOTE_ORIGIN, false);
 		} catch {
 			return; // drop; the pending-structs detector or next sync reconciles
 		} finally {
@@ -544,24 +549,12 @@ export function createCrdtChannel(options) {
 				const record = reply?.access;
 				const invalid = record != null && (typeof record !== 'object' || Array.isArray(record)
 					|| [record.read, record.write, record.comment].some(v => v !== undefined && typeof v !== 'boolean'));
-				// A document that Yjs takes long to build from one update comes as
-				// several, to apply in this order. Where the replica is replaced
-				// they are one update again: that takes Yjs's time, and is rare.
-				const pieces = Array.isArray(reply?.pieces) && reply.pieces.length > 0 ? reply.pieces.map(toBytes) : null;
-				const whole = pieces !== null && !pieces.includes(null);
-				let diff = toBytes(reply?.diff);
-				if (whole) {
-					try {
-						diff = replacing() ? Y.mergeUpdates(/** @type {Uint8Array[]} */ (pieces)) : null;
-					} catch {
-						diff = null;
-					}
-				}
+				const diff = toBytes(reply?.diff);
 				const vector = toBytes(reply?.sv);
 				// v1 starts with the number of clients, v2 with a zero. An answer
 				// with the wrong format would else read as an empty document.
 				const misread = sv.length === 1 && vector?.[0] && diff?.length > 2 && (diff[0] === 0) !== (reply.format === 2);
-				if (!hasReply || invalid || misread || (pieces !== null && (!whole || reply.format === 2)) || !topic || (wireTopic && topic !== wireTopic)) {
+				if (!hasReply || invalid || misread || !topic || (wireTopic && topic !== wireTopic)) {
 					setDegraded(true);
 					scheduleRetry();
 					return;
@@ -629,18 +622,16 @@ export function createCrdtChannel(options) {
 					}
 					if (destroyed || gen !== syncGen) return;
 					checkPending();
-				} else if (whole) {
-					before = gaps();
-					for (const piece of /** @type {Uint8Array[]} */ (pieces)) {
-						applyRemote(piece);
-						if (destroyed) return;
-					}
 				} else if (diff !== null) {
 					before = gaps();
-					applyRemote(diff, apply);
+					// The server found that Yjs takes long to build this document
+					// from one update, and less long from the pieces up to this
+					// state vector. Only a server can tell: it counts both.
+					const upTo = reply.format === 2 ? null : toBytes(reply.pieces);
+					applyRemote(diff, apply, upTo === null ? null : orderedPieces(diff, upTo));
 					if (destroyed) return;
 				}
-				if (diff !== null || whole) {
+				if (diff !== null) {
 					// The server lacks what it was asked for and did not send, and
 					// what its own answer waits for. A frame that got lost since
 					// the question is neither.

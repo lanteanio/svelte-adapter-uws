@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { beforeAll, describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import { createCrdtAuthority, CrdtAuthorityError, features } from '../src/plugins/crdt/replica.js';
+import { orderedPieces } from '../src/plugins/crdt/order.js';
 
 /** @param {Y.Doc} doc @param {() => void} fn */
 function captureUpdate(doc, fn) {
@@ -1807,7 +1808,7 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 			}
 		}, 60_000);
 
-		it('gives a client that holds nothing such a document in pieces, and the same document', async () => {
+		it('tells a client that holds nothing to build such a document in pieces, which give the same document', async () => {
 			const typed = rawUpdate((v, o) => { [1, 1, 78, 0].forEach(v); o.push(4, 1, 1, 122, 1, 120); v(0); });
 			for (const stored of [await storedAfter([fan(1500), chain(3000)]), guestbook(6000)]) {
 				const auth = createCrdtAuthority({ persist: { load: () => stored } });
@@ -1821,10 +1822,13 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 						expect(auth.admitUpdate('t', edit).applied).toBe(true);
 						Y.applyUpdate(whole, edit);
 					}
-					const pieces = auth.syncPieces('t', [0]);
+					// The answer stays one update. The client cuts it up to this state.
+					const upTo = auth.syncPieces('t', [0]);
+					expect(upTo).toBeInstanceOf(Uint8Array);
+					const pieces = orderedPieces(auth.diff('t', [0]), upTo);
 					expect(pieces.length).toBeGreaterThan(1);
 					const joiner = new Y.Doc();
-					expect(compared(() => { for (const piece of pieces) Y.applyUpdate(joiner, piece); })).toBeLessThan(asOne / 10);
+					expect(compared(() => joiner.transact(() => { for (const piece of pieces) Y.applyUpdate(joiner, piece); }))).toBeLessThan(asOne / 10);
 					expect(joiner.store.pendingStructs).toBe(null);
 					expect(Buffer.compare(Y.encodeStateAsUpdate(joiner), Y.encodeStateAsUpdate(whole))).toBe(0);
 					expect(Buffer.compare(Y.encodeStateAsUpdate(joiner), auth.diff('t'))).toBe(0);
@@ -1839,7 +1843,7 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 			}
 		}, 60_000);
 
-		it('gives a document as one update when that is the shorter way, or short enough', async () => {
+		it('leaves a document one update when that is the shorter way, or short enough', async () => {
 			// Made against the pieces: 600 clients put an item behind the end of a long
 			// list of its own and then one behind (5,0), so the second one is late in
 			// the pieces. Then a chain of 600 beside those. As one update Yjs takes

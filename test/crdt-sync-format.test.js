@@ -6,7 +6,7 @@ import * as Y from 'yjs';
 import { connectRealClient, REAL_BOOT_BUDGET_MS } from './helpers/real-runtime.js';
 import { serverSurfaces } from './helpers/server-surfaces.js';
 import { createCrdtAuthority } from '../src/plugins/crdt/replica.js';
-import { connectionAcceptsCrdtPieces, connectionAcceptsCrdtV2, createCrdtWireCodec, CRDT_TOPIC_PREFIX } from '../src/plugins/crdt/server.js';
+import { connectionAcceptsCrdtV2, createCrdtWireCodec, CRDT_TOPIC_PREFIX } from '../src/plugins/crdt/server.js';
 
 /** A replica of `bytes`, with the waiting structs and deletes of its store. */
 function read(bytes, apply, start = undefined) {
@@ -229,7 +229,7 @@ it('answers in v1 while something waits, and for a document it does not hold', a
 	for (const ws of [undefined, null, {}, { getUserData: () => ({}) }]) expect(connectionAcceptsCrdtV2(ws)).toBe(false);
 });
 
-it.each(serverSurfaces)('gives a channel a document that takes Yjs long in pieces on %s', async (_surface, boot) => {
+it.each(serverSurfaces)('lets a channel build a document that takes Yjs long in pieces on %s', async (_surface, boot) => {
 	const server = await boot({ subscribe() {} });
 	const { platform } = server;
 	// A guestbook: 3,000 visitors, each with an entry in front of the first one it
@@ -263,7 +263,7 @@ it.each(serverSurfaces)('gives a channel a document that takes Yjs long in piece
 	count(false);
 	const asOne = compared / 2;
 	expect(asOne).toBeGreaterThan(1_000_000);
-	let connection, channel;
+	let connection, channel, old;
 	try {
 		vi.resetModules();
 		const client = await import('../src/client.js');
@@ -277,10 +277,10 @@ it.each(serverSurfaces)('gives a channel a document that takes Yjs long in piece
 		client.on('answer').subscribe(event => { if (event) replies.get(event.data.id)?.(event.data.reply); });
 		let id = 0;
 		const answer = (ws, sv) => {
-			const pieces = connectionAcceptsCrdtPieces(ws) ? authority.syncPieces('doc', sv) : null;
-			sent.push(pieces ? pieces.length : 0);
-			const { format, diff } = pieces ? {} : authority.answerSync('doc', sv, connectionAcceptsCrdtV2(ws));
-			return { topic: 'doc', access: { read: true, write: true }, ...(pieces ? { pieces: pieces.map(piece => [...piece]) } : { format, diff: [...diff] }), sv: [...authority.stateVector('doc')] };
+			const pieces = authority.syncPieces('doc', sv);
+			sent.push(pieces);
+			const { format, diff } = pieces ? { format: 1, diff: authority.diff('doc', sv) } : authority.answerSync('doc', sv, connectionAcceptsCrdtV2(ws));
+			return { topic: 'doc', access: { read: true, write: true }, format, diff: [...diff], ...(pieces && { pieces: [...pieces] }), sv: [...authority.stateVector('doc')] };
 		};
 		compared = 0;
 		Set.prototype.add = function (value) { if (value instanceof Yc.Item || value instanceof Y.Item) compared++; return add.call(this, value); };
@@ -299,18 +299,27 @@ it.each(serverSurfaces)('gives a channel a document that takes Yjs long in piece
 		const list = channel.array('a');
 		await vi.waitFor(() => expect(channel.synced).toBe(true), 8000);
 		count(false);
-		expect(connectionAcceptsCrdtPieces(socket)).toBe(true);
-		expect(sent[0]).toBeGreaterThan(1);
+		expect(sent[0]).toBeInstanceOf(Uint8Array);
 		expect(list.length).toBe(3000);
 		expect(list.toArray()).toEqual(book.getArray('a').toArray());
 		// The channel built it for less than a tenth of what one update takes.
 		expect(compared / 2).toBeLessThan(asOne / 10);
+
+		// A client that does not know the field gets one update and the same document.
+		old = await connectRealClient(server.wsUrl);
+		old.send({ type: 'hello', caps: ['crdt.protocol:1'] });
+		old.send({ type: 'subscribe', topic: 'old', ref: 1 });
+		expect(await old.waitFor(frame => frame?.type === 'subscribed' && frame.ref === 1, 4000)).not.toBeNull();
+		platform.forEachSubscriber('old', ws => { platform.send(ws, 'answer', 'reply', answer(ws, [0])); });
+		const { parsed } = await old.waitFor(frame => frame?.topic === 'answer', 4000);
+		expect(parsed.data.format).toBe(1);
+		expect(read(Uint8Array.from(parsed.data.diff), Y.applyUpdate)).toEqual(Buffer.from(authority.diff('doc')));
 	} finally {
 		count(false);
 		channel?.destroy();
 		connection?.close();
+		old?.close();
 		authority.destroy();
 		await server.stop();
 	}
-	for (const ws of [undefined, null, {}, { getUserData: () => ({}) }]) expect(connectionAcceptsCrdtPieces(ws)).toBe(false);
 }, REAL_BOOT_BUDGET_MS + 20_000);

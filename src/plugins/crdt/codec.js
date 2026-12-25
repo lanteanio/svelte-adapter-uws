@@ -50,7 +50,7 @@
 import { ByteWriter } from '../../runtime/wire.js';
 import { WS_CAPS } from '../../runtime/utils/ws-symbols.js';
 import { readPluginOptions, assertBooleanOption } from '../_shared/options.js';
-import { CRDT_CAPABILITY, CRDT_SYNC_V2_CAPABILITY, CRDT_SYNC_PIECES_CAPABILITY, CRDT_SCHEMA_VERSION, OP_UPDATE, OP_SNAPSHOT, OP_SYNC_REQUEST } from './decode.js';
+import { CRDT_CAPABILITY, CRDT_SYNC_V2_CAPABILITY, CRDT_SCHEMA_VERSION, OP_UPDATE, OP_SNAPSHOT, OP_SYNC_REQUEST } from './decode.js';
 
 export {
 	CRDT_CAPABILITY,
@@ -168,16 +168,6 @@ export function connectionAcceptsCrdtBinary(ws) {
  */
 export function connectionAcceptsCrdtV2(ws) {
 	return advertised(ws, CRDT_SYNC_V2_CAPABILITY);
-}
-
-/**
- * Whether the connection reads a sync answer that comes as several updates,
- * as `authority.syncPieces` returns them.
- * @param {any} ws
- * @returns {boolean} true when the connection advertised {@link CRDT_SYNC_PIECES_CAPABILITY}
- */
-export function connectionAcceptsCrdtPieces(ws) {
-	return advertised(ws, CRDT_SYNC_PIECES_CAPABILITY);
 }
 
 /** @param {any} ws @param {string} capability */

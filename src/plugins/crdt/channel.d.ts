@@ -25,10 +25,12 @@ export interface CrdtChannelTransport {
 		/** The Yjs update format of `diff`, both from `authority.answerSync`. Left out it is 1. */
 		format?: 1 | 2;
 		/**
-		 * The whole document as several v1 updates in place of `diff`, from
-		 * `authority.syncPieces`, for a connection that `connectionAcceptsCrdtPieces`.
+		 * What `authority.syncPieces` gave for this request: the state vector
+		 * up to which the channel cuts a v1 `diff` into several updates before
+		 * it applies them, for a document that Yjs takes long to build from
+		 * one. Left out or null, `diff` goes in as it is.
 		 */
-		pieces?: Array<number[] | Uint8Array> | null;
+		pieces?: number[] | Uint8Array | null;
 		sv?: number[] | Uint8Array | null;
 	} | null | undefined>;
 	/** Optional: tell the server this mount is gone (reference release before socket close). */
@@ -155,7 +157,7 @@ export interface CrdtChannel {
 /**
  * Create the channel for one CRDT document topic. Importing this module also
  * registers the CRDT sink codec, so the connection's first `hello` advertises
- * `crdt.protocol:1`, `crdt.protocol:2` and `crdt.protocol:3`.
+ * `crdt.protocol:1` and `crdt.protocol:2`.
  */
 export function createCrdtChannel(options: {
 	transport: CrdtChannelTransport;

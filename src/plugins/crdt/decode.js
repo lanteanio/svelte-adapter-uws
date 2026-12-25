@@ -8,12 +8,6 @@ export const CRDT_CAPABILITY = 'crdt.protocol:1';
 export const CRDT_SYNC_V2_CAPABILITY = 'crdt.protocol:2';
 
 /**
- * The connection reads a sync answer that comes as several v1 updates, in
- * `pieces`, and applies them in that order.
- */
-export const CRDT_SYNC_PIECES_CAPABILITY = 'crdt.protocol:3';
-
-/**
  * The reserved topic-name prefix CRDT frames ride on. One definition for both
  * sides: the client registers its sink codec on it, the server publishes its
  * document topics under it (reserved-prefix topics never ride the client's

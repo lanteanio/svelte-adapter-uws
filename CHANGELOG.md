@@ -28,8 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   update for every update that replaced or deleted a nested container, however
   small. That build is counted and done in pieces in the same way now, and
   such an update is refused with `UPDATE_TOO_COMPLEX` when no order is short
-  enough. A client that holds nothing gets such a document in the same pieces
-  through `authority.syncPieces`, see below. A client can still store a
+  enough. A client that holds nothing builds such a document in the same
+  pieces when the server says so with `authority.syncPieces`, see below. A client can still store a
   document that is slow in every order, which keeps a worker for a little
   more than a second when it is opened, and a client that holds part of a
   slow document still builds the rest as one update.
@@ -204,11 +204,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `svelte-adapter-uws/plugins/smooth/commands` exports `createCommandBundler` alone, to be
   loaded with `import()` by apps that decide at run time whether they send binary commands.
-- `authority.syncPieces(topic, stateVector)` returns a CRDT document as several updates
-  for a client that holds nothing, when Yjs would take long to build it from one update
-  and less long from these, and null otherwise. An application with its own transport
-  puts them into the sync answer as `pieces` for a connection that
-  `connectionAcceptsCrdtPieces(ws)`, which a channel says with `crdt.protocol:3`. See
+- `authority.syncPieces(topic, stateVector)` says whether a client that holds nothing
+  should build a CRDT document in pieces, because Yjs would take long to build it from
+  one update. An application with its own transport puts the answer into the sync reply
+  as `pieces`, with a v1 `diff`; `createCrdtChannel` does the rest, and a client that
+  does not know the field ends with the same document. See
   [CRDT documents](./docs/plugins.md#crdt-documents-replicas-sync-persistence).
 - `authority.answerSync(topic, stateVector, connectionAcceptsCrdtV2(ws))` answers a first
   CRDT sync in the Yjs v2 format when that is shorter, for apps with their own transport.
