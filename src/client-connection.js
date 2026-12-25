@@ -10,7 +10,7 @@ import { clientWritable as writable } from './client-store.js';
 import { parseBinaryFrame } from './runtime/wire.js';
 import { parseWireWelcome, WIRE_REVISION } from './runtime/utils/wire-revision.js';
 import { decodeValueExact } from './runtime/wire-value.js';
-import { now, monotonicNow, randomFloat, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, nextReconnectDelay, dispersedReconnectDelay, classifyCloseCode, UNAUTHORIZED_CLOSE_CODE, drainAdvisory } from './client-runtime.js';
+import { now, monotonicNow, randomFloat, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, nextReconnectDelay, dispersedReconnectDelay, classifyCloseCode, UNAUTHORIZED_CLOSE_CODE, drainAdvisory, MAX_TIMER_MS } from './client-runtime.js';
 import { formatDiagnostic } from './client-diagnostic.js';
 import { LEAVE_CLOSE_CODE, REVOCATION_CLOSE_CODE } from './runtime/utils/close-contract.js';
 
@@ -1654,6 +1654,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 
 	/** @param {number} delay */
 	function armReconnectTimer(delay) {
+		delay = Math.min(delay, MAX_TIMER_MS);
 		stamp(reconnectDue, delay);
 		const generation = connectionGeneration;
 		reconnectTimer = setTimer(() => {

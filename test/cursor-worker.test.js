@@ -398,6 +398,16 @@ describe('roster and feed bridges', () => {
 });
 
 describe('connection lifecycle', () => {
+	it('does not dial at once after a drain advisory longer than a timer', () => {
+		const { ctrl, sock } = boot();
+		openWithBoard(ctrl, sock());
+		sock().message(JSON.stringify({ type: 'reconnect', afterMs: 1e12, windowMs: 1000 }));
+		sock().close(1001);
+		// A fake timer runs a longer delay at once, as browsers do.
+		vi.advanceTimersByTime(60_000);
+		expect(sockets).toHaveLength(1);
+	});
+
 	it('reconnects on close with backoff, resending hello + snapshot and resetting wire state', () => {
 		const { ctrl, sock } = boot();
 		sock().open();

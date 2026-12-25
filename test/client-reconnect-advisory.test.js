@@ -95,6 +95,22 @@ describe('client drain-advisory honoring', () => {
 		conn.close();
 	});
 
+	it.each([
+		['the longest interval', { maxReconnectInterval: Infinity, reconnectInterval: 1e12 }, null],
+		['a drain advisory', {}, { type: 'reconnect', afterMs: 1e12, windowMs: 5000 }]
+	])('does not dial at once after %s', async (_name, options, advisory) => {
+		vi.useFakeTimers();
+		const conn = clientModule.connect({ url: 'ws://localhost/ws', ...options });
+		await vi.advanceTimersByTimeAsync(0);
+		const ws = MockWebSocket._last;
+		if (advisory) ws._receive(advisory);
+		ws.close(1006);
+		// A fake timer runs a longer delay at once, as browsers do.
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(MockWebSocket._last).toBe(ws);
+		conn.close();
+	});
+
 	it('honors an afterMs-absent advisory (the exact frame production shutdown emits)', async () => {
 		const { conn, ws, unsub, getFailure } = await openClient();
 

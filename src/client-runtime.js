@@ -58,6 +58,8 @@ export const monotonicNow = () => clock ? clock.monotonic() : monotonic();
 export const wallEpoch = () => clock ? clock.wallEpoch() : Date.now();
 export const randomFloat = () => rng ? rng.float() : Math.random();
 export const randomU32 = () => rng ? rng.u32() : (Math.random() * 0x100000000) >>> 0;
+// Browsers run a timer with a longer delay at once.
+export const MAX_TIMER_MS = 0x7fffffff;
 export const setTimer = (cb, ms, ...a) => timers ? timers.set(cb, ms, ...a) : setTimeout(cb, ms, ...a);
 export const setIntervalTimer = (cb, ms, ...a) => timers ? timers.setInterval(cb, ms, ...a) : setInterval(cb, ms, ...a);
 export const setImmediateTimer = (cb, ...a) => timers ? timers.setImmediate(cb, ...a) : setTimeout(cb, 0, ...a);

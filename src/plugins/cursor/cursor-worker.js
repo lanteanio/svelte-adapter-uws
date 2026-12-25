@@ -55,7 +55,7 @@
  * @module svelte-adapter-uws/plugins/cursor/cursor-worker
  */
 
-import { monotonicNow, setTimer, clearTimer, setIntervalTimer, clearIntervalTimer, randomFloat, nextReconnectDelay, dispersedReconnectDelay, classifyCloseCode, drainAdvisory, scheduleFrame, cancelFrame } from '../../client-runtime.js';
+import { monotonicNow, setTimer, clearTimer, setIntervalTimer, clearIntervalTimer, randomFloat, nextReconnectDelay, dispersedReconnectDelay, classifyCloseCode, drainAdvisory, scheduleFrame, cancelFrame, MAX_TIMER_MS } from '../../client-runtime.js';
 import { parseBinaryFrame } from '../../runtime/wire.js';
 import { parseWireWelcome, WIRE_REVISION } from '../../runtime/utils/wire-revision.js';
 import { LEAVE_CLOSE_CODE } from '../../runtime/utils/close-contract.js';
@@ -317,7 +317,7 @@ export function attachCursorWorker(scope) {
 		const delay = advisory && monotonicNow() < advisory.deadline
 			? dispersedReconnectDelay(advisory.afterMs, advisory.windowMs)
 			: nextReconnectDelay(RECONNECT_BASE_MS, RECONNECT_MAX_MS, attempt++);
-		reconnectTimer = setTimer(() => { reconnectTimer = null; connect(); }, delay);
+		reconnectTimer = setTimer(() => { reconnectTimer = null; connect(); }, Math.min(delay, MAX_TIMER_MS));
 	}
 
 	function connect() {

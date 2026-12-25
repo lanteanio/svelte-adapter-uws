@@ -667,6 +667,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   has no such option. Only a socket that no process serves any more is replaced. When
   another server listens there, the new one leaves it alone and takes the path over once
   that server stops. See [adapter options](./docs/adapter-options.md).
+- The client no longer reconnects without a pause when `maxReconnectInterval` or the delay
+  a draining server asked for is above 24.8 days, the longest a browser timer can wait. It
+  now waits that long.
 - A replay buffer whose first row was sent before the publish threw no longer gives a later
   row the same epoch and number, when another row was published during that call. A client
   with the first row was told that it had everything. The same holds when the buffer
