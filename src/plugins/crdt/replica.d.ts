@@ -233,11 +233,11 @@ export interface CrdtAuthorityOptions {
 	 * for no limit. Default 256. An update with `source: 'cluster'` and a stored
 	 * document keep their anchors. A document that takes Yjs long to build as
 	 * one update is built in pieces, in an order that follows how it was made.
-	 * One that would take more than 16,777,216 comparisons in that order and
+	 * One that would take more than 4,194,304 comparisons in that order and
 	 * as one update is refused with `UPDATE_TOO_COMPLEX`: by `persist.load`,
 	 * from another instance when the replica holds nothing, and for a client
 	 * update that makes the authority build the document it holds once more,
-	 * such as one that replaces a nested container. The limit is 1,024 times
+	 * such as one that replaces a nested container. The limit is 256 times
 	 * what a client update gets by default. A larger value here raises it in
 	 * proportion, a smaller one does not lower it.
 	 */

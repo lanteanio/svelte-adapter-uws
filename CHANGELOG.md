@@ -13,12 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   opened, although each update in it was cheap when it arrived: as one update
   Yjs builds a document client by client and can compare each item of one
   client with every item of another. The authority now counts those
-  comparisons before it builds a stored document. Past 1,048,576 it builds the
+  comparisons before it builds a stored document. Past 262,144 it builds the
   document in pieces, in an order that follows how the document was made.
   That gives the same document for about what its updates cost when they
   arrived: a document made to be slow and a busy guestbook of 12,000 entries
-  each open in 0.3 s in place of more than two. If that order takes more than
-  16,777,216 comparisons as well, which is 1,024 times what a client update
+  each open in 0.2 s in place of more than two. If that order takes more than
+  4,194,304 comparisons as well, which is 256 times what a client update
   gets by default, `persist.load` is rejected with `CrdtAuthorityError`
   `UPDATE_TOO_COMPLEX`, and so is the whole document from another instance for
   a replica that holds nothing. A refused document is remembered by a digest of its bytes, so asking
@@ -29,7 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   small. That build is counted and done in pieces in the same way now, and
   such an update is refused with `UPDATE_TOO_COMPLEX` when no order is short
   enough. A client can still store a document that is slow in every order,
-  which keeps a worker for up to five seconds when it is opened, and a browser
+  which keeps a worker for a little more than a second when it is opened, and a browser
   that opens a slow document still builds it as one update.
 - Every way to publish now reaches exactly the connections that are on the
   topic, however they joined or left it, on all three servers.

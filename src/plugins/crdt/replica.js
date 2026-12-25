@@ -105,14 +105,16 @@ const MAX_SENT_WAITING_STRUCTS = 4 * MAX_WAITING_STRUCTS;
  * document may take. Yjs builds a document in the order of its client ids, not
  * in the order its updates arrived in, so it can compare far more items for a
  * load than it did for all the updates together. This many keep the process
- * for two to three seconds. A document is refused if it takes more in that
- * order and in the authority's own (see `orderedPieces`).
+ * for about half a second. A document is refused if it takes more in that
+ * order and in the authority's own (see `orderedPieces`), which follows how
+ * the document was made, so that honest documents stay far under it.
  */
-const LOAD_COMPARISON_UPDATES = 1024;
+const LOAD_COMPARISON_UPDATES = 256;
 /**
  * The share of that limit from which a document is built in an order of the
  * authority's own instead of the one Yjs takes for an update (see
- * `orderedPieces`): 1,048,576 comparisons by default, a quarter of a second.
+ * `orderedPieces`): 262,144 comparisons by default, less than a tenth of a
+ * second.
  */
 const ORDERED_BUILD_SHARE = 16;
 /** Structs of several clients that go into one piece of such a build. Yjs takes its own order for them. */
