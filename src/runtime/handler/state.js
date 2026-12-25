@@ -20,9 +20,9 @@ import { WS_SUBSCRIPTIONS } from '../utils/ws-symbols.js';
 export const statePool = [];
 
 /**
- * The AbortController behind each in-flight SSR and admin request's
- * `request.signal`. Shutdown aborts whatever is still here when its drain budget
- * runs out. @type {Set<AbortController>}
+ * What ends the `request.signal` of each in-flight SSR and admin request.
+ * Shutdown aborts whatever is still here when its drain budget runs out.
+ * @type {Set<import('../utils/request-signal.js').RequestAbort>}
  */
 export const requestSignals = new Set();
 

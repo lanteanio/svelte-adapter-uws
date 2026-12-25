@@ -4660,7 +4660,7 @@ export interface Platform {
 	 * Validate client-selected names before calling this trusted server API.
 	 *
 	 * Use this when the caller wants to make the subscribe decision in
-	 * one step and perform the actual `ws.subscribe` later as part of a
+	 * one step and subscribe later with `platform.subscribe` as part of a
 	 * different orchestration - e.g. an RPC framework that runs a
 	 * loader between authorization and the subscribe, and wants the
 	 * loader to fail cleanly without leaving a half-subscribed
@@ -4705,7 +4705,8 @@ export interface Platform {
 	 * const denial = await platform.checkSubscribe(ws, topic);
 	 * if (denial) return reply({ id, ok: false, error: denial });
 	 * const initial = await loader(args, ws);
-	 * ws.subscribe(topic);
+	 * const refused = await platform.subscribe(ws, topic);
+	 * if (refused) return reply({ id, ok: false, error: refused });
 	 * onJoin(ws, topic);
 	 * reply({ id, ok: true, data: initial, topic });
 	 * ```
@@ -4729,6 +4730,9 @@ export interface Platform {
 	 * `platform.checkSubscribe(ws, topic, { requireGrant: true })` - the
 	 * observer-lane mode - requires confirmed membership whenever armed, a prefix
 	 * gate matches, or the exported hooks lack the observer-check opt-in.
+	 *
+	 * Arming, and a later change to strict, end the subscriptions clients already
+	 * made that the new policy refuses. The client gets `subscribe-denied`.
 	 *
 	 * For a framework that owns subscription authorization and routes every
 	 * legitimate subscribe through `platform.subscribe` (e.g. svelte-realtime,

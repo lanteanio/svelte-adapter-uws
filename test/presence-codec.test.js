@@ -131,6 +131,14 @@ describe('presence binary wire (presence.protocol:1)', () => {
 			.toEqual({ event: 'state', data: { z: { id: 'z' } } });
 	});
 
+	it('drops a frame with bytes after its last roster', () => {
+		for (const [event, data] of [['state', {}], ['heartbeat', { a: 1 }], ['diff', { joins: { a: 1 }, leaves: {} }]]) {
+			const good = encodePresence(event, data);
+			expect(decodePresence(good, null, SV)).toEqual({ event, data });
+			expect(decodePresence(Uint8Array.of(...good, 0), null, SV), event).toBeNull();
+		}
+	});
+
 	it('drops a frame whose value bytes are not valid JSON', () => {
 		// Hand-build a STATE frame (op=1, count=1) with a key and a non-JSON value.
 		const w = new ByteWriter(32);

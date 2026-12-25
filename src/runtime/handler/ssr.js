@@ -787,10 +787,9 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 				method,
 				headers,
 				body,
-				signal: state.signal ?? undefined,
 				// @ts-expect-error
 				duplex: 'half'
-			});
+			}, state.signal);
 		} catch {
 			let close = answerBody(state);
 			if (close !== false) {

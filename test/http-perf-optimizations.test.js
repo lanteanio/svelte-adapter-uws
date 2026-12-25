@@ -245,7 +245,7 @@ describe('request signal of a pooled request state', () => {
 		};
 		const first = acquireState();
 		const firstController = openRequestSignal();
-		first.signal = firstController.signal;
+		first.signal = firstController;
 		await send(first, '/iso-a');
 		closeRequestSignal(firstController);
 		releaseState(first);
@@ -254,7 +254,7 @@ describe('request signal of a pooled request state', () => {
 		expect(second).toBe(first);
 		expect(second.signal).toBeNull();
 		const secondController = openRequestSignal();
-		second.signal = secondController.signal;
+		second.signal = secondController;
 		try {
 			await send(second, '/iso-b');
 			secondController.abort('second');

@@ -1,5 +1,6 @@
+import { isMainThread } from 'node:worker_threads';
 import { readAdapterPackageJson, uwsLoadErrorMessage } from '../uws-load-hint.js';
-import { loadNative } from './native-require.js';
+import { loadNative, oldNativeNotice, probeNativeVersion } from './native-require.js';
 
 // The library reads this limit once, when it is loaded, and takes 4,096 bytes
 // without it. A session split over several cookies does not fit into that, so
@@ -18,6 +19,13 @@ try {
 	native = loadNative();
 } catch (cause) {
 	throw new Error(uwsLoadErrorMessage(readAdapterPackageJson(), cause), { cause });
+}
+
+if (isMainThread) {
+	try {
+		const notice = oldNativeNotice(probeNativeVersion());
+		if (notice) console.warn('[svelte-adapter-uws] uWebSockets.js ' + notice);
+	} catch { /* A self-built copy without a readable version runs all the same. */ }
 }
 
 export default native;

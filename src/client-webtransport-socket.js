@@ -6,6 +6,8 @@ import {
 import { clearTimer, setTimer } from './client-runtime.js';
 
 const CLOSE_TIMEOUT_MS = 5000;
+// The rest of the attempt's 15 seconds is left to the closing handshake.
+const WELCOME_TIMEOUT_MS = 10_000;
 
 /** @param {string} url */
 export function reliableStreamUrl(url) {
@@ -185,8 +187,8 @@ export function openReliableStream(url, hello) {
 	let terminal = false;
 	let sessionClosed = false;
 	let responseFinished = false;
-	/** @type {ReturnType<typeof setTimer> | null} */
-	let closeTimer = null;
+	/** The wait for welcome, later the wait for the peer to end its side. @type {ReturnType<typeof setTimer> | null} */
+	let peerTimer = null;
 	/** @type {ReadableStreamDefaultReader<Uint8Array> | null} */
 	let reader = null;
 	/** @type {WritableStreamDefaultWriter<Uint8Array> | null} */
@@ -208,7 +210,7 @@ export function openReliableStream(url, hello) {
 		if (terminal) return;
 		terminal = true;
 		readyState = 3;
-		if (closeTimer !== null) clearTimer(closeTimer);
+		if (peerTimer !== null) clearTimer(peerTimer);
 		const close = /** @type {StreamClose} */ (peerClose ?? { code: 1006, reason: '' });
 		Promise.resolve().then(() => {
 			if (error === STREAM_ERROR.RECORD_TOO_LARGE) {
@@ -247,7 +249,8 @@ export function openReliableStream(url, hello) {
 		const record = encodeStreamClose(code, reason);
 		responseFinished = true;
 		readyState = 2;
-		closeTimer = setTimer(() => reset(STREAM_ERROR.NO_ERROR), CLOSE_TIMEOUT_MS);
+		clearTimer(peerTimer);
+		peerTimer = setTimer(() => reset(STREAM_ERROR.NO_ERROR), CLOSE_TIMEOUT_MS);
 		const close = writer.close.bind(writer);
 		writer.write(record).then(close).then(() => {
 			sendFinished = true;
@@ -263,6 +266,7 @@ export function openReliableStream(url, hello) {
 				sendMessageLimit = Math.min(Math.max(MIN_STREAM_MESSAGE_BYTES, frame.maxPayloadLength), MAX_EXPRESSIBLE_STREAM_MESSAGE_BYTES);
 				pendingByteLimit = Math.max(MAX_STREAM_MESSAGE_BYTES, sendMessageLimit);
 			}
+			clearTimer(peerTimer);
 			readyState = 1;
 			socket.onopen?.();
 		}
@@ -349,6 +353,7 @@ export function openReliableStream(url, hello) {
 		// A browser may announce the stream only with its first data, and the
 		// server cannot send welcome on a stream it has not heard of.
 		earlyHello = hello();
+		peerTimer = setTimer(() => closeWriter(1002, 'welcome timeout'), WELCOME_TIMEOUT_MS);
 		write(earlyHello);
 		while (!terminal) {
 			let record;

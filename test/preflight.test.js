@@ -66,6 +66,24 @@ describe('consumer native preflight', () => {
 		});
 	});
 
+	it('warns about an addon below the supported versions and still succeeds', async () => {
+		const lines = [];
+		const result = await runPreflight({
+			pkg,
+			nodeVersion: good.nodeVersion,
+			platform: good.platform,
+			arch: good.arch,
+			libc: good.libc,
+			native: { nativeVersion: '20.67.0', nativeError: null },
+			log: (line) => lines.push(line),
+			error: (line) => lines.push(line)
+		});
+		expect(result.ok).toBe(true);
+		expect(lines.filter((line) => line.startsWith('  WARN uWebSockets.js  20.67.0 is older than 20.69.0'))).toHaveLength(1);
+		expect(lines.at(-1)).toContain('preflight OK');
+		expect(evaluatePreflight({ ...good, nativeVersion: '20.69.0' }).every((row) => row.status === 'ok')).toBe(true);
+	});
+
 	it('prints one explicit success checkpoint only after every prerequisite passes', async () => {
 		const lines = [];
 		const result = await runPreflight({

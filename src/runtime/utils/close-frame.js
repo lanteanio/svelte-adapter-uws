@@ -67,7 +67,8 @@ function clampAtCharacter(bytes) {
  * no code (a close payload starts with its code, so there is nowhere to put
  * one), and for a reason that is neither text nor UTF-8 bytes. A reason
  * longer than 123 UTF-8 bytes is shortened at a character boundary; a lone
- * surrogate in a string is sent as U+FFFD.
+ * surrogate in a string is sent as U+FFFD. Bytes whose buffer was transferred
+ * away are an empty reason, so the connection still closes with its code.
  *
  * @param {unknown} code
  * @param {unknown} reason
@@ -92,9 +93,12 @@ export function closeFrameReason(code, reason) {
 		if (code !== undefined && reason.length * 3 <= MAX_CLOSE_REASON_BYTES && reason.isWellFormed()) return reason;
 		bytes = Buffer.from(reason, 'utf8');
 	} else if (ArrayBuffer.isView(reason)) {
+		// A transferred buffer has no bytes left, and reading it throws.
+		if (reason.buffer.detached) return undefined;
 		bytes = new Uint8Array(reason.buffer, reason.byteOffset, reason.byteLength);
 		if (bytes.length > 0 && !isUtf8(bytes)) throw new TypeError('a close reason must be UTF-8 text');
 	} else if (types.isAnyArrayBuffer(reason)) {
+		if (reason.detached) return undefined;
 		bytes = new Uint8Array(reason);
 		if (bytes.length > 0 && !isUtf8(bytes)) throw new TypeError('a close reason must be UTF-8 text');
 	} else {

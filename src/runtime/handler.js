@@ -23,7 +23,7 @@ import { emitLifecycleEvent, emitOperationalEvent, formatDiagnostic, diagnosticE
 import { privateValueMetadata } from './utils/observability-privacy.js';
 import { probeOsPressureSources, emitPressureMetricTelemetry } from './utils/os-pressure.js';
 import { parseCookies, createCookies } from './cookies.js';
-import { mimeLookup, parse_as_bytes, parse_origin, writeChunkWithBackpressure, drainCoalesced, computePressureReason, computeTopPublishers, nextTopicSeq, createHlc, processEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, esc, isValidWireTopic, createScopedTopic, isOriginAllowed, isAuthOriginAccepted, canonicalizeAllowedOrigins, describeUnsafeSameOriginConfig, addressScope, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, SHUTDOWN_REFUSAL, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, createPreAttachCounter, readFdLimits, countOpenFds, applyCapacityReason, createPosture, recordAdmissionRefusal, resolveRequestId, assert, fatal, readAssertionCounts, wireAssertionMetrics, beginPendingSubscribe, runningServerGrants, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, joinedByServer, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, pendingSubscribeTotal, hasAnyPrefixSubscribeGate, runPrefixSubscribeGate, setSubscriptionAccountingHook, addWireSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions, isSettledSubscriptionRegistry, isSubscriptionSettled, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, CARRY_TRACE_CONTEXT, WS_CAPS, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, WS_ANNOUNCED_SHARED_IDS, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX, WS_UPGRADE_GRANTS, WS_UPGRADE_STARTED, landPendingSubscribe } from './utils.js';
+import { mimeLookup, parse_as_bytes, parse_origin, writeChunkWithBackpressure, drainCoalesced, computePressureReason, computeTopPublishers, nextTopicSeq, createHlc, processEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, esc, isValidWireTopic, createScopedTopic, isOriginAllowed, isAuthOriginAccepted, canonicalizeAllowedOrigins, describeUnsafeSameOriginConfig, addressScope, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, SHUTDOWN_REFUSAL, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, createPreAttachCounter, readFdLimits, countOpenFds, applyCapacityReason, createPosture, recordAdmissionRefusal, resolveRequestId, assert, fatal, readAssertionCounts, wireAssertionMetrics, beginPendingSubscribe, runningServerGrants, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, joinedByServer, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, pendingSubscribeTotal, hasAnyPrefixSubscribeGate, runPrefixSubscribeGate, setSubscriptionAccountingHook, addWireSubscription, leaveAsPage, accountClosedLogicalSubscriptions, isSettledSubscriptionRegistry, isSubscriptionSettled, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, CARRY_TRACE_CONTEXT, WS_CAPS, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, WS_ANNOUNCED_SHARED_IDS, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX, WS_UPGRADE_GRANTS, WS_UPGRADE_STARTED, landPendingSubscribe } from './utils.js';
 import { buildBinaryFrame, allocWireId, wireIdAnnounce, createCapCounts, leasePressureValue, leaseGrantSize, leaseReportedSaturation, samplePressureValue, leaseGrantFrame, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT, WIRE_CLOCK_SYNC_TAG, buildClockSyncPong, parseClockSyncPing, HELLO_OK_CAP, WIRE_ID_BATCH_CAP, WIRE_NO_SEQ_CAP, helloOkFrame, evictUnsubscribedTopicWireIds } from './wire.js';
 import { WIRE_REVISION, incompatibleHello } from './utils/wire-revision.js';
 import { filterHelloCaps, allowHelloFrame } from './utils/hello-caps.js';
@@ -54,7 +54,7 @@ import { hasRef, runUserSubscribeGate, hasUserSubscribeHook, sendSubscribed, sen
 import { captureTransportSend, deliveryAuthorization, skippedEvents } from './handler/delivery-authorization.js';
 import { runUnsubscribeHook } from './utils/unsubscribe-hook.js';
 import { knownWsExports, createOpenContext, getMountedMessageHook, runOpenHook, runDrainHook, runCloseHook } from './utils/hook-boundary.js';
-import { subscribeRecorded, unsubscribeRecorded, guardSocketTopics, receivedTopics } from './utils/subscription-topics.js';
+import { subscribeRecorded, guardSocketTopics, receivedTopics } from './utils/subscription-topics.js';
 import { guardSocketReceiver, markSocketClosed, openUserData } from './utils/socket-receiver.js';
 import { flushWireRetirements, sendWireRetirement } from './utils/wire-retirement.js';
 import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, beforeOpenHook, corkUpgrade, guardCloseFrames, endWithCloseGuard, isClosePending, flushPendingClose, clearPendingClose, getCloseDeadlineIntent, isDeferredRecoveryClose } from './utils/close-frame.js';
@@ -1823,10 +1823,9 @@ if (WS_ENABLED) {
 					method,
 					headers: authHeaders,
 					body,
-					signal: controller.signal,
 					// @ts-expect-error
 					duplex: 'half'
-				});
+				}, controller);
 				// Inside the same guard: createCookies throws when handed no
 				// usable URL, and an unguarded throw here is a hung request
 				// plus a leaked pooled state. Request.url is absolute by spec
@@ -3186,7 +3185,7 @@ if (WS_ENABLED) {
 							}
 							try { subscribeRecorded(ws, subs, msg.topic); }
 							catch { counters.closedWsAborts++; return; }
-							addWireSubscription(subs, msg.topic, ref, subscribeAuth.enabled);
+							addWireSubscription(subs, msg.topic, ref, subscribeAuth.strict);
 							// Live membership is installed: flush any frames held during the resume
 							// window to this connection, in order, skipping what the resume already
 							// covered, before the ack.
@@ -3254,14 +3253,14 @@ if (WS_ENABLED) {
 							// platform.unsubscribe does; otherwise leaving `room` removes the
 							// base membership while `__cursor:room` / `__presence:room` keeps
 							// delivering private fan-out (and cursor keeps accepting writes).
-							releaseDerivedSubscriptions(ws, topic);
-							if (isBatch) {
-								try { unsubscribeRecorded(ws, udSubs, topic); }
-								catch { counters.closedWsAborts++; break; }
-							} else {
-								unsubscribeRecorded(ws, udSubs, topic);
+							releaseDerivedSubscriptions(ws, topic, true);
+							let left;
+							try { left = leaveAsPage(ws, udSubs, topic); }
+							catch (error) {
+								if (!isBatch) throw error;
+								counters.closedWsAborts++;
+								break;
 							}
-							removeLogicalSubscription(udSubs, topic);
 							// Read and write are granted together and are dropped together,
 							// on this path as on platform.unsubscribe and the plugin evict
 							// primitive. The client-driven `game` lane carries no topic, so
@@ -3271,7 +3270,7 @@ if (WS_ENABLED) {
 							// Drop the cohort memberships + release the shared wire-id ref for a
 							// shared topic, so an unsubscribed client stops receiving its
 							// cohort-split publishes. No-op for an ordinary topic.
-							const sharedEntry = sharedTopics.get(topic);
+							const sharedEntry = left ? sharedTopics.get(topic) : undefined;
 							if (sharedEntry !== undefined) {
 								const retired = leaveSharedCohort(ws, ud, topic, sharedEntry, true);
 								if (retired !== undefined) (retiredIds ??= []).push(retired);
@@ -3686,7 +3685,7 @@ if (WS_ENABLED) {
 									}
 									try { subscribeRecorded(ws, subs, topic); }
 									catch { counters.closedWsAborts++; controlGone = true; continue; }
-									addWireSubscription(subs, topic, ref, subscribeAuth.enabled);
+									addWireSubscription(subs, topic, ref, subscribeAuth.strict);
 									subscribed++;
 									// Flush frames held for this topic during the resume window, in
 									// order, before it starts receiving live frames.

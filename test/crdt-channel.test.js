@@ -57,6 +57,7 @@ const {
 	decodeCrdtIngressUpdate
 } = await import('../src/plugins/crdt/codec.js');
 const { CRDT_TOPIC_PREFIX } = await import('../src/plugins/crdt/client.js');
+const { createCrdtAuthority } = await import('../src/plugins/crdt/replica.js');
 const { buildBinaryFrame, parseBinaryFrame } = await import('../src/runtime/wire.js');
 
 const flush = (ms = 15) => new Promise((r) => setTimeout(r, ms));
@@ -154,6 +155,222 @@ describe('sync lifecycle', () => {
 		expect(ch.access).toEqual({ read: true, write: true, comment: false });
 		expect(ch.readOnly).toBe(false);
 		expect(ch.map().get('title')).toBe('hello');
+		ch.destroy();
+	});
+
+	it.each([
+		['v2 bytes without a format', Y.encodeStateAsUpdateV2, undefined],
+		['v2 bytes as format 1', Y.encodeStateAsUpdateV2, 1],
+		['v1 bytes as format 2', Y.encodeStateAsUpdate, 2]
+	])('refuses %s instead of showing an empty document', async (_name, encode, format) => {
+		const s = makeServer();
+		s.doc.getText('t').insert(0, 'the whole document');
+		s.doc.getMap('root').set('title', 'hello');
+		let named = format;
+		s.transport.sync = async () => ({ topic: s.name, access: s.access, format: named, diff: encode(s.doc), sv: Y.encodeStateVector(s.doc) });
+		const ch = createCrdtChannel({ transport: s.transport });
+		await flush();
+		expect(ch.synced).toBe(false);
+		expect(ch.degraded).toBe(true);
+		named = encode === Y.encodeStateAsUpdateV2 ? 2 : 1;
+		ch.resync();
+		await flush();
+		expect(ch.synced).toBe(true);
+		expect(ch.text('t').toString()).toBe('the whole document');
+		expect(s.uploads).toHaveLength(0);
+		ch.destroy();
+	});
+
+	it.each([['no diff', null], ['an empty diff', Uint8Array.of(0, 0)]])('accepts an answer with %s and a newer state vector', async (_name, diff) => {
+		const s = makeServer();
+		s.doc.getMap('root').set('title', 'set after the diff was made');
+		s.transport.sync = async () => ({ topic: s.name, access: s.access, diff, sv: Y.encodeStateVector(s.doc) });
+		const ch = createCrdtChannel({ transport: s.transport });
+		await flush();
+		expect(ch.synced).toBe(true);
+		expect(ch.degraded).toBe(false);
+		ch.destroy();
+	});
+
+	describe.each([['a server that knows only Yjs', false], ['an authority', true]])('deletions, which no state vector covers, with %s', (_name, real) => {
+		/** A document with deletions by two editors, and a synced channel. */
+		async function open({ format = 1, edits = 60 } = {}) {
+			const s = makeServer();
+			for (const id of [7, 9]) {
+				s.doc.clientID = id;
+				for (let i = 0; i < edits; i++) s.doc.getText('t').insert(i, 'x');
+				for (let i = 0; i < edits * 2 / 3; i++) s.doc.getText('t').delete(i, 1);
+			}
+			s.diffs = [];
+			s.transport.sync = async (sv) => {
+				s.syncs.push(sv);
+				let answer;
+				if (real) {
+					const authority = createCrdtAuthority({ persist: { load: () => Y.encodeStateAsUpdate(s.doc) } });
+					await authority.acquire('d');
+					answer = authority.answerSync('d', sv, format === 2);
+					authority.destroy();
+				} else {
+					const v2 = format === 2 && sv.length === 1;
+					answer = { format: v2 ? 2 : 1, diff: (v2 ? Y.encodeStateAsUpdateV2 : Y.encodeStateAsUpdate)(s.doc, new Uint8Array(sv)) };
+				}
+				s.diffs.push(answer.diff.length);
+				return { topic: s.name, access: s.access, ...answer, sv: Y.encodeStateVector(s.doc) };
+			};
+			const ch = createCrdtChannel({ transport: s.transport });
+			const exchange = async () => { ch.resync(); await flush(); expect(ch.synced).toBe(true); };
+			await flush();
+			expect(ch.synced).toBe(true);
+			return { s, ch, exchange };
+		}
+		const text = (s) => s.doc.getText('t').toString();
+		const all = (s) => Y.encodeStateAsUpdate(s.doc, Y.encodeStateVector(s.doc)).length;
+
+		it.each([1, 2])('uploads nothing for a document nobody changed, first answer in format %s', async (format) => {
+			const { s, ch, exchange } = await open({ format });
+			await exchange();
+			await exchange();
+			expect(all(s)).toBeGreaterThan(32);
+			expect(s.diffs.slice(1)).toEqual(real ? [0, 0] : [all(s), all(s)]);
+			expect(s.uploads).toHaveLength(0);
+			ch.destroy();
+		});
+
+		it('sends the plain state vector when the deletions are short', async () => {
+			const { s, ch, exchange } = await open({ edits: 6 });
+			await exchange();
+			expect(s.syncs[1]).toEqual(Array.from(Y.encodeStateVector(s.doc)));
+			expect(s.diffs[1]).toBe(all(s));
+			expect(s.uploads).toHaveLength(0);
+			ch.destroy();
+		});
+
+		it('gets a deletion whose frame got lost', async () => {
+			const { s, ch, exchange } = await open();
+			s.doc.getText('t').delete(0, 5);
+			await exchange();
+			expect(ch.text('t').toString()).toBe(text(s));
+			await exchange();
+			expect(s.diffs[2]).toBe(real ? 0 : all(s));
+			expect(s.uploads).toHaveLength(0);
+			ch.destroy();
+		});
+
+		it('uploads nothing after edits of others in a document without deletions', async () => {
+			const { s, ch, exchange } = await open({ edits: 0 });
+			for (let i = 0; i < 2; i++) {
+				s.doc.getText('t').insert(0, 'more');
+				await exchange();
+			}
+			expect(ch.text('t').toString()).toBe('moremore');
+			expect(s.uploads).toHaveLength(0);
+			ch.destroy();
+		});
+
+		it('gets the edits of a writer who takes the id that names the deletions, once', async () => {
+			const { s, ch, exchange } = await open();
+			await exchange();
+			const id = Math.max(...Y.decodeStateVector(Uint8Array.from(s.syncs[1])).keys());
+			expect(id).toBeGreaterThanOrEqual(2 ** 52);
+			s.doc.clientID = id;
+			for (let i = 0; i < 2; i++) {
+				s.doc.getText('t').insert(0, 'more'.repeat(1000));
+				await exchange();
+				expect(ch.text('t').toString()).toBe(text(s));
+			}
+			// Only the saving is gone: the deletions come down, the text does not.
+			s.uploads.length = 0;
+			await exchange();
+			expect(s.diffs.at(-1)).toBe(all(s));
+			expect(s.uploads).toHaveLength(0);
+			ch.destroy();
+		});
+
+		it('uploads a deletion made while the server answers and lost on the way', async () => {
+			const { s, ch, exchange } = await open();
+			const { sendUpdate, sync } = s.transport;
+			s.transport.sync = async (sv) => {
+				const reply = await sync(sv);
+				s.transport.sendUpdate = () => {};
+				ch.text('t').delete(0, 1);
+				s.transport.sendUpdate = sendUpdate;
+				return reply;
+			};
+			await exchange();
+			expect(s.uploads).toHaveLength(1);
+			expect(text(s)).toBe(ch.text('t').toString());
+			ch.destroy();
+		});
+
+		it('uploads a deletion that got lost on the way, once', async () => {
+			const { s, ch, exchange } = await open();
+			const { sendUpdate } = s.transport;
+			s.transport.sendUpdate = () => {};
+			ch.text('t').delete(0, 1);
+			s.transport.sendUpdate = sendUpdate;
+			expect(text(s)).not.toBe(ch.text('t').toString());
+			await exchange();
+			expect(s.uploads).toHaveLength(1);
+			expect(text(s)).toBe(ch.text('t').toString());
+			await exchange();
+			expect(s.uploads).toHaveLength(1);
+			ch.destroy();
+		});
+
+		it('gives a deletion of somebody else back to a server that lost it', async () => {
+			const { s, ch, exchange } = await open();
+			const before = Y.encodeStateAsUpdate(s.doc);
+			s.doc.getText('t').delete(0, 5);
+			await exchange();
+			expect(s.uploads).toHaveLength(0);
+			s.doc = new Y.Doc();
+			Y.applyUpdate(s.doc, before);
+			s.transport.sendUpdate = (bytes) => { s.uploads.push(bytes); Y.applyUpdate(s.doc, new Uint8Array(bytes)); };
+			await exchange();
+			expect(s.uploads).toHaveLength(1);
+			expect(text(s)).toBe(ch.text('t').toString());
+			ch.destroy();
+		});
+
+		it('uploads what a callback deletes during the first answer', async () => {
+			const s = makeServer();
+			s.doc.getText('t').insert(0, 'one two');
+			const ch = createCrdtChannel({ transport: s.transport });
+			const t = ch.text('t');
+			const off = t.onChange(() => { off(); t.delete(0, 4); });
+			await flush();
+			expect(t.toString()).toBe('two');
+			expect(text(s)).toBe('two');
+			ch.destroy();
+		});
+	});
+
+	it.each([
+		['an edit', 'buffered', (t) => t.insert(7, 'edit')],
+		['a deletion', 'buffered', (t) => t.delete(3, 4)],
+		['an edit', 'waiting for a lost one', (t) => t.insert(7, 'edit')],
+		['a deletion', 'waiting for a lost edit', (t) => t.delete(3, 4)]
+	])('gives %s that was %s back to a server that restarted without it', async (_what, how, change) => {
+		const s = makeServer(), peer = new Y.Doc(), text = peer.getText('t'), waits = how !== 'buffered';
+		const stored = captureUpdate(peer, () => text.insert(0, 'stored '));
+		const frame = captureUpdate(peer, () => change(text));
+		const { sync } = s.transport, restarted = Promise.withResolvers();
+		s.transport.sync = async (sv) => {
+			if (!waits) await restarted.promise;
+			return sync(sv);
+		};
+		const ch = createCrdtChannel({ transport: s.transport });
+		await flush(2);
+		expect(ch.synced).toBe(waits);
+		MockWebSocket._last.emit({ type: 'wire-id', topic: wire(s), id: 3 });
+		MockWebSocket._last.emitBinary(crdtFrame(3, frame));
+		Y.applyUpdate(s.doc, stored);
+		restarted.resolve();
+		if (waits) ch.resync();
+		await flush();
+		expect(s.syncs).toHaveLength(waits ? 2 : 1);
+		expect(ch.text('t').toString()).toBe(text.toString());
+		expect(s.doc.getText('t').toString()).toBe(text.toString());
 		ch.destroy();
 	});
 
@@ -659,6 +876,31 @@ describe('read-only mounts', () => {
 			map.set('later', 3);
 		});
 		expect(s.doc.getMap('root').toJSON()).toEqual({ confirmed: 1, live: 2, later: 3 });
+		ch.destroy();
+	});
+
+	it.each([1, 2])('takes back what a callback edits while an answer in format %s corrects the document', async (format) => {
+		const s = makeServer();
+		s.doc.getMap('root').set('card', new Y.Map([['title', 'server']]));
+		s.transport.sendUpdate = () => {};
+		s.transport.sync = async (sv) => ({
+			topic: s.name, access: s.access, format,
+			diff: (format === 2 ? Y.encodeStateAsUpdateV2 : Y.encodeStateAsUpdate)(s.doc, new Uint8Array(sv)),
+			sv: Y.encodeStateVector(s.doc)
+		});
+		const ch = createCrdtChannel({ transport: s.transport });
+		await flush();
+		const map = ch.map();
+		const callback = vi.fn(() => map.get('card').set('title', 'edited by the callback'));
+		s.access.write = false;
+		map.set('rejected', 1);
+		map.onChange(callback);
+		ch.resync();
+		await flush();
+		expect(callback).toHaveBeenCalled();
+		expect(ch.synced).toBe(true);
+		expect(map.has('rejected')).toBe(false);
+		expect(map.get('card').get('title')).toBe('server');
 		ch.destroy();
 	});
 

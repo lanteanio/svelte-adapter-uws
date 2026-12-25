@@ -95,6 +95,13 @@ for the bundled client either sends no `welcome` or names its `wireRevision`
 there. That includes hand-written servers in tests. See
 [connection setup](../PROTOCOL.md#2-connection-lifecycle).
 
+If your own client sends a `hello`, remove `seq.epoch:1` from its `caps`: the
+server takes such a client for the old bundled one and closes it with 1008.
+Numbered events carry `epoch` without it. A client that names `lease` together
+with `presence.protocol:1`, `smooth.protocol:1` or `cellsnap.protocol:1` is
+closed the same way, because the frames of these codecs changed. Adapt it to
+them, then send `"wireRevision": 1` in the `hello`.
+
 If your own client or server sends binary game frames (`game:1` to the server,
 `game.fanout:1` to the client), both ends check them strictly:
 

@@ -59,6 +59,31 @@ describe('webhook redirect hops', () => {
 		expect(hop.requested).toEqual([]);
 	});
 
+	it.each([
+		['a private address in the answer', { resolve: async (host) => host === 'hooks.test' ? ['93.184.216.34'] : ['93.184.216.34', '10.0.0.5'] }, 'rfc1918'],
+		['a target validateUrl turns down', { resolve: async () => ['93.184.216.34'], validateUrl: (url) => new URL(url).hostname === 'hooks.test' }, 'validate-url-rejected']
+	])('refuses to follow a redirect to a name with %s', async (_, config, reason) => {
+		hop.location = 'http://internal.test/next';
+		const outcome = await deliverWebhook({
+			url: 'http://hooks.test/start', timeoutMs: 500, retry: { attempts: 1 }, ...config
+		}, 't', 'e', { a: 1 });
+		expect(outcome.ok === false && outcome.err.message).toContain('blocked by SSRF guard (' + reason + ')');
+		expect(hop.requested).toEqual(['http://hooks.test/start']);
+	});
+
+	// A literal is never resolved, so the first check alone has to know the prefix.
+	it.each([
+		['a9fe:a9fe', 'metadata'], ['7f00:1', 'loopback'], ['a00:1', 'rfc1918'], ['5db8:d822', null]
+	])('reads the IPv4 address in a NAT64 literal ending in %s', async (low, reason) => {
+		hop.location = '';
+		const url = 'http://[2001:db9:64::' + low + ']/hook';
+		const outcome = await deliverWebhook({
+			url, nat64Prefix: '2001:db9:64::/96', timeoutMs: 500, retry: { attempts: 1 }
+		}, 't', 'e', { a: 1 });
+		expect(outcome.ok === false && outcome.err.message).toContain(reason ? 'blocked by SSRF guard (' + reason + ')' : 'redirect-no-location');
+		expect(hop.requested).toEqual(reason ? [] : [url]);
+	});
+
 	it('follows a redirect to another public host', async () => {
 		hop.location = 'http://other.test/next';
 		const outcome = await deliverWebhook({

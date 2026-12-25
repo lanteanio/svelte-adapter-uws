@@ -270,6 +270,27 @@ describe('decodeCursor count bounds', () => {
 		}
 	});
 
+	it('decodes an update of a known cursor without copying the streams', () => {
+		const enc = new CursorStreamEncodeDict(() => 1000);
+		const dec = new CursorDecodeDict();
+		const point = (x) => ({ key: 'a', data: { x, y: 2 } });
+		const read = (bytes) => decodeCursor(bytes, dec, CURSOR_SCHEMA_VERSION_STREAM)?.data;
+		expect(read(encodeCursor('update', point(1), enc))).toEqual(point(1));
+		const frames = [2, 3, 5.5, 5.5].map((x) => encodeCursor('update', point(x), enc));
+		const NativeMap = globalThis.Map;
+		let maps = 0;
+		globalThis.Map = new Proxy(NativeMap, {
+			construct(target, args) { maps++; return Reflect.construct(target, args); }
+		});
+		try {
+			expect(read(frames[0].subarray(0, -1))).toBeUndefined();
+			expect(frames.map(read)).toEqual([2, 3, 5.5, 5.5].map(point));
+			expect(maps).toBe(0);
+		} finally {
+			globalThis.Map = NativeMap;
+		}
+	});
+
 	it('still decodes valid empty and minimum-sized bulk and catalog payloads', () => {
 		expect(decodeCursor(encodeCursor('bulk', []), undefined, CURSOR_SCHEMA_VERSION)).toEqual({ event: 'bulk', data: [] });
 		expect(decodeCursor(encodeCursor('catalog', []), undefined, CURSOR_SCHEMA_VERSION)).toEqual({ event: 'catalog', data: [] });

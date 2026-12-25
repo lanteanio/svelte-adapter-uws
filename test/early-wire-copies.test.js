@@ -31,7 +31,7 @@ it.each([1, 2, 4])('shares %i early subscriptions with a second copy of the help
 	expect(plugin.trackedSubscribe(ws, 'granted')).toBe(true);
 	if (count > 1) plugin.trackedUnsubscribe(ws, 'left');
 	const denied = [];
-	runtime.recheckWireSubscriptions(ws, false, runtime.trackedUnsubscribe, (topic, ref) => denied.push([topic, ref]));
+	runtime.recheckWireSubscriptions(ws, false, (topic, ref) => denied.push([topic, ref]));
 
 	expect([...subs]).toEqual(['granted']);
 	expect(denied).toEqual([['c', 2], ['d', 3]].slice(0, Math.max(0, count - 2)));

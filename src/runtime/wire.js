@@ -67,7 +67,31 @@ export function validateSchemaVersion(version) {
 
 const ENC = /* @__PURE__ */ new TextEncoder();
 // A leading U+FEFF is part of a length-delimited string, including a key.
-const DEC = /* @__PURE__ */ new TextDecoder('utf-8', { ignoreBOM: true });
+const DEC = /* @__PURE__ */ new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+// Node and Bun read a slice of any byte array without a view of it, faster than
+// a TextDecoder. The method is not documented, so it has to prove itself first.
+const utf8Slice = /* @__PURE__ */ (() => {
+	try {
+		const slice = globalThis.Buffer.prototype.utf8Slice;
+		return slice.call(Uint8Array.of(0, 0xef, 0xbb, 0xbf, 0xff, 0), 1, 5) === '\ufeff\ufffd' ? slice : null;
+	} catch { return null; }
+})();
+
+// Up to this length building an ASCII string byte by byte is faster.
+const ASCII_LOOP_BYTES = utf8Slice ? 12 : 16;
+
+/** @param {Uint8Array} buf @param {number} start @param {number} end */
+function decodeText(buf, start, end) {
+	if (utf8Slice) {
+		// Ill-formed bytes always turn into U+FFFD. Text without it is right.
+		const text = utf8Slice.call(buf, start, end);
+		if (!text.includes('\ufffd')) return text;
+	}
+	try { return DEC.decode(buf.subarray(start, end)); }
+	catch { throw new RangeError(); }
+}
+
 const FRAME_IO = /* @__PURE__ */ Object.freeze({
 	allocate: (length) => new Uint8Array(length),
 	copy: (target, source, offset) => target.set(source, offset)
@@ -264,8 +288,8 @@ export function writeXYPair(w, x, y) {
 
 /**
  * Sequential reader over a byte payload (typically a zero-copy subarray of an
- * inbound frame). Symmetric to {@link ByteWriter}. A read past the end throws
- * a RangeError, which callers turn into a dropped frame.
+ * inbound frame). Symmetric to {@link ByteWriter}. A read past the end or of
+ * ill-formed UTF-8 throws a RangeError, which callers turn into a dropped frame.
  */
 export class ByteReader {
 	/** @param {Uint8Array} buf */
@@ -364,25 +388,22 @@ export class ByteReader {
 	 */
 	utf8(len) {
 		const start = this._takeRange(len);
+		const buf = this._buf;
+		const end = start + len;
 		// Avoid a temporary byte view and a decoder call for short ASCII
 		// field names. Decode the whole slice if any byte has its high bit set.
-		if (len <= 12) {
+		if (len <= ASCII_LOOP_BYTES) {
 			let key = '';
 			let i = start;
-			const buf = this._buf;
-			for (; i + 4 <= start + len; i += 4) {
+			for (; i + 4 <= end; i += 4) {
 				const a = buf[i], b = buf[i + 1], c = buf[i + 2], d = buf[i + 3];
 				if ((a | b | c | d) >= 128) break;
 				key += String.fromCharCode(a, b, c, d);
 			}
-			for (; i < start + len; i++) {
-				const byte = this._buf[i];
-				if (byte >= 128) return DEC.decode(this._buf.subarray(start, start + len));
-				key += String.fromCharCode(byte);
-			}
-			return key;
+			while (i < end && buf[i] < 128) key += String.fromCharCode(buf[i++]);
+			if (i === end) return key;
 		}
-		return DEC.decode(this._buf.subarray(start, start + len));
+		return decodeText(buf, start, end);
 	}
 
 	/** @returns {string} length-prefixed UTF-8 string */
@@ -838,6 +859,16 @@ export function wireIdRetireFrame(ids) {
 }
 
 /**
+ * A count as the lease frames may carry it: a whole number from 0 through
+ * `Number.MAX_SAFE_INTEGER`, and 0 for anything that is not a finite number.
+ * @param {unknown} n
+ * @returns {number}
+ */
+function leaseCount(n) {
+	return Number.isFinite(n) ? Math.min(Math.max(Math.trunc(/** @type {number} */ (n)), 0), Number.MAX_SAFE_INTEGER) : 0;
+}
+
+/**
  * Build the coalesced `hello-ok` control frame for `hello.ok:1` peers,
  * collapsing post-hello `lease-ok`, initial `lease`, `ingress-ok`, and initial
  * `liveness` confirmations into one frame carrying the server wall-epoch
@@ -849,9 +880,9 @@ export function wireIdRetireFrame(ids) {
  * @returns {string}
  */
 export function helloOkFrame(opts) {
-	let frame = '{"type":"hello-ok","t":' + opts.t + ',"unsubscribeBatch":true';
+	let frame = '{"type":"hello-ok","t":' + (Number.isFinite(opts.t) ? opts.t : 0) + ',"unsubscribeBatch":true';
 	if (opts.lease != null) {
-		frame += ',"lease":{"count":' + (opts.lease.count | 0) + ',"ttlMs":' + (opts.lease.ttlMs | 0) + '}';
+		frame += ',"lease":{"count":' + leaseCount(opts.lease.count) + ',"ttlMs":' + leaseCount(opts.lease.ttlMs) + '}';
 	}
 	if (opts.ingress === true) frame += ',"ingress":true';
 	if (opts.liveness === true) frame += ',"liveness":true';
@@ -1119,7 +1150,7 @@ export function createLeaseState(opts) {
  * @returns {number}
  */
 export function leasePressureValue(w) {
-	const granted = w.granted | 0;
+	const granted = leaseCount(w.granted);
 	if (granted <= 0) {
 		const fb = typeof w.fallback === 'number' ? w.fallback : 0;
 		return fb < 0 ? 0 : fb > 1 ? 1 : fb;
@@ -1312,7 +1343,7 @@ export function samplePressureValue(sample, thresholds, leaseSaturationPeak) {
  * @returns {string}
  */
 export function leaseGrantFrame(count, ttlMs) {
-	return '{"type":"lease","count":' + (count | 0) + ',"ttlMs":' + (ttlMs | 0) + '}';
+	return '{"type":"lease","count":' + leaseCount(count) + ',"ttlMs":' + leaseCount(ttlMs) + '}';
 }
 
 /**
@@ -1325,9 +1356,8 @@ export function leaseGrantFrame(count, ttlMs) {
  * @returns {string}
  */
 export function requestNFrame(n, queued) {
-	const q = typeof queued === 'number' ? queued | 0 : 0;
-	if (q > 0) return '{"type":"request-n","n":' + (n | 0) + ',"queued":' + q + '}';
-	return '{"type":"request-n","n":' + (n | 0) + '}';
+	const q = leaseCount(queued);
+	return '{"type":"request-n","n":' + (leaseCount(n) || 1) + (q > 0 ? ',"queued":' + q : '') + '}';
 }
 
 /**

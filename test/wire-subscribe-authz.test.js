@@ -430,8 +430,8 @@ describeUWS('wire-subscribe authorization', () => {
 		// A subsequent server grant for topic:b must clear the single slot, not leave a duplicate behind.
 		confirmServerGrant(subs, 'topic:b');
 		const denied = [];
-		const fakeWs = { getUserData: () => ({ [WS_SUBSCRIPTIONS]: subs }) };
-		recheckWireSubscriptions(fakeWs, false, (t) => subs.delete(t), (t, ref) => denied.push({ t, ref }));
+		const fakeWs = { getUserData: () => ({ [WS_SUBSCRIPTIONS]: subs }), unsubscribe: () => true };
+		recheckWireSubscriptions(fakeWs, false, (t, ref) => denied.push({ t, ref }));
 		expect(denied).toEqual([]);
 		expect(subs.has('topic:b')).toBe(true);
 	});

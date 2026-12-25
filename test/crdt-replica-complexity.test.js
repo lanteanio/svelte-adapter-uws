@@ -1041,6 +1041,32 @@ describe('CRDT authority clockless O(1) root lookup and O(frame) cap refusal', (
 		}
 	});
 
+	it('tries a write over an unseen container on a copy, and one over an unseen plain value in place', async () => {
+		const auth = createCrdtAuthority();
+		await auth.acquire('t');
+		const [first, second] = [1, 2].map((clientID) => Object.assign(new Y.Doc(), { clientID }));
+		const stored = new Y.Doc();
+		try {
+			first.getMap('m').set('container', new Y.Map([['a', 1]]));
+			first.getMap('m').set('plain', 1);
+			expect(auth.admitUpdate('t', Y.encodeStateAsUpdate(first)).applied).toBe(true);
+			// The second editor never saw the values, so its updates name no delete.
+			for (const [key, copies] of [['plain', 0], ['container', 1]]) {
+				const update = captureUpdate(second, () => { second.getMap('m').set(key, 2); });
+				counters.docRefs = [];
+				expect(auth.admitUpdate('t', update).applied).toBe(true);
+				expect(counters.docRefs, key).toHaveLength(copies);
+				counters.docRefs = null;
+			}
+			Y.applyUpdate(stored, auth.diff('t'));
+			expect(stored.getMap('m').toJSON()).toEqual({ container: 2, plain: 2 });
+		} finally {
+			counters.docRefs = null;
+			auth.destroy();
+			for (const doc of [first, second, stored]) doc.destroy();
+		}
+	});
+
 	it('widens one map delete across a clock boundary without merging updates', async () => {
 		const auth = createCrdtAuthority();
 		const editor = new Y.Doc();

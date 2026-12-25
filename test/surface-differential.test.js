@@ -51,15 +51,18 @@ afterEach(async () => {
 // Must stay identical to test/fixture/src/hooks.ws.grant.js. `size` alone is not
 // enough: a private cap that COUNTS by iterating the Set would read the real
 // (small) membership and evade the probe entirely, so the iteration protocol is
-// shadowed to agree with the reported size.
+// shadowed to agree with the reported size. Topics added meanwhile raise it, because the
+// runtime counts a membership only when the size grows.
 function shadowSubscriptionSize(subscriptions, size) {
-	Object.defineProperty(subscriptions, 'size', { configurable: true, value: size });
-	const real = [...subscriptions];
+	const plain = Object.getPrototypeOf(subscriptions);
+	const real = () => Reflect.get(plain, 'size', subscriptions);
+	const more = size - real();
+	Object.defineProperty(subscriptions, 'size', { configurable: true, get: () => real() + more });
 	Object.defineProperty(subscriptions, Symbol.iterator, {
 		configurable: true,
 		value: function* shadowedIterator() {
-			yield* real;
-			for (let index = real.length; index < size; index++) yield `__cap-probe-filler:${index}`;
+			yield* plain[Symbol.iterator].call(subscriptions);
+			for (let index = 0; index < more; index++) yield `__cap-probe-filler:${index}`;
 		}
 	});
 }
@@ -1126,6 +1129,7 @@ const OPEN_SCENARIOS = [
 				expect(await client.capArm(size), `cap-arm ${size} was not acknowledged`).toBe(true);
 				const batchTopic = `open-cap-batch-${index}`;
 				const single = await client.subscribeAnswer(`open-cap-single-${index}`, 900 + index);
+				await client.capArm(size); // the topic that was just added counts
 				const batch = await client.batchWithHookProbe([batchTopic], 950 + index);
 				await client.capDisarm();
 				results.push(`${size}:${single.type}/${batch[batchTopic].type}`);
