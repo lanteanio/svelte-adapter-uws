@@ -1780,6 +1780,44 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 			reopened.destroy();
 		}, 60_000);
 
+		it('reads the lists of a held document again once an item arrives with something between its anchors', async () => {
+			/** What Yjs compares while `run` runs: it puts every item it passes into two sets. */
+			const compared = (run) => {
+				const add = Set.prototype.add;
+				let count = 0;
+				Set.prototype.add = function (value) {
+					if (value instanceof Y.Item) count++;
+					return add.call(this, value);
+				};
+				try { run(); } finally { Set.prototype.add = add; }
+				return count / 2;
+			};
+			const auth = createCrdtAuthority();
+			await auth.acquire('t');
+			// 700 items one behind the other in a list of their own, so that the
+			// document is large enough to be looked at.
+			const plain = rawUpdate((v, o) => {
+				[1, 700, 8, 0].forEach(v);
+				for (let i = 0; i < 700; i++) {
+					const kind = i % 2 ? 4 : 8;
+					if (i === 0) o.push(kind, 1, 1, 98);
+					else { o.push(kind | 128); v(8); v(i - 1); }
+					o.push(1, kind === 4 ? 120 : 126);
+				}
+				v(0);
+			});
+			for (const update of [first, plain, box(0)]) expect(auth.admitUpdate('t', update).applied).toBe(true);
+			// The first update that builds the document again reads its lists and
+			// finds nothing that could take long. The answer is kept.
+			expect(compared(() => expect(auth.admitUpdate('t', box(1)).applied).toBe(true))).toBeLessThan(1000);
+			// The item of client 5 in the second update walks past the whole fan when it arrives.
+			for (const update of [fan(3020), chain(6020)]) expect(auth.admitUpdate('t', update).applied).toBe(true);
+			// As one update the document takes 18 million comparisons now, and the
+			// kept answer must not hide that.
+			expect(compared(() => expect(auth.admitUpdate('t', box(2)).applied).toBe(true))).toBeLessThan(100_000);
+			auth.destroy();
+		}, 60_000);
+
 		it('refuses an update for which it would build a document it holds once more, when no order of that is short enough', async () => {
 			const auth = createCrdtAuthority();
 			await auth.acquire('t');

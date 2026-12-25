@@ -353,7 +353,8 @@ export interface CrdtAuthority {
 	 * Load (once - concurrent cold joins coalesce on one `persist.load`) and
 	 * reference the topic's replica. Pair every successful acquire with one
 	 * `release`. Rejects when the load failed (including `CrdtAuthorityError`
-	 * with `DOCUMENT_TOO_LARGE` or `MALFORMED_UPDATE`); the next acquire retries.
+	 * with `DOCUMENT_TOO_LARGE`, `UPDATE_TOO_COMPLEX` or `MALFORMED_UPDATE`); the
+	 * next acquire retries.
 	 */
 	acquire(topic: string): Promise<void>;
 	/**
@@ -367,8 +368,10 @@ export interface CrdtAuthority {
 	 * idempotent duplicates (`DUPLICATE`), oversized updates (`UPDATE_TOO_LARGE`),
 	 * document budget refusals (`DOCUMENT_TOO_LARGE`), client updates past
 	 * `maxSubdocuments`, `maxUpdateStructs` or `maxUpdateCopies`, with
-	 * containers nested more than 512 levels deep or with structs that wait for
-	 * others once 1,024 do (`UPDATE_TOO_COMPLEX`), payloads that are
+	 * containers nested more than 512 levels deep, with structs that wait for
+	 * others once 1,024 do, or for which the authority would have to build a
+	 * document once more that takes too long to build (`UPDATE_TOO_COMPLEX`),
+	 * payloads that are
 	 * malformed or hold nothing that fits the replica (`MALFORMED_UPDATE`),
 	 * and unloaded/destroyed topics. Enforces the exact
 	 * post-merge retained + pending byte ceiling before mutating the live replica.

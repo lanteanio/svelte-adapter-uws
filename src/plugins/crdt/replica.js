@@ -103,9 +103,9 @@ const MAX_SENT_WAITING_STRUCTS = 4 * MAX_WAITING_STRUCTS;
  * How many times the comparisons of one client update the build of a stored
  * document may take. Yjs builds a document in the order of its client ids, not
  * in the order its updates arrived in, so it can compare far more items for a
- * load than it did for all the updates together. An honest list in which many
- * people add at one place at the same time grows with the square of its
- * length, and this many keep the process for some four seconds.
+ * load than it did for all the updates together. This many keep the process
+ * for two to three seconds. A document is refused if it takes more in that
+ * order and in the authority's own (see `orderedPieces`).
  */
 const LOAD_COMPARISON_UPDATES = 1024;
 /**
@@ -119,9 +119,9 @@ const ORDERED_PIECE_STRUCTS = 64;
 /**
  * How many values of a map key Yjs follows in the time of one comparison. For
  * a value without a left anchor it goes from the last value of its key to the
- * first one, and once more to link it, without comparing anything. A step
- * takes about a sixteenth of a comparison, and half of that is charged for
- * the second walk.
+ * first one, and once more to link it, without comparing anything. Both walks
+ * together take a sixteenth of a comparison or less for each value they pass.
+ * It is charged as an eighth.
  */
 const KEY_STEPS_PER_COMPARISON = 8;
 /** How many refused documents are remembered. */
@@ -1523,18 +1523,23 @@ function orderedPieces(bytes) {
  * anchors and does not need it to be there first. The bound is the number of
  * such pairs, one step for each item where its walk ends, and the share of a
  * comparison for each value of a map key that Yjs follows to the first one.
+ *
+ * `grows` takes what one more item can add to the bound if it goes directly
+ * between its anchors: such an item is walked past by what walks past its
+ * neighbours and by nothing else, and it can cut one item in two.
  * @param {Y.Doc} doc
+ * @param {{ most: number, unanchored: number } | null} [grows] the most items that walk past one part, and the most values without a left anchor at one key
  * @returns {number}
  */
-function buildBound(doc) {
+function buildBound(doc, grows = null) {
 	let bound = 0;
 	const types = [...doc.share.values()];
 	while (types.length > 0) {
 		const type = /** @type {Y.AbstractType<any>} */ (types.pop());
-		if (type._start !== null) bound += listBound(doc, type._start, types, false);
+		if (type._start !== null) bound += listBound(doc, type._start, types, false, grows);
 		for (let first of type._map.values()) {
 			while (first.left !== null) first = first.left;
-			bound += listBound(doc, first, types, true);
+			bound += listBound(doc, first, types, true, grows);
 		}
 	}
 	return bound;
@@ -1545,8 +1550,9 @@ function buildBound(doc) {
  * @param {Y.Item} first the first item of the list
  * @param {Y.AbstractType<any>[]} types takes the containers found in the list
  * @param {boolean} keyed the list holds the values of a map key
+ * @param {{ most: number, unanchored: number } | null} grows see `buildBound`
  */
-function listBound(doc, first, types, keyed) {
+function listBound(doc, first, types, keyed, grows) {
 	// Where every item stands directly behind its left anchor, no two share
 	// one, and nothing is walked past in any order.
 	let plain = true;
@@ -1566,82 +1572,113 @@ function listBound(doc, first, types, keyed) {
 		if (item.content instanceof Y.ContentType) types.push(item.content.type);
 	}
 	let bound = length + (keyed ? unanchored * length / KEY_STEPS_PER_COMPARISON : 0);
+	if (grows !== null && keyed && unanchored > grows.unanchored) grows.unanchored = unanchored;
 	if (plain) return bound;
 	/** @type {Y.Item[]} */
 	const items = [];
 	for (let item = first; item !== null; item = /** @type {Y.Item} */ (item.right)) items.push(item);
+	// The items that hold the anchors of each one. Most anchors are the
+	// neighbours, and need no search.
+	/** @type {Array<Y.Item | null>} */
+	const leftHolder = new Array(length);
+	/** @type {Array<Y.Item | null>} */
+	const rightHolder = new Array(length);
 	// An anchor inside an item cuts it for this count: the units behind a left
 	// anchor are the first of the items that share it, and a walk towards a
 	// right anchor ends before its unit.
-	/** @type {Map<Y.Item, number[]>} */
-	const cuts = new Map();
-	/** @param {AnchorId | null} id @param {boolean} behind */
-	const cutAt = (id, behind) => {
-		const holder = id === null ? null : getDocItem(doc, id);
-		if (holder === null) return;
-		const at = behind ? id.clock + 1 : id.clock;
-		if (at <= holder.id.clock || at >= holder.id.clock + holder.length) return;
-		const known = cuts.get(holder);
+	/** @type {Map<Y.Item, number[]> | null} */
+	let cuts = null;
+	/** @param {Y.Item} holder @param {number} at */
+	const cutAt = (holder, at) => {
+		const known = (cuts ??= new Map()).get(holder);
 		if (known === undefined) cuts.set(holder, [at]);
 		else known.push(at);
 	};
-	for (const item of items) {
-		cutAt(item.origin, true);
-		cutAt(item.rightOrigin, false);
+	for (let k = 0; k < length; k++) {
+		const item = items[k];
+		const { origin, rightOrigin, left } = item;
+		const next = item.right;
+		let holder = null;
+		if (origin !== null) {
+			holder = left !== null && left.id.client === origin.client && left.id.clock <= origin.clock && origin.clock < left.id.clock + left.length
+				? left : getDocItem(doc, origin);
+			if (holder !== null && origin.clock !== holder.id.clock + holder.length - 1) cutAt(holder, origin.clock + 1);
+		}
+		leftHolder[k] = holder;
+		holder = null;
+		if (rightOrigin !== null) {
+			holder = next !== null && next.id.client === rightOrigin.client && next.id.clock === rightOrigin.clock ? next : getDocItem(doc, rightOrigin);
+			if (holder !== null && rightOrigin.clock !== holder.id.clock) cutAt(holder, rightOrigin.clock);
+		}
+		rightHolder[k] = holder;
 	}
 	/** The first part of each item, by its place among all parts. @type {Map<Y.Item, number>} */
 	const firstPart = new Map();
-	/** @type {Y.Item[]} */
-	const partItem = [];
-	/** @type {number[]} */
+	/** The item of each part, as its place in `items`, and the clock the part starts with. */
+	const partOf = [];
 	const partFrom = [];
-	for (const item of items) {
-		firstPart.set(item, partItem.length);
-		partItem.push(item);
+	for (let k = 0; k < length; k++) {
+		const item = items[k];
+		firstPart.set(item, partOf.length);
+		partOf.push(k);
 		partFrom.push(item.id.clock);
-		const at = cuts.get(item);
+		const at = cuts?.get(item);
 		if (at === undefined) continue;
 		at.sort((a, b) => a - b);
 		for (let i = 0; i < at.length; i++) {
 			if (i > 0 && at[i] === at[i - 1]) continue;
-			partItem.push(item);
+			partOf.push(k);
 			partFrom.push(at[i]);
 		}
 	}
-	const n = partItem.length;
-	bound += n - items.length;
-	/** The part that holds a unit, or -1 if the unit is not in this list. @param {AnchorId} id */
-	const partWith = (id) => {
-		const holder = getDocItem(doc, id);
+	const n = partOf.length;
+	bound += n - length;
+	/** The part of an item that holds a clock, or -1 if the item is not in this list. @param {Y.Item | null} holder @param {number} clock */
+	const partWith = (holder, clock) => {
 		let i = holder === null ? undefined : firstPart.get(holder);
 		if (i === undefined) return -1;
-		while (i + 1 < n && partItem[i + 1] === holder && partFrom[i + 1] <= id.clock) i++;
+		if (cuts !== null) while (i + 1 < n && items[partOf[i + 1]] === holder && partFrom[i + 1] <= clock) i++;
 		return i;
 	};
 	// The part each one stands behind, the part its walk ends before, and the
-	// last part of what stands behind it, which is one run of the list.
+	// last part of what stands behind it, which is one run of the list. The
+	// parts that share a left anchor are chained in the order of the list; the
+	// ones without a left anchor are kept under the last index.
 	const parent = new Int32Array(n);
 	const right = new Int32Array(n);
 	const end = new Int32Array(n).fill(n - 1);
-	/** The parts that share a left anchor, in the order of the list. @type {Map<number, number[]>} */
-	const sharing = new Map();
+	const sharing = new Int32Array(n + 1);
+	const firstKid = new Int32Array(n + 1).fill(-1);
+	const lastKid = new Int32Array(n + 1);
+	const nextKid = new Int32Array(n).fill(-1);
 	const open = [];
+	let shared = false;
 	for (let i = 0; i < n; i++) {
-		const item = partItem[i];
+		const k = partOf[i];
+		const item = items[k];
 		if (partFrom[i] > item.id.clock) parent[i] = i - 1;
-		else parent[i] = item.origin === null ? -1 : partWith(item.origin);
-		right[i] = item.rightOrigin === null ? n : partWith(item.rightOrigin);
+		else parent[i] = item.origin === null ? -1 : partWith(leftHolder[k], item.origin.clock);
+		right[i] = item.rightOrigin === null ? n : partWith(rightHolder[k], item.rightOrigin.clock);
 		if (right[i] < 0) right[i] = n;
 		while (open.length > 0 && open[open.length - 1] !== parent[i]) end[/** @type {number} */ (open.pop())] = i - 1;
 		if (open.length === 0) parent[i] = -1;
 		open.push(i);
-		const kids = sharing.get(parent[i]);
-		if (kids === undefined) sharing.set(parent[i], [i]);
-		else kids.push(i);
+		const p = parent[i] < 0 ? n : parent[i];
+		if (sharing[p]++ === 0) firstKid[p] = i;
+		else {
+			nextKid[lastKid[p]] = i;
+			shared = true;
+		}
+		lastKid[p] = i;
 	}
-	for (const kids of sharing.values()) {
-		const m = kids.length;
+	if (!shared) return bound;
+	/** What walks past each part and all behind it, more than past the part before: +past where that begins, -past behind its end. */
+	const walked = grows === null ? null : new Int32Array(n + 1);
+	for (let p = 0; p <= n; p++) {
+		const m = sharing[p];
 		if (m < 2) continue;
+		const kids = new Int32Array(m);
+		for (let j = 0, kid = firstKid[p]; j < m; j++, kid = nextKid[kid]) kids[j] = kid;
 		const last = end[kids[m - 1]];
 		// For each of them the one of the others that its right anchor stands
 		// in or behind, which it needs to be there first, and so on from that one.
@@ -1675,7 +1712,7 @@ function listBound(doc, first, types, keyed) {
 		let fromLeft = 0;
 		for (let j = 0; j < m; j++) {
 			fromLeft += reach[j];
-			const client = partItem[kids[j]].id.client;
+			const client = items[partOf[kids[j]]].id.client;
 			const same = sameRight.get(right[kids[j]]);
 			// A walk ends at an item with the same anchors and a client id that is
 			// not lower, and those to its left have lower ones.
@@ -1688,8 +1725,17 @@ function listBound(doc, first, types, keyed) {
 			// Those to its right walk past it unless it needs them, and past
 			// everything behind it.
 			const past = fromLeft - stopped + (m - 1 - j) - needs[j];
-			if (past > 0) bound += past * (end[kids[j]] - kids[j] + 1);
+			if (past <= 0) continue;
+			bound += past * (end[kids[j]] - kids[j] + 1);
+			if (walked !== null) {
+				walked[kids[j]] += past;
+				walked[end[kids[j]] + 1] -= past;
+			}
 		}
+	}
+	if (walked !== null) for (let i = 0, past = 0; i < n; i++) {
+		past += walked[i];
+		if (past > grows.most) grows.most = past;
 	}
 	return bound;
 }
@@ -2487,9 +2533,10 @@ const MAX_TEXT_INSERT_RIVALS = 64;
  * run instead.
  * @param {Uint8Array} u8
  * @param {Y.Doc} doc
+ * @param {{ between: boolean } | null} [note] takes whether something lies between the anchors
  * @returns {number}
  */
-function isAnchoredTextInsert(u8, doc) {
+function isAnchoredTextInsert(u8, doc, note = null) {
 	// Exactly one client section and one struct.
 	if (u8[0] !== 1 || u8[1] !== 1) return 0;
 	const state = { pos: 2, clock: -1 };
@@ -2517,6 +2564,7 @@ function isAnchoredTextInsert(u8, doc) {
 		? lClock + 1 === rClock
 		: (lItem !== null ? lClock === lItem.id.clock + lItem.length - 1 && lItem.right === rItem : rItem.left === null) &&
 			(rItem === null || rClock === rItem.id.clock);
+	if (note !== null) note.between = !neighbours;
 	if (!neighbours) {
 		// What others typed at the same place arrived first. The later one of two
 		// neighbours names the other one.
@@ -2834,6 +2882,8 @@ function analyzeDeleteOnly(u8, doc, maxCopies) {
  *   cascadeItems?: number,
  *   numStructs: number,
  *   compared?: number,
+ *   walked?: number,
+ *   integrated?: number,
  *   numDeleteRanges: number,
  *   manyDeletes?: boolean,
  *   deleteBytes?: Uint8Array,
@@ -3870,6 +3920,8 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 		cascadeItems,
 		numStructs: decoded.structs.length,
 		compared: built,
+		walked: walk.steps,
+		integrated: placed.length,
 		numDeleteRanges: numDeleteRanges + implicitOverwriteCount,
 		manyDeletes: numDeleteRanges > FEW_PLACES,
 		minGrowthBytes: numDeleteRanges === 0 && implicitOverwriteCount === 0 ? minGrowthBytes : 0,
@@ -4220,6 +4272,9 @@ export function createCrdtAuthority(options = {}) {
 	 *   pendingChargeBytes: number,
 	 *   cachedEncoded: Uint8Array | null,
 	 *   countedBuild: Uint8Array | null,
+	 *   bound: { value: number, each: number, admitted: number, placed: number } | null,
+	 *   admitted: number,
+	 *   placed: number,
 	 *   knownRootTypes: Set<string>,
 	 *   refs: number,
 	 *   loading: Promise<void> | null,
@@ -4247,6 +4302,8 @@ export function createCrdtAuthority(options = {}) {
 	// with the default one.
 	const maxBuildComparisons = Math.max(maxSamePositionInserts, DEFAULT_MAX_SAME_POSITION_INSERTS) * 64 * LOAD_COMPARISON_UPDATES;
 	const orderedBuildAt = maxBuildComparisons / ORDERED_BUILD_SHARE;
+	/** Filled in by `isAnchoredTextInsert` for each update. */
+	const textNote = { between: false };
 	// The whole document from another instance, for a replica that holds nothing:
 	// first to see whether Yjs takes long for it as one update, then for the limit.
 	const clusterOrderLimits = Object.freeze({ ...clusterLimits, maxBuildComparisons: orderedBuildAt });
@@ -4641,6 +4698,9 @@ export function createCrdtAuthority(options = {}) {
 			pendingChargeBytes: 0,
 			cachedEncoded: null,
 			countedBuild: null,
+			bound: null,
+			admitted: 0,
+			placed: 0,
 			knownRootTypes: new Set(),
 			refs: 0,
 			loading: null,
@@ -4998,8 +5058,20 @@ export function createCrdtAuthority(options = {}) {
 		for (const list of rec.doc.store.clients.values()) structs += list.length;
 		if (structs ** 2 * 3 <= orderedBuildAt) return null;
 		// Most documents show in one pass over their lists that no order of a
-		// build takes long, and need no count.
-		if (buildBound(rec.doc) > orderedBuildAt &&
+		// build takes long, and need no count. The pass costs more than the
+		// build of such a document, so its answer is kept as long as every
+		// item since went directly between its anchors (see `noteGrowth`).
+		let bound = rec.bound !== null && rec.bound.placed === rec.placed
+			? rec.bound.value + (rec.admitted - rec.bound.admitted) * rec.bound.each : Infinity;
+		if (bound > orderedBuildAt) {
+			const grows = { most: 0, unanchored: 0 };
+			bound = buildBound(rec.doc, grows);
+			rec.bound = {
+				value: bound, each: 2 * (grows.most + 1) + grows.unanchored / KEY_STEPS_PER_COMPARISON,
+				admitted: rec.admitted, placed: rec.placed
+			};
+		}
+		if (bound > orderedBuildAt &&
 			analyzeUpdate(bytes, staged, { maxBuildComparisons: orderedBuildAt }, null, false, true, true).refusalCode === 'UPDATE_TOO_COMPLEX') {
 			if (refusedBuilds.size > 0) {
 				const refusedAt = refusedBuilds.get(buildKey(maxBuildComparisons, bytes));
@@ -5067,6 +5139,23 @@ export function createCrdtAuthority(options = {}) {
 		} catch {
 			return null;
 		}
+	}
+
+	/**
+	 * Note what an admitted update can have added to the bound of
+	 * `buildBound`, for `costlyBuild`. An item that goes directly between its
+	 * anchors is walked past by what walks past its neighbours, so it adds no
+	 * more than `bound.each`. Anything else can add much more: an item that had
+	 * something between its anchors, content that waits, an update whose anchors
+	 * were changed, and whatever another instance sends, which is not placed
+	 * here before it is applied. After one of those the lists are read again.
+	 * @param {TopicRecord} rec
+	 * @param {number} structs
+	 * @param {boolean} between
+	 */
+	function noteGrowth(rec, structs, between) {
+		rec.admitted += structs;
+		if (between) rec.placed++;
 	}
 
 	/**
@@ -5144,8 +5233,11 @@ export function createCrdtAuthority(options = {}) {
 				};
 			}
 		}
-		const minGrowthBytes = isAnchoredTextInsert(u8, rec.doc);
+		const minGrowthBytes = isAnchoredTextInsert(u8, rec.doc, textNote);
 		let analysis;
+		/** How many structs the update adds, and whether any of them can have had something between its anchors (see `noteGrowth`). */
+		let structs = 1;
+		let between = textNote.between;
 		if (minGrowthBytes > 0) {
 			analysis = textInsertAnalysis(minGrowthBytes);
 		} else {
@@ -5173,12 +5265,17 @@ export function createCrdtAuthority(options = {}) {
 					rec.docBytesBound = next.totalBytes;
 					rec.docBytesExact = true;
 					rec.pendingBaseBytesBound = null;
+					noteGrowth(rec, uncounted.analysis.numStructs, true);
 					recordAdmission(topic, rec, next.encoded, newRoots);
 					return { ok: true, applied: true, bytes: uncounted.bytes, code: null, documentBytes: next.totalBytes };
 				}
 				repaired = analyzeAndRepair(u8, rec.doc, clusterBuildLimits, rec.knownRootTypes, true);
 			}
 			({ analysis } = repaired);
+			structs = Math.max(analysis.numStructs, analysis.integrated ?? 0);
+			// Only a client update that stays as it came was placed item by item.
+			between = source !== 'client' || repaired.bytes !== norm.bytes || (analysis.walked ?? 0) > 0 ||
+				analysis.createsPending || analysis.covered != null;
 			u8 = analysis.extraDeletes ? withDeletes(repaired.bytes, analysis.extraDeletes) : repaired.bytes;
 		}
 		if (!analysis.valid) {
@@ -5287,6 +5384,7 @@ export function createCrdtAuthority(options = {}) {
 					rec.docBytesBound += expansion;
 					rec.docBytesExact = false;
 				}
+				noteGrowth(rec, structs, between);
 				recordAdmission(topic, rec, null, analysis.newRoots);
 				return { ok: true, applied: true, bytes: u8, code: null, documentBytes: rec.docBytesExact ? rec.docBytes : rec.docBytesBound };
 			}
@@ -5332,6 +5430,7 @@ export function createCrdtAuthority(options = {}) {
 					rec.pendingChargeBytes = preview.charge;
 					rec.docBytesBound = effectiveBase + preview.charge;
 					rec.docBytesExact = false;
+					noteGrowth(rec, structs, true);
 					recordAdmission(topic, rec, null, analysis.newRoots);
 					return { ok: true, applied: true, bytes: u8, code: null, documentBytes: rec.docBytesExact ? rec.docBytes : rec.docBytesBound };
 				}
@@ -5427,6 +5526,7 @@ export function createCrdtAuthority(options = {}) {
 			rec.docBytesExact = true;
 			if (next.pendingBytes) measurePendingBase(rec, next);
 			else rec.pendingBaseBytesBound = null;
+			noteGrowth(rec, structs, between);
 			recordAdmission(topic, rec, next.encoded, analysis.newRoots);
 			return { ok: true, applied: true, bytes: u8, code: null, documentBytes: next.totalBytes };
 		} finally {
