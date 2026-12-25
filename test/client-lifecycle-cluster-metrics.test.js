@@ -296,6 +296,28 @@ describe('client lifecycle, cursor worker bfcache, flow-control reset, and clust
 			runtimeMod.resetRuntimeEnv();
 		});
 
+		it('keeps a healthy socket through two sleeps with no time awake in between', async () => {
+			vi.resetModules();
+			const clock = makeClock(100_000);
+			const runtimeMod = await import('../src/client-runtime.js');
+			runtimeMod.setRuntimeEnv(clock.env);
+			const { MockWS, instances } = makeMockWsClass();
+			globalThis.WebSocket = /** @type {any} */ (MockWS);
+			const conn = (await import('../src/client.js')).connect({ url: 'ws://localhost/ws', maxReconnectAttempts: 1 });
+			const sock = instances.at(-1);
+			sock.openWithWelcome();
+			sock.receive({ type: 'hello-ok', liveness: true });
+			clock.advance(36_000);
+			expect(sock.sent.filter((s) => s.includes('"liveness"'))).toHaveLength(1);
+			clock.advance(25_000, 200);
+			clock.advance(25_000, 200);
+			expect(sock.readyState).toBe(1);
+			sock.receive({ type: 'liveness' });
+			expect(get(conn.status)).toBe('open');
+			conn.close();
+			runtimeMod.resetRuntimeEnv();
+		});
+
 		it('abandons a zombie socket under continuous 60s throttled activityTick without liveness:1', async () => {
 			vi.resetModules();
 			const clock = makeClock(100_000);

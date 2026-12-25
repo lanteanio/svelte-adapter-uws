@@ -85,6 +85,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [rechecks subscriptions](./docs/hooks.md#wire-subscribe-authorization)
   accepted while `init` was pending. A client can receive `subscribe-denied`
   with its original reference after `subscribed`. Server grants stay in place.
+- `platform.authorizeWireSubscribe('strict')` after the legacy mode now
+  [ends subscriptions](./docs/hooks.md#wire-subscribe-authorization) that only
+  the application hook had allowed. They used to stay and to count as granted.
 - A crafted Yjs update could leave the CRDT authority, its live viewers and a
   document loaded again with different content. Yjs places an item whose
   anchors are out of order differently live and from stored state, and
@@ -662,6 +665,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A page that unsubscribes from a topic no longer ends a join that the server made with
+  `ws.subscribe(topic)`. Without a `subscribe` hook the page got no events of that topic
+  any more until it connected again. End it with `ws.unsubscribe` or `platform.unsubscribe`,
+  see the [migration guide](./docs/migrations/0.5-to-0.6.md#end-topics-that-server-code-joined).
+  A join your `subscribe` or `subscribeBatch` hook makes for its topic still ends with the page.
 - A replay buffer whose first row was sent before the publish threw no longer gives a later
   row the same epoch and number, when another row was published during that call. A client
   with the first row was told that it had everything. The same holds when the buffer

@@ -552,6 +552,16 @@ describe('completeEnvelope', () => {
 		expect(JSON.parse(out).j).toBe(5000);
 	});
 
+	it('stops j at 60000 and takes only a positive number for a window', () => {
+		for (const [stamp, args] of [['', [null]], [',"seq":9', [9]], [',"seq":9,"epoch":3', [9, 3]]]) {
+			const tail = (jitter) => completeEnvelope(prefix, 1, args[0], jitter, args[1]).slice(prefix.length + 1);
+			for (const none of [undefined, null, 0, -1, NaN, '5', false]) expect(tail(none), String(none)).toBe(stamp + '}');
+			for (const [jitter, j] of [[0.5, 0.5], [60000, 60000], [60001, 60000], [Infinity, 60000]]) {
+				expect(tail(jitter), String(jitter)).toBe(stamp + ',"j":' + j + '}');
+			}
+		}
+	});
+
 	it('omits j when null (seq present)', () => {
 		expect(completeEnvelope(prefix, 1, 7, null)).toBe(prefix + '1,"seq":7}');
 	});

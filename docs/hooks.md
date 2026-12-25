@@ -296,7 +296,7 @@ Old clients that send `subscribe` without a `ref` get no ack frame (silent allow
 
 The bundled client stamps a `ref` on every path, so only hand-rolled clients ever see it - and a hand-rolled client replaying an offset with no way to hear the answer is a bug worth failing loudly. Old servers that ignore `ref` don't break new clients - they just don't emit acks; the client sees no entry in `denials` and treats the subscription as active.
 
-`subscribe-batch` sends one initial acknowledgment per topic, all sharing the same `ref`. A [startup authorization check](#wire-subscribe-authorization) can later withdraw a subscription.
+`subscribe-batch` sends one initial acknowledgment per topic, all sharing the same `ref`. A [change of the authorization policy](#wire-subscribe-authorization) can later withdraw a subscription.
 
 For batch subscribes (typically the resubscribe-on-reconnect path) you can opt into a single-call `subscribeBatch` hook instead of paying N `subscribe` calls. The framework calls it once with all pre-validated topics and applies the returned per-topic decisions:
 
@@ -381,7 +381,7 @@ Use `websocket.authorizeWireSubscribe: 'strict'` (or require `platform.authorize
 
 A permissive hybrid hook therefore cannot replace a framework's tenant or room grant, while a restrictive hook can still narrow a grant. Strict arming is latched for the worker lifetime; a later legacy/no-argument call cannot downgrade it.
 
-Clients can subscribe directly to a listening worker while `init` is awaiting other work, even while [readiness](./environment.md#graceful-shutdown) returns `503`. The first call that turns on authorization in a worker rechecks subscriptions clients already made there. Server grants stay in place, including a grant made after the client joined. In legacy mode, a subscription allowed by your application hook can also stay. Switching from legacy to strict later does not repeat this check.
+Clients can subscribe directly to a listening worker while `init` is awaiting other work, even while [readiness](./environment.md#graceful-shutdown) returns `503`. The first call that turns on authorization in a worker rechecks subscriptions clients already made there, and so does a call that changes legacy to strict, at any time. Server grants stay in place, including a grant made after the client joined. In legacy mode, a subscription allowed by your application hook also stays. Strict ends it, but the client keeps the events of a topic the server also joined with `ws.subscribe(topic)`.
 
 The server removes a subscription that fails this check. If the request that joined the topic had a number or string `ref`, the client receives `subscribe-denied` with that reference, the topic and `FORBIDDEN`, even if it already received `subscribed`. This cannot recall messages already delivered. To require grants from the first connection, set `websocket.authorizeWireSubscribe: 'strict'` in the adapter configuration.
 
@@ -474,7 +474,7 @@ the hook.
 The `ws` object in `open`, `message`, `close`, and `drain` is a [uWebSockets.js WebSocket](https://github.com/uNetworking/uWebSockets.js). Key methods:
 
 - `ws.getUserData()` - returns whatever `upgrade` returned. The adapter keeps its own records on this object, so leave it writable: freezing, sealing or locking it in `open` or `message` closes the connection with 1011 and names the cause in the log. Freeze a value inside it instead
-- `ws.subscribe(topic)` - receive everything published on the topic. Unlike `platform.subscribe(ws, topic)` it runs no `subscribe` hook, counts toward no subscription cap, grants the client nothing and is missing from `subscriptions` in the `close` hook
+- `ws.subscribe(topic)` - receive everything published on the topic. Unlike `platform.subscribe(ws, topic)` it runs no `subscribe` hook, counts toward no subscription cap, grants the client nothing and is missing from `subscriptions` in the `close` hook. A client that subscribes to the topic as well ends only its own subscription when it unsubscribes, except when the call came while your `subscribe` hook was deciding the topic: such a join belongs to the client's subscription
 - `ws.unsubscribe(topic)` - leave the topic, however the connection joined it, together with the client's permission to publish or observe there. It runs no `unsubscribe` hook, and the topic is then missing from `subscriptions` in the `close` hook. `platform.unsubscribe(ws, topic)` also ends any kind of join, cancels a subscribe that still waits for its hook, and runs the `unsubscribe` hook unless the connection joined with `ws.subscribe` alone
 - `ws.publish(topic, data)` - send to every other subscriber of the topic. It does nothing for a connection that has never subscribed to a topic; use `platform.publish()` there
 - `ws.send(data)` - send a message to this connection

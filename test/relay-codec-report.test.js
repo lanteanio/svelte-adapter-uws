@@ -59,6 +59,16 @@ describe('relay codec failure reporting', () => {
 });
 
 describe('relay codec failure reporting on a closing server', () => {
+	it('still summarizes a codec that newer ones pushed out of the table', () => {
+		const { report, events, advance } = harness();
+		for (let i = 0; i < 1025; i++) {
+			for (let n = 0; n < 2; n++) report('cap:' + i, 'encode-threw', 'room', () => 1);
+		}
+		advance(RELAY_CODEC_REPORT_INTERVAL_MS);
+		expect(events).toHaveLength(2050);
+		expect(events.filter((event) => event.capability === 'cap:0').map((event) => event.repeated)).toEqual([0, 1]);
+	});
+
 	it('does not schedule a summary if the first event disposes the reporter', () => {
 		const callbacks = [];
 		const events = [];

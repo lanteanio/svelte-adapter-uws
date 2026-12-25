@@ -132,6 +132,17 @@ it('keeps proxy key order after the first changed ACK field', () => {
 	expect(reads).toBe(2);
 });
 
+it.each(['', '\ud800'])('asks a compared object for its keys once when the ACK ends in %j', tag => {
+	const enc = new SmoothEncodeDict(() => 1), dec = new SmoothDecodeDict();
+	const send = (id, state) => decodeSmooth(encodeSmooth('ack', { id, t: id, state }, enc), dec, 1).data.state;
+	send(1, { info: { pos: { x: 1 }, n: 1 }, tag: '' });
+	const asked = [];
+	const watched = (name, target) => new Proxy(target, { ownKeys(from) { asked.push(name); return Reflect.ownKeys(from); } });
+	const next = send(2, { info: watched('info', { pos: watched('pos', { x: 2 }), n: 1 }), tag });
+	expect(next).toEqual({ info: { pos: { x: 2 }, n: 1 }, tag });
+	expect(asked).toEqual(['info', 'pos']);
+});
+
 it('declines an ACK when a later getter throws once after a match and recovers on the next ACK', () => {
 	const enc = new SmoothEncodeDict(() => 1);
 	const dec = new SmoothDecodeDict();

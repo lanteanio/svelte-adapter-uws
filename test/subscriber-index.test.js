@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { createSubscriberIndex } from '../src/runtime/handler/subscriber-index.js';
 
-it('lists a direct join once, through promotion, removal and detach', () => {
+it('lists a direct join once, beside a subscription, through removal and detach', () => {
 	const a = {}, b = {};
 	const connections = new Set([a, b]);
 	const index = createSubscriberIndex(connections);
@@ -15,7 +15,11 @@ it('lists a direct join once, through promotion, removal and detach', () => {
 	first.add('main');
 	expect([...index.members('main')]).toEqual([a, b]);
 	expect(index.count('main')).toBe(2);
-	expect(first.direct).toBeUndefined();
+	// The subscription ends, the direct join stays listed.
+	expect(first.deleteLogical('main')).toBe(true);
+	first.add('main').add('other').clear();
+	expect([[...first], [...index.members('main')], index.count('other')]).toEqual([[], [a, b], 0]);
+	first.add('main');
 	expect(first.delete('main')).toBe(true);
 	expect([...index.members('main')]).toEqual([b]);
 	connections.delete(b);
