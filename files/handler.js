@@ -1970,6 +1970,48 @@ function readBody(res, limit, state, contentLength) {
 	});
 }
 
+// - Complete bodies ---------------------------------------------------------
+
+// A complete body goes out by tryEnd, whatever its size. tryEnd writes what the
+// socket takes and keeps the response open while the rest waits. res.end()
+// would copy the rest into a native buffer of the connection and report the
+// response as finished before the client has it. uWS closes a connection that
+// sends another request behind an open response.
+
+/**
+ * Write the rest of a body that the socket did not take at once. Resolves when
+ * all of it is out or the client is gone.
+ *
+ * @param {import('uWebSockets.js').HttpResponse} res
+ * @param {Uint8Array} body - the whole body, unchanged until this resolves
+ * @param {{ aborted: boolean, cancelResponse: (() => void) | null }} state
+ * @returns {Promise<void>}
+ */
+function endRest(res, body, state) {
+	return new Promise((resolve) => {
+		state.cancelResponse = resolve;
+		res.onWritable((offset) => {
+			if (state.aborted) return true;
+			let ok = true;
+			res.cork(() => {
+				const [written, done] = res.tryEnd(body.subarray(offset), body.byteLength);
+				ok = written;
+				if (done) resolve();
+			});
+			return ok;
+		});
+	});
+}
+
+/** @param {import('uWebSockets.js').HttpResponse} res @param {Buffer} body */
+function endStaticBody(res, body) {
+	if (!res.tryEnd(body, body.byteLength)[1]) {
+		const state = { aborted: false, cancelResponse: null };
+		res.onAborted(() => { state.aborted = true; });
+		endRest(res, body, state);
+	}
+}
+
 // - Static file serving -----------------------------------------------------
 
 /**
@@ -2078,7 +2120,7 @@ function serveStatic(res, entry, acceptEncoding, ifNoneMatch, headOnly = false, 
 							res.writeHeader(entry.headers[i][0], entry.headers[i][1]);
 						}
 						if (headOnly) res.endWithoutBody(slice.byteLength);
-						else res.end(slice);
+						else endStaticBody(res, slice);
 					});
 					return;
 				}
@@ -2108,7 +2150,7 @@ function serveStatic(res, entry, acceptEncoding, ifNoneMatch, headOnly = false, 
 		if (headOnly) {
 			res.endWithoutBody(body.byteLength);
 		} else {
-			res.end(body);
+			endStaticBody(res, body);
 		}
 	});
 }
@@ -2642,14 +2684,18 @@ async function writeResponse(res, response, state, acceptEncoding, headOnly = fa
 					}
 				}
 				state.responseStarted = true;
+				let sent = false;
 				res.cork(() => {
 					writeHeaders(res, response);
 					if (encoding) {
 						res.writeHeader('content-encoding', encoding);
 						res.writeHeader('vary', 'Accept-Encoding');
 					}
-					res.end(body);
+					sent = res.tryEnd(body, body.byteLength)[1];
 				});
+				// What has to wait is a copy: the application may use its buffer
+				// again as soon as it has returned the answer.
+				if (!sent && !state.aborted) await endRest(res, encoding ? body : new Uint8Array(body), state);
 			}
 			return;
 		}
@@ -2663,26 +2709,26 @@ async function writeResponse(res, response, state, acceptEncoding, headOnly = fa
 		const secondBytes = second.pending ? null : responseChunkBytes(second.value);
 		streaming = true;
 		state.responseStarted = true;
+		const write = (/** @type {Uint8Array} */ bytes) => writeChunkWithBackpressure(res, bytes, undefined, state);
+		/** @type {true | Promise<boolean>} */
+		let written = true;
+		let pending = second.pending;
 		res.cork(() => {
 			writeHeaders(res, response);
-			res.write(firstBytes);
-			if (secondBytes) res.write(secondBytes);
+			written = write(firstBytes);
+			if (written === true && secondBytes) written = write(secondBytes);
+			// Waits for the first one, in a copy: the source may use its buffer again.
+			else if (secondBytes) pending = { done: false, value: new Uint8Array(secondBytes) };
 		});
 
-		let pending = second.pending;
 		for (;;) {
+			if (written !== true && (!(await written) || state.aborted)) break;
 			const next = pending || reader.read();
 			pending = null;
 			const { done, value } = await next;
 			if (done) { streamDone = true; break; }
 			if (state.aborted) break;
-
-			const result = writeChunkWithBackpressure(res, responseChunkBytes(value));
-			if (result !== true) {
-				const drained = await result;
-				if (!drained) break;
-				if (state.aborted) break;
-			}
+			written = write(responseChunkBytes(value));
 		}
 	} finally {
 		if (state.cancelResponse === cancel) state.cancelResponse = null;
@@ -3008,7 +3054,11 @@ if (WS_ENABLED) {
 			}
 
 			const state = acquireState();
-			res.onAborted(() => { state.aborted = true; state.failBody?.(); });
+			res.onAborted(() => {
+				state.aborted = true;
+				state.failBody?.();
+				state.cancelResponse?.();
+			});
 
 			const contentLength = parseInt(authHeaders['content-length'], 10);
 			if (!isNaN(contentLength) && contentLength > AUTH_BODY_LIMIT) {
@@ -3073,6 +3123,7 @@ if (WS_ENABLED) {
 						// cookies set via cookies.set() so both APIs work together.
 						const buf = result.body ? Buffer.from(await result.arrayBuffer()) : null;
 						if (state.aborted) return;
+						let sent = true;
 						res.cork(() => {
 							res.writeStatus(String(result.status));
 							for (const [hk, hv] of result.headers) {
@@ -3081,11 +3132,12 @@ if (WS_ENABLED) {
 							}
 							for (const c of result.headers.getSetCookie()) res.writeHeader('set-cookie', c);
 							for (const c of cookies._serialize()) res.writeHeader('set-cookie', c);
-							if (buf) res.end(buf);
+							if (buf) sent = res.tryEnd(buf, buf.byteLength)[1];
 							// Bodyless: what a 204 or 304 may say about its length is
 							// endBodyless's rule; `end()` would write a zero.
 							else endBodyless(res, result.status, result.headers.get('content-length'), false);
 						});
+						if (!sent) await endRest(res, buf, state);
 						return;
 					}
 

@@ -1471,15 +1471,77 @@ describe('writeChunkWithBackpressure', () => {
 		expect(calls.some((c) => c.name === 'onWritable')).toBe(false);
 	});
 
-	it('registers onWritable inside cork when backpressure builds', () => {
+	it('registers onWritable after the write when backpressure builds', () => {
 		const { res, calls } = makeFakeRes({ writeReturns: [false] });
 		const result = writeChunkWithBackpressure(res, 'chunk');
 		expect(result).not.toBe(true);
 		expect(result).toBeInstanceOf(Promise);
 		const names = calls.map((c) => c.name);
-		expect(names).toEqual(['cork:enter', 'write', 'onWritable', 'cork:exit']);
-		const writable = calls.find((c) => c.name === 'onWritable');
-		expect(writable.corked).toBe(true);
+		expect(names).toEqual(['cork:enter', 'write', 'cork:exit', 'onWritable']);
+	});
+
+	// uWS runs onWritable once the socket takes anything, not once its own
+	// buffer is empty. Only a write that succeeds tells that.
+	it('waits until all of a large chunk is out, and sends every byte once', async () => {
+		const chunk = Uint8Array.from({ length: 100_000 }, (_, i) => i * 7);
+		const { res, calls } = makeFakeRes({ writeReturns: [false, false, false, true] });
+		let drained;
+		const result = writeChunkWithBackpressure(res, chunk, 1000);
+		result.then((value) => { drained = value; });
+		chunk.fill(0);
+		res.trigger();
+		res.trigger();
+		await Promise.resolve();
+		expect(drained).toBeUndefined();
+		res.trigger();
+		await expect(result).resolves.toBe(true);
+		// uWS may call the handler again after that.
+		res.trigger();
+		const written = calls.filter((c) => c.name === 'write');
+		expect(written.every((c) => c.corked)).toBe(true);
+		const tail = Buffer.concat(written.slice(1).map((c) => c.value));
+		expect(written[0].value.byteLength + tail.length).toBe(chunk.length);
+		expect(tail.every((byte, i) => byte === ((written[0].value.byteLength + i) * 7) % 256)).toBe(true);
+	});
+
+	it('sends the last bytes once when only their own write fails', async () => {
+		const chunk = Uint8Array.from({ length: 70_000 }, (_, i) => i * 7);
+		const { res, calls } = makeFakeRes({ writeReturns: [true, false] });
+		const result = writeChunkWithBackpressure(res, chunk, 1000);
+		res.trigger();
+		await expect(result).resolves.toBe(true);
+		const written = Buffer.concat(calls.filter((c) => c.name === 'write').map((c) => c.value));
+		expect(written.equals(chunk)).toBe(true);
+	});
+
+	it('gives up only when the socket takes nothing for the whole timeout', async () => {
+		vi.useFakeTimers();
+		try {
+			const { res } = makeFakeRes({ writeReturns: [false] });
+			const result = writeChunkWithBackpressure(res, new Uint8Array(100_000), 50);
+			let drained;
+			result.then((value) => { drained = value; });
+			for (let i = 0; i < 5; i++) {
+				await vi.advanceTimersByTimeAsync(40);
+				res.trigger();
+			}
+			expect(drained).toBeUndefined();
+			await vi.advanceTimersByTimeAsync(50);
+			expect(drained).toBe(false);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('ends the wait when the client leaves, and cancels the source as before', async () => {
+		const { res } = makeFakeRes({ writeReturns: [false] });
+		const cancelSource = vi.fn();
+		const state = { aborted: false, cancelResponse: cancelSource };
+		const result = writeChunkWithBackpressure(res, 'chunk', 1000, state);
+		state.cancelResponse();
+		await expect(result).resolves.toBe(false);
+		expect(cancelSource).toHaveBeenCalledTimes(1);
+		expect(state.cancelResponse).toBe(cancelSource);
 	});
 
 	it('returned promise resolves true when onWritable fires', async () => {

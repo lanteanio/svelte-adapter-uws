@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The `ETag` of a static file comes from its content. It stays the same across builds and servers while the file does, and a changed file always gets a new one, also when the build gives every file the same date. Browsers fetch each file once more after the update.
 - `platform.unsubscribe()` removes the connection from the topic however it joined.
+- Files, pages and endpoint answers wait for the socket: what a client has not read yet stays in the server's own copy of the file, or in one copy of the answer, and the answer counts as open until all of it is out. A client that sends further requests on the same connection and does not read the answer in front of them is now disconnected. Browsers and proxies do not do that. A client of your own that does should wait for each answer, or repeat the request on a new connection.
 - Static files are sent with one `Date` header instead of two. A 304 repeats the caching headers of the file and no longer says `Content-Length: 0`.
 
 ## [0.5.12] - 2026-10-23

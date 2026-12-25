@@ -1,4 +1,5 @@
 import { upgradeResponse } from 'svelte-adapter-uws/upgrade-response';
+import { large } from './lib/large.js';
 import { record } from './lib/probe.js';
 
 export function upgrade({ headers, cookies, url }) {
@@ -74,7 +75,7 @@ export function close(ws, { code, platform }) {
 
 // Registers the authenticate endpoint. `x-auth-response: framing` returns a
 // Response carrying its own framing and Date headers, `empty` a bodyless 204,
-// `network-error` a Response.error();
+// `network-error` a Response.error(), `large` a body no socket takes at once;
 // a request carrying `x-probe-id` reads its whole body first and records how
 // that read ended: `rejected`, or `resolved:<bytes>`.
 export async function authenticate({ request, headers }) {
@@ -85,6 +86,7 @@ export async function authenticate({ request, headers }) {
 		});
 	}
 	if (shape === 'empty') return new Response(null, { status: 204 });
+	if (shape === 'large') return new Response(large());
 	if (shape === 'network-error') return Response.error();
 	const id = headers['x-probe-id'];
 	if (!id) return;

@@ -119,38 +119,78 @@ export function parse_as_bytes(value) {
 	return result;
 }
 
+// uWS keeps what the socket does not take of a chunk in a buffer of its own and
+// does not say when that is empty: onWritable runs as soon as the socket takes
+// anything. But a write succeeds only once everything before it is out. So the
+// last bytes of a large chunk are held back, and each writable event writes one
+// of them until that succeeds. An event stands for a third of the socket's
+// buffer, so they last for a chunk of tens of megabytes on the smallest one.
+// Files and proxied bodies come in chunks of 64 KiB: an extra write for each
+// of those would cost a quarter more CPU, and one event usually empties the
+// buffer then.
+const LARGE_CHUNK = 64 * 1024;
+const HELD_BACK = 4096;
+
 /**
- * Write a chunk to a uWS HttpResponse inside a cork and, if backpressure
- * builds, return a Promise that resolves when the socket drains or the
- * timeout elapses. Returns `true` synchronously when no drain is needed.
- *
- * All uWS response mutations (write + onWritable registration) happen
- * inside the cork callback, which uWS invokes synchronously, so the
- * boolean return value of `res.write()` is captured correctly.
+ * Write a chunk to a uWS HttpResponse and, if backpressure builds, return a
+ * Promise that resolves when the socket has taken it. Returns `true`
+ * synchronously when no drain is needed. The chunk is not read again after the
+ * call.
  *
  * @param {{ cork: (fn: () => void) => void, write: (value: any) => boolean, onWritable: (fn: () => boolean) => void }} res
  * @param {any} value
- * @param {number} [timeoutMs]
- * @returns {true | Promise<boolean>} true if the write succeeded without drain; otherwise a promise that resolves true on drain or false on timeout.
+ * @param {number} [timeoutMs] without a writable event
+ * @param {{ aborted: boolean, cancelResponse: (() => void) | null }} [state] ends the wait when the client leaves
+ * @returns {true | Promise<boolean>} true if the write succeeded without drain; otherwise a promise that resolves true on drain, or false on timeout or when the client has left.
  */
-export function writeChunkWithBackpressure(res, value, timeoutMs = 30000) {
-	let ok = false;
-	/** @type {Promise<boolean> | null} */
-	let drainPromise = null;
-	res.cork(() => {
-		ok = res.write(value);
-		if (!ok) {
-			drainPromise = new Promise((resolve) => {
-				const timer = setTimeout(() => resolve(false), timeoutMs);
-				res.onWritable(() => {
+export function writeChunkWithBackpressure(res, value, timeoutMs = 30000, state) {
+	/** @type {Uint8Array | null} */
+	let held = null;
+	if (value.byteLength > LARGE_CHUNK) {
+		held = value.subarray(-HELD_BACK);
+		value = value.subarray(0, -HELD_BACK);
+	}
+	const write = (/** @type {any} */ bytes) => {
+		let ok = false;
+		res.cork(() => { ok = res.write(bytes); });
+		return ok;
+	};
+	if (write(value)) {
+		if (held === null || write(held)) return true;
+		// A write that fails has still handed its bytes to uWS.
+		held = null;
+	}
+	// The producer may use its buffer again from here on.
+	if (held !== null) held = new Uint8Array(held);
+	return new Promise((resolve) => {
+		const cancelSource = state?.cancelResponse;
+		const finish = (/** @type {boolean} */ drained) => {
+			clearTimeout(timer);
+			if (state) state.cancelResponse = cancelSource ?? null;
+			resolve(drained);
+		};
+		let timer = setTimeout(finish, timeoutMs, false);
+		if (state) state.cancelResponse = () => { finish(false); cancelSource?.(); };
+		res.onWritable(() => {
+			if (held !== null) {
+				const drained = write(held.subarray(0, 1));
+				const rest = held.subarray(1);
+				held = null;
+				if (drained) write(rest);
+				else {
+					if (rest.byteLength > 0) held = rest;
 					clearTimeout(timer);
-					resolve(true);
-					return true;
-				});
-			});
-		}
+					timer = setTimeout(finish, timeoutMs, false);
+					return false;
+				}
+			} else {
+				// uWS does not send its own buffer while a handler is set. An empty cork does.
+				res.cork(() => {});
+			}
+			finish(true);
+			return true;
+		});
 	});
-	return ok ? true : /** @type {Promise<boolean>} */ (drainPromise);
 }
 
 // - Response body reading ----------------------------------------------------
