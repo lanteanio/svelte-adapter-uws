@@ -338,8 +338,8 @@ for (const surface of surfaces) {
 			const p = await peer(topic, []);
 			let asked = 0;
 			const look = async () => {
-				const { calls, member, room, tap } = await standing(p, topic, 'look ' + asked++);
-				return { calls, has: Object.entries({ member, room, tap }).filter(([, has]) => has).map(([name]) => name) };
+				const { calls, member, room, tap, cursors } = await standing(p, topic, 'look ' + asked++);
+				return { calls, has: Object.entries({ member, room, tap, cursors }).filter(([, has]) => has).map(([name]) => name) };
 			};
 			return {
 				p,
@@ -404,7 +404,77 @@ for (const surface of surfaces) {
 			expect(await has()).toEqual([]);
 		}, 30_000);
 
-		it('keeps a room, its presence list and its channel together in every order', async () => {
+		const forgetHookRuns = () => { const runs = globalThis[Symbol.for('adapter-uws.subscribe-hook-runs')]; if (runs) runs.storage = null; };
+		it.each([
+			['subscribe', 'the first attach of the process'], ['subscribe', 'a later one'],
+			['subscribe-batch', 'a later one'], ['server-subscribe', 'a later one']
+		])('gives a removed member no cursors when the hook of a %s attaches them afterwards (%s)', async (type, which) => {
+			if (which !== 'a later one') forgetHookRuns();
+			const topic = 'gated-removed-cursors-' + type + which.length;
+			const { p, has, send, answer } = await room(topic);
+			const [joined] = await send({ type: 'subscribe', ref: 1 });
+			for (const check of await answer(joined)) await answer(check);
+			expect(await has()).toEqual([...everything, 'cursors']);
+			await send({ type: 'remove' });
+			const [removed] = await send({ type, topics: [topic], ref: 2 });
+			await send({ type: 'remove' });
+			for (const check of await answer(removed)) await answer(check);
+			expect((await p.waitFor((f) => f?.event === 'server-subscribed' || f?.ref === 2, 3000))?.parsed).toMatchObject(type === 'server-subscribe' ? { data: 'FORBIDDEN' } : { type: 'subscribe-denied', reason: 'FORBIDDEN' });
+			expect(await has()).toEqual([]);
+		}, 30_000);
+
+		it.each(['the first attach of the process', 'a later one'])('gives a member who came back the cursors while the hook of the removed one runs (%s)', async (which) => {
+			if (which !== 'a later one') forgetHookRuns();
+			const { has, send, answer, answered } = await room('gated-back-cursors-' + which.length);
+			const [removed] = await send({ type: 'subscribe', ref: 1 });
+			await send({ type: 'remove' });
+			const [back] = await send({ type: 'subscribe', ref: 2 });
+			for (const check of await answer(back)) await answer(check);
+			expect(await answered(2)).toBe('subscribed');
+			expect(await has()).toEqual([...everything, 'cursors']);
+			for (const check of await answer(removed)) await answer(check);
+			expect(await has()).toEqual([...everything, 'cursors']);
+		}, 30_000);
+
+		it.each(['before', 'after'])('leaves a removed member the cursors that server code attaches %s the hook does', async (when) => {
+			const { p, has, send, answer } = await room('gated-watching-cursors-' + when);
+			const attach = async () => {
+				const [check] = await send({ type: 'attach', id: when });
+				await answer(check);
+				expect((await p.waitFor((f) => f?.event === 'attached', 3000))?.parsed.data.refused).toBeNull();
+			};
+			const [removed] = await send({ type: 'subscribe', ref: 1 });
+			await send({ type: 'remove' });
+			if (when === 'before') await attach();
+			const [back, check] = await send({ type: 'subscribe', ref: 2 }, { early: true });
+			await answer(check ?? back);
+			if (when === 'after') await attach();
+			await answer(removed);
+			await answer(back, false);
+			expect(await has()).toEqual(['cursors']);
+		}, 30_000);
+
+		it('takes back what the check of an attach sets up after the member was removed', async () => {
+			const { has, send, answer } = await room('gated-check-cursors-loose-direct');
+			const [joined] = await send({ type: 'subscribe', ref: 1 });
+			const [check] = await answer(joined);
+			expect(await has()).toEqual(everything);
+			await send({ type: 'remove' });
+			await answer(check);
+			expect(await has()).toEqual([]);
+		}, 30_000);
+
+		it('takes the cursors back whose room the adapter refused for capacity', async () => {
+			const { p, has, send, answer, answered } = await room('gated-full-cursors');
+			p.send({ type: 'hold', count: 65_536 - 2 });
+			expect(await p.waitFor((f) => f?.event === 'held', 15_000)).not.toBeNull();
+			const [joined] = await send({ type: 'subscribe', ref: 1 });
+			for (const check of await answer(joined)) await answer(check);
+			expect(await answered(1)).toBe('subscribe-denied');
+			expect(await has()).toEqual([]);
+		}, 30_000);
+
+		it('keeps a room, its presence list and its channels together in every order', async () => {
 			// GATED_ORDERS=from-to runs other orders than these.
 			const [from, to] = (process.env.GATED_ORDERS ?? '1-60').split('-').map(Number);
 			let p, rooms = [];

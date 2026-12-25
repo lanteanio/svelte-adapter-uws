@@ -29,6 +29,7 @@
 // can now reach these slots; that is a deliberate accept since the
 // alternative was a silent cluster-routing break in production.
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_SUBSCRIPTIONS_PER_CONNECTION, LEASE_SUB_CONTRIBUTION_CAP } from './caps.js';
 import { CLOSE_PENDING_SUBSCRIBE, isClosePending } from './close-frame.js';
 // Cyclic with subscribe-policy.js, which imports isPluginOwnedTopic from here.
@@ -289,12 +290,14 @@ function enterPending(ud, topic, held) {
 			// which they are revoked, and the epoch when that was last brought up to date.
 			hooks: 0, newest: 0, revoked: 0, seen: 0,
 			// See settleDeniedSubscribe.
-			undo: -1, older: 0
+			undo: -1, older: 0,
+			// See hookOpening.
+			followed: hookRuns.storage !== null, taps: null
 		};
 		pending.set(topic, entry);
 	} else if (entry.hooks === undefined) {
 		// An older copy of this module has opened it.
-		Object.assign(entry, { hooks: 0, newest: 0, revoked: 0, seen: entry.epoch, undo: -1, older: 0 });
+		Object.assign(entry, { hooks: 0, newest: 0, revoked: 0, seen: entry.epoch, undo: -1, older: 0, followed: true, taps: null });
 	}
 	entry.inflight++;
 	ud[WS_PENDING_SUBSCRIBES_TOTAL] = (ud[WS_PENDING_SUBSCRIBES_TOTAL] ?? 0) + 1;
@@ -319,6 +322,7 @@ function isRevoked(entry, token) {
 function grantPending(entry) {
 	entry.granted = true;
 	entry.undo = -1;
+	entry.taps = null;
 }
 
 /** Take an attempt out of flight. @param {any} ud @param {string} topic @param {any} entry @param {number} token */
@@ -559,6 +563,11 @@ export function settleDeniedSubscribe(ud, topic, token, held) {
 	if (entry.undo < 0 || entry.older > 0 || joinedByServer(ud, topic)) return 'deny';
 	entry.undo = -1;
 	entry.revoked = entry.newest;
+	const { taps } = entry;
+	if (taps !== null) {
+		entry.taps = null;
+		for (const [tap, ws] of taps) releaseMemberTap(ws, tap);
+	}
 	return 'deny-unwind';
 }
 
@@ -702,17 +711,20 @@ export const WS_REVOKED_UNSUBSCRIBE = Symbol.for('adapter-uws.platform.revoked-u
  * @param {any} ws
  * @param {string} topic - the REAL topic, the one authorization is about
  * @param {() => Promise<any>} authorize - resolves to a denial, or falsy to
- * allow. Must consult the app's authorization chain (both bundled callers
- * pass `platform.checkSubscribe` with `requireGrant`): a completed allow for
+ * allow. Must consult the app's authorization chain (the bundled callers
+ * pass `platform.checkSubscribe`): a completed allow for
  * a held topic marks its membership as live authority for sibling landings,
  * which is only sound when the allow really is the app's decision.
- * @param {string} [tap] - the derived topic, when an unsubscribe of it alone has
+ * @param {object} [options]
+ * @param {boolean} [options.runsHook] - see {@link pendingSubscribe}
+ * @param {string} [options.tap] - the derived topic, when an unsubscribe of it alone has
  * to cancel the attempt too; a caller inside {@link pendingSubscribe} has that
- * @param {() => boolean} [install] - installs the tap in the step that confirms
+ * @param {() => boolean} [options.install] - installs the tap in the step that confirms
  * the grant, so no revocation can fall in between; answers whether it could
+ * @param {boolean} [options.inHook] - with `tap`, see {@link pendingSubscribe}
  * @returns {Promise<boolean>} true when the caller may install its tap, or `install` did
  */
-export async function authorizeDerivedSubscribe(ws, topic, authorize, tap, install) {
+export async function authorizeDerivedSubscribe(ws, topic, authorize, { runsHook, tap, install, inHook } = {}) {
 	let ud;
 	try { ud = ws.getUserData(); } catch { return false; }
 	const subs = ud[WS_SUBSCRIPTIONS];
@@ -725,17 +737,40 @@ export async function authorizeDerivedSubscribe(ws, topic, authorize, tap, insta
 	// subscribes. Refusing the tap is the established failure here: every
 	// other refusal on this path returns false too.
 	if (exceedsPendingSubscribeCap({ pending: pendingSubscribeTotal(ud), max: MAX_PENDING_SUBSCRIBES_PER_CONNECTION })) return false;
+	const opening = inHook ? hookOpening(ws, ud, tap) : null;
+	if (openingRevoked(opening)) return false;
 	const token = beginPendingCheck(ud, topic);
 	const tapToken = tap === undefined ? 0 : beginPendingCheck(ud, tap);
+	const hookToken = runsHook ? beginPendingSubscribe(ud, topic, subs instanceof Set && subs.has(topic)) : 0;
 	let denied = true;
 	try {
 		denied = Boolean(await authorize());
 	} catch {
 		denied = true;
 	}
+	if (runsHook) endAskedHook(ws, ud, topic, hookToken);
 	// Settled without a verdict on a tap that is held: it is not this attempt's.
 	const wanted = tap === undefined || settlePendingSubscribe(ud, tap, tapToken);
-	return closeEnrolment(ws, ud, topic, token, !denied, false) && wanted && (install === undefined || install());
+	if (!closeEnrolment(ws, ud, topic, token, !denied, false) || !wanted || openingRevoked(opening)) return false;
+	if (install !== undefined && !install()) return false;
+	if (tap !== undefined && opening === null) keepTap(ud, tap);
+	return true;
+}
+
+/**
+ * The subscribe hook that a check has asked in full has answered. What it set up after
+ * the topic was taken away is undone, like that of a subscribe.
+ * @param {any} ws
+ * @param {any} ud
+ * @param {string} topic
+ * @param {number} token
+ */
+function endAskedHook(ws, ud, topic, token) {
+	if (isSettledSubscriptionRegistry(ud[WS_SUBSCRIPTIONS]) || reportsClosed(ws)) settlePendingSubscribe(ud, topic, token);
+	else if (settleDeniedSubscribe(ud, topic, token, false) === 'deny-unwind') {
+		unwindRevokedMembership(ws, topic);
+		ud[WS_PLATFORM]?.[WS_REVOKED_UNSUBSCRIBE]?.(ws, topic, ud);
+	}
 }
 
 /**
@@ -1569,12 +1604,23 @@ export function reportsClosed(ws) {
  * already reports itself closed, or a connection at its pending-subscribe
  * cap, does not run `land` and answers `{ allowed: false, live: false }`.
  *
+ * With `inHook` the call can come from the subscribe hook that decides the topic which
+ * `topic` is derived from (`__cursor:room` for `room`). What it opens goes with that
+ * subscribe. `withdrawn` comes back true when that subscribe has been revoked: there is
+ * nothing to open then and nobody to tell, because the adapter refuses it itself.
+ *
+ * With `runsHook`, `land` asks the subscribe hook for the topic with
+ * `platform.checkSubscribe` and without `requireGrant`, so the hook does everything it
+ * does for a subscribe. When the topic is unsubscribed meanwhile, the unsubscribe hook
+ * undoes that.
+ *
  * @param {any} ws
  * @param {string} topic
  * @param {(lane: { cancelled(): boolean, install(): boolean }) => boolean | Promise<boolean>} land
- * @returns {Promise<{ allowed: boolean, live: boolean }>}
+ * @param {{ inHook?: boolean, runsHook?: boolean }} [options]
+ * @returns {Promise<{ allowed: boolean, live: boolean, withdrawn?: boolean }>}
  */
-export async function pendingSubscribe(ws, topic, land) {
+export async function pendingSubscribe(ws, topic, land, { inHook, runsHook } = {}) {
 	if (typeof topic !== 'string' || topic.length === 0) throw new TypeError('pendingSubscribe: topic must be a non-empty string');
 	if (typeof land !== 'function') throw new TypeError('pendingSubscribe: land must be a function answering whether the subscribe is granted');
 	let ud;
@@ -1582,9 +1628,12 @@ export async function pendingSubscribe(ws, topic, land) {
 	if (reportsClosed(ws) || isSettledSubscriptionRegistry(ud[WS_SUBSCRIPTIONS])) return { allowed: false, live: false };
 	if (exceedsPendingSubscribeCap({ pending: pendingSubscribeTotal(ud), max: MAX_PENDING_SUBSCRIBES_PER_CONNECTION })) return { allowed: false, live: false };
 	const subs = ud[WS_SUBSCRIPTIONS];
+	const opening = inHook ? hookOpening(ws, ud, topic) : null;
+	if (openingRevoked(opening)) return { allowed: false, live: false, withdrawn: opening.certain };
 	const token = beginPendingCheck(ud, topic);
+	const hookToken = runsHook ? beginPendingSubscribe(ud, topic, subs instanceof Set && subs.has(topic)) : 0;
 	let open = true;
-	const cancelled = () => !open || isPendingSubscribeCancelled(ud, topic, token) ||
+	const cancelled = () => !open || isPendingSubscribeCancelled(ud, topic, token) || openingRevoked(opening) ||
 		isSettledSubscriptionRegistry(subs) || reportsClosed(ws);
 	const lane = Object.freeze({
 		cancelled,
@@ -1598,16 +1647,20 @@ export async function pendingSubscribe(ws, topic, land) {
 		}
 	} catch (err) {
 		open = false;
+		if (runsHook) endAskedHook(ws, ud, topic, hookToken);
 		closeEnrolment(ws, ud, topic, token, false, false);
 		throw err;
 	}
+	if (runsHook) endAskedHook(ws, ud, topic, hookToken);
 	// A new admission can already own this topic. Settle its membership using
 	// the shared provenance, but report whether this specific attempt survived.
-	const revoked = isPendingSubscribeCancelled(ud, topic, token);
+	const withdrawn = openingRevoked(opening);
+	const revoked = withdrawn || isPendingSubscribeCancelled(ud, topic, token);
 	open = false;
 	const held = closeEnrolment(ws, ud, topic, token, answer, true);
 	const live = held && !revoked && !isSettledSubscriptionRegistry(subs) && !reportsClosed(ws);
-	return { allowed: answer, live };
+	if (live && opening === null) keepTap(ud, topic);
+	return withdrawn ? { allowed: answer, live, withdrawn: opening.certain } : { allowed: answer, live };
 }
 
 /**
@@ -2110,6 +2163,103 @@ export function releaseDerivedSubscriptions(ws, topic) {
 		// directly cannot recurse into `__cursor:__cursor:room`.
 		if (topic.startsWith(prefix)) continue;
 		trackedUnsubscribe(ws, prefix + topic);
+	}
+}
+
+const HOOK_RUNS_KEY = Symbol.for('adapter-uws.subscribe-hook-runs');
+
+/**
+ * A subscribe whose hook runs around the code: its pending entry and its number.
+ * `certain` is false when that is only assumed.
+ * @typedef {{ entry: any, token: number, certain: boolean }} HookedSubscribe
+ */
+
+/**
+ * The run of a subscribe hook around the running code. A derived topic that the
+ * hook opens for the topic it decides goes with that subscribe, and one that other
+ * code opens does not: server code that takes a player out of a room and lets him
+ * watch its cursors a moment later means to. `storage` is null, and a hook runs
+ * without it, until {@link hookOpening} has a reason to tell the two apart.
+ * A run names the connection by its Map of pending subscribes, so that what a hook
+ * leaves behind, such as a database connection, does not keep a visitor's user data.
+ * @type {{ storage: AsyncLocalStorage<{ pending: Map<string, any>, subscribes: Map<string, HookedSubscribe> }> | null }}
+ */
+export const hookRuns = globalThis[HOOK_RUNS_KEY] ?? defineHookRuns();
+
+function defineHookRuns() {
+	const runs = { storage: null };
+	defineSlot(globalThis, HOOK_RUNS_KEY, runs);
+	return runs;
+}
+
+/**
+ * Run a subscribe hook inside {@link hookRuns}.
+ * @template T
+ * @param {any} ws
+ * @param {string[]} topics - as the hook sees them
+ * @param {string[]} wireTopics - the names under which their subscribes wait
+ * @param {() => T} hook
+ * @returns {T}
+ */
+export function followHook(ws, topics, wireTopics, hook) {
+	const pending = ws.getUserData()[WS_PENDING_SUBSCRIBES];
+	// A check that server code makes, on a connection that has subscribed nothing yet.
+	if (pending === undefined) return hook();
+	const outer = hookRuns.storage.getStore();
+	const subscribes = new Map(outer?.pending === pending ? outer.subscribes : undefined);
+	for (let i = 0; i < topics.length; i++) {
+		const entry = pending.get(wireTopics[i]);
+		// A hook that a check runs inside another run of it decides nothing new.
+		if (entry === undefined || subscribes.has(topics[i])) continue;
+		const subscribe = { entry, token: entry.newest, certain: true };
+		subscribes.set(topics[i], subscribe).set(wireTopics[i], subscribe);
+	}
+	return hookRuns.storage.run({ pending, subscribes }, hook);
+}
+
+/**
+ * The subscribe whose hook is opening the derived topic `tap` at the moment, or null.
+ * An undo of that subscribe closes the tap again, unless other code keeps it. Called
+ * for server code only. The first call that comes while a subscribe of the connection
+ * waits, and so can come from its hook, has the runs of all hooks followed from then on.
+ * @param {any} ws
+ * @param {any} ud
+ * @param {string} tap
+ * @returns {HookedSubscribe | null}
+ */
+function hookOpening(ws, ud, tap) {
+	if (pendingSubscribeTotal(ud) > 0) hookRuns.storage ??= new AsyncLocalStorage();
+	const pending = ud[WS_PENDING_SUBSCRIBES];
+	if (hookRuns.storage === null || pending === undefined) return null;
+	const run = hookRuns.storage.getStore();
+	for (const prefix of _derivedTopicPrefixes) {
+		if (!tap.startsWith(prefix)) continue;
+		const topic = tap.slice(prefix.length);
+		let opening = run?.pending === pending ? run.subscribes.get(topic) : undefined;
+		if (opening === undefined) {
+			// A hook that began before runs were followed can be any of those in flight.
+			// Taken for the newest, it gets the tap unless all of them are revoked, and
+			// the undo takes the tap again if none of them is admitted.
+			const entry = pending.get(topic);
+			if (entry === undefined || entry.followed || !entry.hooks) continue;
+			opening = { entry, token: entry.newest, certain: false };
+		}
+		if (!opening.entry.granted && !ud[WS_SUBSCRIPTIONS]?.has(tap)) (opening.entry.taps ??= new Map()).set(tap, ws);
+		return opening;
+	}
+	return null;
+}
+
+/** @param {HookedSubscribe | null} opening */
+function openingRevoked(opening) {
+	return opening !== null && isRevoked(opening.entry, opening.token);
+}
+
+/** Other code than the hook of its topic has opened `tap`, so no undo takes it. @param {any} ud @param {string} tap */
+function keepTap(ud, tap) {
+	if (hookRuns.storage === null) return;
+	for (const prefix of _derivedTopicPrefixes) {
+		if (tap.startsWith(prefix)) ud[WS_PENDING_SUBSCRIBES]?.get(tap.slice(prefix.length))?.taps?.delete(tap);
 	}
 }
 

@@ -303,6 +303,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   manual refresh. A custom server that sends `welcome` to the bundled client
   must include `"wireRevision":1`, also in tests.
 
+- `pendingSubscribe(ws, topic, land, { inHook, runsHook })` has two options for plugins with
+  a function that an application may call in its `subscribe` hook, like `cursors.attach`.
+  See [plugins](./docs/plugins.md).
 - `afterServerGrant(ws, topic, serve, tap?)` from `svelte-adapter-uws/subscriptions`
   answers a client request once a `platform.subscribe` that is still running for the topic
   has its outcome. It drops the request when the socket closes or unsubscribes from `tap`.
@@ -1078,9 +1081,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   topic that the subscribe hook admitted and the adapter refused for capacity.
 - A user who leaves a topic while an async `subscribe` hook is still checking it, or
   is removed from it with `platform.unsubscribe`, no longer stays in the presence
-  roster and its channel when the hook joins them afterwards. That holds as well when
+  roster and its channel when the hook joins them afterwards, and gets none of the
+  cursors that the hook attaches afterwards. That holds as well when
   the hook then refuses or throws, and while more subscribes of theirs are waiting for
-  an answer. The `unsubscribe` hook runs again for such a topic.
+  an answer. The `unsubscribe` hook runs again for such a topic. Cursors that other
+  server code attaches after the removal stay.
 - Restarting many topics no longer changes the epoch of a topic that has
   subscribers or a live replay ring. Past 4,096 per-topic epochs, a client on
   such a topic could stop recording its offset and lose the messages of its

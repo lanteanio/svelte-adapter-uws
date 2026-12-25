@@ -1,11 +1,11 @@
 // Random orders of everything that can join a room or take it away, on one
 // connection whose subscribe hook answers late and out of order. Whatever the
-// order, at the end a connection that holds a room is on its presence list and in its
-// presence channel, and one that does not hold it is in neither.
+// order, at the end a connection that holds a room is on its presence list and has
+// the channels the hook opens, and one that does not hold it has none of them.
 //
 // The server side is the hook for `gated-` topics in hooks.ws.presence-grace.js. It
-// joins presence before its check or after it, and waits for a `gate` message.
-// `standing` lists the calls that wait.
+// joins presence and, in a `-cursors` room, attaches the cursors, before its check
+// or after it, and waits for a `gate` message. `standing` lists the calls that wait.
 
 /** Seeded, so a failing order can be run again. */
 function random(seed) {
@@ -20,14 +20,16 @@ function random(seed) {
 
 const STEPS = [
 	'subscribe', 'subscribe', 'subscribe-batch', 'server-subscribe', 'limited',
-	'presence-snapshot', 'plugin-snapshot',
+	'presence-snapshot', 'cursor-snapshot', 'plugin-snapshot',
 	'unsubscribe', 'remove', 'remove',
 	'answer', 'answer', 'answer', 'answer', 'answer', 'answer'
 ];
 
 /** The rooms where the connection has too much or too little, and what it has. */
 function brokenRooms(rooms) {
-	return rooms.filter(({ room, member, tap }) => member !== room || tap !== room).map(({ topic, ...has }) => topic + ': ' + Object.keys(has).filter((name) => has[name]).join(' '));
+	return rooms.filter(({ topic, room, member, tap, cursors }) =>
+		member !== room || tap !== room || (room ? topic.includes('-cursors') && !cursors : cursors)
+	).map(({ topic, ...has }) => topic + ': ' + Object.keys(has).filter((name) => has[name]).join(' '));
 }
 
 let asked = 0;
@@ -58,7 +60,12 @@ export async function brokenLater(client, topics) {
 export async function runGatedOrder(client, seed) {
 	const next = random(seed);
 	client.frames.length = 0;
-	const topics = ['a', 'b'].map((name) => `gated-order-${seed}-${name}` + (next(2) === 0 ? '-direct' : ''));
+	// The runs of hooks are followed from the first attach on that can come from one.
+	// Every other order begins before that, like the first one of a process.
+	const runs = globalThis[Symbol.for('adapter-uws.subscribe-hook-runs')];
+	if (runs && seed % 2 === 0) runs.storage = null;
+	const topics = ['a', 'b'].map((name) => `gated-order-${seed}-${name}` +
+		(next(3) > 0 ? '-cursors' : '') + (next(3) === 0 ? '-loose' : '') + (next(2) === 0 ? '-direct' : ''));
 	const order = [topics.map((topic) => topic.replace(/^gated-order-\d+-/, '')).join(' and ') + ':'];
 	/** The calls of the hook that were asked for a topic before it was taken away. */
 	const removed = new Set();
@@ -74,8 +81,8 @@ export async function runGatedOrder(client, seed) {
 		// A hook that joined and then refuses is only undone when the topic was taken
 		// away while it ran. Otherwise it has to clean up itself.
 		const kinds = call.check ? ['admit', 'refuse']
-			: removed.has(call.id) ? ['admit', 'admit', 'refuse', 'fail', 'join-refuse', 'join-throw']
-				: call.early ? ['admit'] : ['admit', 'admit', 'refuse', 'fail'];
+			: removed.has(call.id) || removed.has(call.inside) ? ['admit', 'admit', 'refuse', 'fail', 'join-refuse', 'join-throw']
+				: call.early || call.inside !== undefined ? ['admit'] : ['admit', 'admit', 'refuse', 'fail'];
 		const kind = kinds[next(kinds.length)];
 		order.push(`#${call.id - [...seen.keys()][0] + 1}:${kind}`);
 		client.send({ type: 'gate', call: call.id, admit: kind !== 'refuse', after: kind === 'fail' ? kind : kind.startsWith('join-') ? kind.slice(5) : undefined });

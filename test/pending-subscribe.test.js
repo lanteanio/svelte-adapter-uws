@@ -171,6 +171,22 @@ describe('pendingSubscribe', () => {
 		expect(settleDeniedSubscribe(ud, 'room', sibling, true)).toBe('deny');
 	});
 
+	it.each([[true, 1], [false, 0]])('takes back what a hook asked by land set up when the topic goes meanwhile (runsHook: %s)', async (runsHook, times) => {
+		const { ws, ud } = socket();
+		const undone = [];
+		ud[WS_PLATFORM] = { [WS_REVOKED_UNSUBSCRIBE]: (_ws, topic) => { undone.push(topic); } };
+		// Without a removal the join of the hook stays, whatever the answer is.
+		await pendingSubscribe(ws, 'room', () => false, { runsHook });
+		await pendingSubscribe(ws, 'room', () => true, { runsHook });
+		expect(undone).toEqual([]);
+		for (const answer of [true, false]) {
+			const result = await pendingSubscribe(ws, 'room', () => { trackedUnsubscribe(ws, 'room'); return answer; }, { runsHook });
+			expect(result).toEqual({ allowed: answer, live: false });
+			expect(undone.splice(0)).toHaveLength(times);
+		}
+		expect(pendingSubscribeTotal(ud)).toBe(0);
+	});
+
 	it('shares its record with a plugin that carries an older copy of these helpers', () => {
 		// What 0.6.0-next.99 does with the same Map.
 		const older = {

@@ -1487,7 +1487,7 @@ export function createPresence(options = {}) {
 			passed = limited;
 			reason = await platform.checkSubscribe(ws, topic, { requireGrant: true });
 			return reason;
-		}, presenceTopic, () => {
+		}, { tap: presenceTopic, inHook: !limited, install: () => {
 			// Record the observer interest BEFORE subscribing so leaveTopic knows
 			// the socket still wants the channel even after its participant role
 			// (if any) leaves.
@@ -1511,7 +1511,7 @@ export function createPresence(options = {}) {
 			}
 			emitTo(ws, presenceTopic, 'state', snapshotState(topicPresence.get(topic)), platform);
 			return true;
-		});
+		} });
 		if (!allowed && passed) snapshots?.unserved(ws, topic);
 		// A refusal without a reason of its own (pending-attempt budget, a
 		// revocation while the check was parked, a closed socket) is FORBIDDEN.

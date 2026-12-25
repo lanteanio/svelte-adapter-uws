@@ -116,6 +116,11 @@ export interface PendingSubscribeResult {
 	 * the lane's `install()` is then not in place; undo your own state.
 	 */
 	live: boolean;
+	/**
+	 * True with `inHook` when the subscribe whose hook made the call has been taken
+	 * back. The adapter refuses it, so there is nothing left to open or to report.
+	 */
+	withdrawn?: boolean;
 }
 
 /**
@@ -139,6 +144,17 @@ export interface PendingSubscribeResult {
  * `{ allowed: false, live: false }`. A throwing `land` counts as a refusal and
  * the promise rejects with its error.
  *
+ * Set `inHook` in a function of your plugin that server code calls, and so can call in
+ * its `subscribe` hook for the topic the hook decides. What it opens there
+ * (`__cursor:room` for `room`) goes with that subscribe: nothing is opened once the
+ * subscribe has been taken back, and `withdrawn` says so. Leave it out for a client's
+ * request.
+ *
+ * Set `runsHook` when `land` asks the application's `subscribe` hook for `topic`
+ * with `platform.checkSubscribe(ws, topic)`, without `requireGrant`. The hook then
+ * does everything it does for a subscribe, such as joining a presence list. If the
+ * topic is unsubscribed meanwhile, the `unsubscribe` hook runs again to undo that.
+ *
  * @example
  * ```js
  * // join: authorize, record shared state and subscribe, all inside the lane
@@ -161,7 +177,8 @@ export interface PendingSubscribeResult {
 export function pendingSubscribe(
 	ws: SubscribableConnection & { getBufferedAmount?(): number },
 	topic: string,
-	land: (lane: PendingSubscribeLane) => boolean | Promise<boolean>
+	land: (lane: PendingSubscribeLane) => boolean | Promise<boolean>,
+	options?: { inHook?: boolean; runsHook?: boolean }
 ): Promise<PendingSubscribeResult>;
 
 /**
