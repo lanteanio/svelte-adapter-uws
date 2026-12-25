@@ -592,7 +592,7 @@ All static assets (from the `client/` and `prerendered/` output directories) are
 - `Vary: Accept-Encoding`: required for correct CDN/proxy caching when serving precompressed variants
 - `Accept-Ranges: bytes`: enables partial content requests (e.g. for download resume)
 - `X-Content-Type-Options: nosniff`: prevents MIME-type sniffing in browsers
-- `ETag`: derived from the file's modification time and size; enables `304 Not Modified` responses
+- `ETag`: derived from the content of the file, so it stays the same across builds and servers until the file changes; enables `304 Not Modified` responses
 - `Cache-Control: public, max-age=31536000, immutable`: for versioned assets under `/_app/immutable/`
 - `Cache-Control: no-cache`: for all other assets (forces ETag revalidation)
 

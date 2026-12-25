@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The `ETag` of a static file comes from its content. It stays the same across builds and servers while the file does, and a changed file always gets a new one, also when the build gives every file the same date. Browsers fetch each file once more after the update.
 - Static files are sent with one `Date` header instead of two. A 304 repeats the caching headers of the file and no longer says `Content-Length: 0`.
 
 ## [0.5.12] - 2026-10-23

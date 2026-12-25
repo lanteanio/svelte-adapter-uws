@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { performance } from 'node:perf_hooks';
 import { brotliCompressSync, gzipSync, constants as zlibConstants } from 'node:zlib';
 import { parentPort } from 'node:worker_threads';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import uWS from 'uWebSockets.js';
 import { appPath, prerendered, base } from 'MANIFEST';
 import { env } from 'ENV';
@@ -288,7 +288,6 @@ function cacheDir(dir, urlPrefix, immutable, staticHeaders = null) {
 		const urlPath = `${urlPrefix}/${relPath}`;
 		const contentType = mimeLookup(relPath);
 		const buffer = fs.readFileSync(absPath);
-		const stat = fs.statSync(absPath);
 
 		/** @type {[string, string][]} */
 		const headers = [
@@ -300,7 +299,8 @@ function cacheDir(dir, urlPrefix, immutable, staticHeaders = null) {
 		if (immutable && relPath.startsWith(`${appPath}/immutable/`)) {
 			headers.push(['cache-control', 'public, max-age=31536000, immutable']);
 		} else {
-			etag = `W/"${stat.mtimeMs.toString(36)}-${stat.size.toString(36)}"`;
+			// Weak: the same tag stands for the br and gzip variants of the file.
+			etag = `W/"${createHash('sha256').update(buffer).digest('base64url')}"`;
 			headers.push(['cache-control', 'no-cache'], ['etag', etag]);
 		}
 

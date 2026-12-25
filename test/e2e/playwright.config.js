@@ -19,7 +19,7 @@ export default defineConfig({
 		},
 		{
 			name: 'prod',
-			testMatch: 'prod.spec.js',
+			testMatch: ['prod.spec.js', 'prod-process.spec.js'],
 			use: { baseURL: `http://localhost:${PROD_PORT}` }
 		}
 	]
