@@ -1,4 +1,5 @@
 import { runClosingHook, whenAborted } from '../utils/closing-hook.js';
+import { takeWaitingConnections } from '../utils/accept-queue.js';
 // Substituted by the adapter's build step; a free identifier until then.
 /* global ENV_PREFIX */
 /* global WS_ENABLED */
@@ -10,7 +11,7 @@ import { wsModule } from '../ws-handler-bridge.js';
 import { WS_CAPS, WS_SUBSCRIPTIONS, assert, fatal, mintTopicEpoch } from '../utils.js';
 import { receivesTopic } from '../utils/subscription-topics.js';
 import { advertiseReplayAuthority, releaseAdvertisedReplayAuthority } from '../utils/epoch.js';
-import { monotonicNow, processMonotonicNow, wallEpoch, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer } from '../runtime.js';
+import { monotonicNow, processMonotonicNow, wallEpoch, setTimer, setImmediateTimer, setIntervalTimer, clearTimer, clearIntervalTimer } from '../runtime.js';
 import { captureResumeFrame, counters, failedOpenPendingCloses, hasRetiredRelaySequence, maxSeenSeq, originStreams, recordOriginStream, recordSeen, relayAttach, requestSignals, resumeBuffers, streamTracking, subscribeAuth, topicSubscribers, wsConnections } from './state.js';
 import { app, is_tls, _t_app, WS_COMPRESSION_ON, reconnect_dispersal_ms, ssl_cert, ssl_key, ssl_cipher_policy, ssl_watch, ssl_reload_debounce_ms, ssl_sni_hosts, boot_cert_fingerprint } from './config.js';
 import { batchDelivery, deliveryObserver, platform, publishJsonFanout, relayPublishWire } from './platform.js';
@@ -57,7 +58,9 @@ export function requestDone() {
 
 function resolveDrain() {
 	if (drainResolvers.length > 0 && drained()) {
-		for (const resolve of drainResolvers) resolve();
+		// A turn later: an answer written while its request was being read leaves only
+		// when that callback returns, and the caller closes the sockets.
+		for (const resolve of drainResolvers) setImmediateTimer(resolve);
 		drainResolvers = [];
 	}
 }
@@ -420,6 +423,9 @@ export function drain() {
 
 let listenSocket = null;
 
+/** How long a shutdown waits for the requests of the connections accepted last. */
+const ACCEPTED_REQUEST_WAIT_MS = 20;
+
 // --- Lifecycle state ---------------------------------------------------
 // LIVE, READY and ACCEPTING are three different things, and every one of the
 // shutdown/boot defects this state machine replaces came from collapsing two of
@@ -662,7 +668,9 @@ export async function start(host, port, opts) {
  *      alive until the supervisor's SIGKILL - the shutdown timeout bounded
  *      everything except the one step an application controls. Throws are
  *      logged and ignored (we cannot refuse to shut down).
- *   3. Close the listen socket - stops accepting new connections.
+ *   3. Take the connections the kernel still holds, then close the listen socket -
+ *      stops accepting new connections. The requests of the last ones get a moment
+ *      to arrive while step 4 runs.
  *   4. Gracefully `end()` every WebSocket with `code 1001 (Going Away)` so any
  *      buffered outbound frames flush before the socket closes and the client
  *      gets a clean close frame, then reconnects to the new instance. (Forceful
@@ -702,9 +710,18 @@ export async function shutdown(ctx) {
 			: hookContext);
 	}
 	if (listenSocket) {
+		trackAppSockets();
+		await takeWaitingConnections(ctx, () => openedSocketCount);
+	}
+	if (listenSocket) {
 		uWS.us_listen_socket_close(listenSocket);
 		listenSocket = null;
 	}
+	// The requests of the last connections may still be on the way, and the drain that
+	// follows cannot see them. The extra turn reads what came while the loop was busy.
+	const requestsArrived = new Promise((resolve) => {
+		setTimer(() => setImmediateTimer(resolve), ACCEPTED_REQUEST_WAIT_MS);
+	});
 	// Accepting stops here, not when readiness flipped - the two are separate
 	// states and the window between them is the whole point of the drain delay.
 	setLifecycleState('closed');
@@ -749,7 +766,7 @@ export async function shutdown(ctx) {
 	// out, each within the policy's timeoutMs; the caller force-closes the app
 	// after this resolves, so it waits here (or until the budget is spent).
 	const held = deliveryAuthorization.ended();
-	if (held !== null) await Promise.race([held, whenAborted(signal)]);
+	await Promise.race([Promise.all([held, requestsArrived]), whenAborted(signal)]);
 }
 
 /**
@@ -784,6 +801,8 @@ export function forceCloseApp() {
 	for (const ws of wsConnections) clearPendingClose(ws);
 	for (const ws of failedOpenPendingCloses) clearPendingClose(ws);
 	failedOpenPendingCloses.clear();
+	// Gone with the app: a shutdown that a second signal overtakes must not close it again.
+	listenSocket = null;
 	try {
 		app.close();
 	} catch {
@@ -795,15 +814,19 @@ export function forceCloseApp() {
 // one: its thread teardown would abort the whole process. uWS reports every
 // HTTP socket it opens and closes through `filter`; a socket upgraded to a
 // WebSocket leaves the HTTP context without a close there, so its WebSocket
-// close is what counts it out. Off unless a worker turns it on.
+// close is what counts it out. Off until a worker or a shutdown turns it on.
 let socketTracking = false;
 let liveSocketCount = 0;
+let openedSocketCount = 0;
 
-/** Count this App's sockets from now on. Call before it opens any. */
+/** Count this App's sockets from now on. The count of open ones needs the call before the first opens. */
 export function trackAppSockets() {
 	if (socketTracking) return;
 	socketTracking = true;
-	app.filter((_res, count) => { liveSocketCount += count; });
+	app.filter((_res, count) => {
+		liveSocketCount += count;
+		if (count > 0) openedSocketCount++;
+	});
 }
 
 /** A WebSocket closed; its HTTP socket was counted in at open and never out. */
