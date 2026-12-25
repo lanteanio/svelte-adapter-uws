@@ -38,8 +38,9 @@
 
 import { containRejection } from '../../runtime/utils/callback-result.js';
 import { now, monotonicNow, wallEpoch } from '../../runtime/runtime.js';
+import { clientBucketKey } from '../../runtime/utils/rate-limiter.js';
 import { detachName } from '../../runtime/utils/topic.js';
-import { WS_ATTRIBUTION } from '../../runtime/utils/ws-symbols.js';
+import { WS_ADDRESS_KEY, WS_ATTRIBUTION } from '../../runtime/utils/ws-symbols.js';
 import { describeKind } from '../_shared/value-kind.js';
 import { readPluginOptions } from '../_shared/options.js';
 
@@ -86,6 +87,27 @@ const CONNECTION_BUCKET = '\u0000\u0000conn:';
  */
 function escapeKey(raw) {
 	return raw.charCodeAt(0) === 0 ? '\u0000\u0000' + raw : raw;
+}
+
+/**
+ * The bucket name of a connection's address: the rule of the built-in upgrade
+ * and preflight limits, which count a global IPv6 address by its /64 (a 6to4
+ * address by its /48), because one line or server holds every address in it.
+ *
+ * `consume` runs for every message, so the name is worked out once and kept in
+ * the connection's slot together with the address it belongs to; an application
+ * that puts another address there is counted under that one. A `userData`
+ * without the slot does not belong to an adapter connection and is left as it is.
+ * @param {any} ud
+ * @returns {string}
+ */
+function connectionAddressKey(ud) {
+	const address = ud.remoteAddress || ud.ip || ud.address || 'unknown';
+	const known = ud[WS_ADDRESS_KEY];
+	if (known !== undefined && known.address === address) return known.key;
+	const key = escapeKey(clientBucketKey(String(address)));
+	if (Object.hasOwn(ud, WS_ADDRESS_KEY)) ud[WS_ADDRESS_KEY] = { address, key };
+	return key;
 }
 
 /**
@@ -148,7 +170,8 @@ function assertTenantId(source, tenantId) {
  *   `{ allowed: false }` until the ban expires.
  * @property {'ip' | 'connection' | ((ws: any) => string | number | bigint | boolean | null | undefined)} [keyBy='ip'] - How to derive the
  *   rate-limit key from a WebSocket connection.
- *   - `'ip'` (default): uses `userData.remoteAddress`, `userData.ip`, or `'unknown'`
+ *   - `'ip'` (default): uses `userData.remoteAddress`, `userData.ip`, or `'unknown'`. An IPv6
+ *     address counts as its /64 network (6to4: /48), as in the adapter's built-in limits
  *   - `'connection'`: each WebSocket object gets its own independent bucket
  *   - `function`: custom extractor, receives the ws and returns a string key
  * @property {(ws: any) => (string | null | undefined)} [tenant] - Optional per-connection
@@ -405,7 +428,7 @@ export function createRateLimit(options) {
 		if (ud) {
 			const attr = ud[WS_ATTRIBUTION];
 			return bucketKey(
-				escapeKey(String(ud.remoteAddress || ud.ip || ud.address || 'unknown')),
+				connectionAddressKey(ud),
 				attr && typeof attr.tenantId === 'string' ? attr.tenantId : null
 			);
 		}
@@ -434,7 +457,7 @@ export function createRateLimit(options) {
 		// 'ip' - try common userData fields
 		const ud = typeof ws.getUserData === 'function' ? ws.getUserData() : null;
 		if (ud) {
-			return escapeKey(String(ud.remoteAddress || ud.ip || ud.address || 'unknown'));
+			return connectionAddressKey(ud);
 		}
 		return 'unknown';
 	}
@@ -489,7 +512,9 @@ export function createRateLimit(options) {
 		// Named exactly as consume names a keyBy result, so ban(keyBy(ws) ?? null)
 		// addresses the bucket that connection is charged to - null included,
 		// the bucket callers without a key share (an undefined key was refused).
-		return bucketKey(typeof key === 'string' ? escapeKey(key) : customKeyString(key, op + ' takes a key that is'), tenantId);
+		// With keyBy 'ip' an address names the bucket its client is charged to.
+		if (typeof key === 'string') return bucketKey(escapeKey(keyBy === 'ip' ? clientBucketKey(key) : key), tenantId);
+		return bucketKey(customKeyString(key, op + ' takes a key that is'), tenantId);
 	}
 
 	/**

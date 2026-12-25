@@ -1,7 +1,7 @@
 // Runs the application's subscription hooks and reads what they answer, for
 // every server surface. A gate that cannot read its answer stays closed.
 
-import { WS_PLATFORM, subscribeHookPlatform } from './ws-symbols.js';
+import { WS_PLATFORM, followHook, hookRuns, subscribeHookPlatform } from './ws-symbols.js';
 import {
 	reportSubscribeBatchHookError,
 	reportSubscribeBatchResultError,
@@ -65,7 +65,10 @@ export async function runSubscribeHook(receiver, hooks, ws, topic, wireTopic, au
 	const hook = hooks.subscribe;
 	if (!hook) return null;
 	try {
-		const answer = await hook.call(receiver, ws, topic, { platform: subscribeHookPlatform(ws, ws.getUserData()[WS_PLATFORM], wireTopic), wireTopic, authorizationOnly });
+		const ctx = { platform: subscribeHookPlatform(ws, ws.getUserData()[WS_PLATFORM], wireTopic), wireTopic, authorizationOnly };
+		const answer = await (hookRuns.storage === null || authorizationOnly
+			? hook.call(receiver, ws, topic, ctx)
+			: followHook(receiver, hook, ws, topic, ctx));
 		const verdict = readVerdict(answer);
 		if (verdict !== undefined) return verdict;
 		reportUnreadableSubscribeAnswer('subscribe', hook, `It returned ${kindOf(answer)}. ${VERDICTS}`);
@@ -95,8 +98,11 @@ export async function runSubscribeBatchHook(receiver, hooks, ws, topics, wireTop
 	if (!hook) return null;
 	let answer;
 	try {
+		const ctx = { platform: subscribeHookPlatform(ws, ws.getUserData()[WS_PLATFORM], wireTopics ?? topics), wireTopics, authorizationOnly };
 		// A copy, because a hook may empty the array it is given before it fails.
-		answer = await hook.call(receiver, ws, topics.slice(), { platform: subscribeHookPlatform(ws, ws.getUserData()[WS_PLATFORM], wireTopics ?? topics), wireTopics, authorizationOnly });
+		answer = await (hookRuns.storage === null || authorizationOnly
+			? hook.call(receiver, ws, topics.slice(), ctx)
+			: followHook(receiver, hook, ws, topics.slice(), ctx));
 	} catch (err) {
 		reportSubscribeBatchHookError(err);
 		return denyAll(topics);

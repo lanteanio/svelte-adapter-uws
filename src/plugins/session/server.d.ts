@@ -19,6 +19,16 @@ export interface SessionOptions {
 	 * entries are evicted regardless. Default 10000.
 	 */
 	maxEntries?: number;
+
+	/**
+	 * Keep one store in each worker when `CLUSTER_WORKERS` has several of
+	 * them serve requests. Without it `createSession` throws there, because
+	 * a sign-in is unknown to the other workers and `delete` leaves the
+	 * session alive on them. Set it only for a cache in front of a store
+	 * that all workers share, and expect a deleted session to stay on the
+	 * other workers until its `ttl` runs out unused. Default `false`.
+	 */
+	perWorker?: boolean;
 }
 
 export interface Session<T = unknown> {

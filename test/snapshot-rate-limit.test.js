@@ -98,6 +98,45 @@ it('bounds waiting topics and releases only the closing socket until clear', asy
 	await expect(other).resolves.toBe('FORBIDDEN');
 });
 
+// Timers of a busy server come late, so requests find others that are overdue. Nothing
+// but the time that has passed may add to the budget then.
+it('serves a flood that keeps the timers from firing no more than its budget', async () => {
+	const limit = createSnapshotRateLimit('cursor', { cooldownMs: 0, burst: 5, refillPerSec: 100 });
+	const socket = {};
+	let served = 0;
+	const started = performance.now();
+	for (let i = 0; performance.now() - started < 300; i++) {
+		const turn = limit.request(socket, 'room-' + i);
+		if (turn === null) served++;
+		else if (turn !== 'RATE_LIMITED') turn.then((refused) => { if (refused === null) served++; });
+		if (i % 50 === 49) await null;
+	}
+	const allowed = 5 + (performance.now() - started) / 10;
+	limit.close(socket);
+	expect(served).toBeGreaterThan(20);
+	expect(served).toBeLessThanOrEqual(Math.ceil(allowed));
+});
+
+it('fills the budget once for a clock that was set back, also with a request waiting', async () => {
+	let time = 1_000_000;
+	setRuntimeEnv({ clock: { monotonic: () => time }, timers: { set: () => ({}), clear() {} } });
+	try {
+		const limit = createSnapshotRateLimit('cursor', { cooldownMs: 0, burst: 3, refillPerSec: 1 });
+		const socket = {};
+		const ask = (count) => Array.from({ length: count }, (_, i) => limit.request(socket, time + '-' + i));
+		expect(ask(3)).toEqual([null, null, null]);
+		const waiting = limit.request(socket, 'waits');
+		expect(waiting).toBeInstanceOf(Promise);
+		time = 500;
+		expect(ask(3)).toEqual([null, null, null]);
+		expect(await waiting).toBeNull();
+		time++;
+		expect(ask(1)[0]).toBeInstanceOf(Promise);
+	} finally {
+		resetRuntimeEnv();
+	}
+});
+
 it('checks snapshot settings when either tracker starts', () => {
 	for (const create of [createCursor, createPresence]) {
 		for (const snapshotRateLimit of ['false', [], { cooldownMs: -1 }, { cooldownMs: Infinity }, { burst: 1.5 }, { refillPerSec: 0 }]) {

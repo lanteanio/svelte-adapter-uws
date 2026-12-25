@@ -7,12 +7,17 @@
 // refusal, and the throwing-resolver refusal.
 
 import { attribution as readAttribution } from 'svelte-adapter-uws/connection';
+import { createRateLimit } from 'svelte-adapter-uws/plugins/ratelimit';
+
+const limiter = createRateLimit({ points: 5, interval: 900000 });
 
 export function upgrade({ headers }) {
 	return {
 		attrMode: headers['x-attr-mode'] || '',
 		attrTenant: headers['x-attr-tenant'] || '',
-		attrPrincipal: headers['x-attr-principal'] || ''
+		attrPrincipal: headers['x-attr-principal'] || '',
+		// The address a trusted proxy would report. Empty keeps the socket's own.
+		remoteAddress: headers['x-client-address'] || ''
 	};
 }
 
@@ -70,6 +75,10 @@ export function message(ws, { data, platform }) {
 			open: lifecycle.open,
 			close: lifecycle.close
 		});
+		return;
+	}
+	if (msg?.type === 'limit-probe') {
+		platform.send(ws, 'probe', 'limit-probe', { nonce: msg.nonce, ...limiter.consume(ws) });
 		return;
 	}
 	if (msg?.type !== 'attribution-probe') return;

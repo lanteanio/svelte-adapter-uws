@@ -491,7 +491,9 @@ export interface CursorTracker<UserInfo = unknown> {
 	 * the topic: it holds `__cursor:{topic}`, or `__cursor:__move:{topic}` when
 	 * it asked to move without the frames. `cursor-viewport` needs the first.
 	 * Both are given after the same check of the base topic, so decide access to
-	 * a private topic there, in your `subscribe` hook.
+	 * a private topic there, in your `subscribe` hook. A snapshot request does
+	 * not ask that hook about `__cursor:{topic}`, so refusing that name alone
+	 * keeps nobody out.
 	 *
 	 * @example
 	 * ```js

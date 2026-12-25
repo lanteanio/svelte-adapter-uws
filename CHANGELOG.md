@@ -20,6 +20,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A client that may write to a CRDT document could keep a worker busy for seconds with
   edits to one map key, and again whenever the document was opened. That work now counts
   against the budget of the update. The value of the key does not change.
+- A `nat64Prefix` that cannot be read, such as one without its length or with
+  quotes around it, now refuses every URL and address with `invalid-nat64-prefix`
+  in `svelte-adapter-uws/safe-url` and in webhook delivery. It was ignored, so
+  a typing error in a prefix of your own network let the metadata address and
+  private addresses behind that prefix through. White space around the value is
+  ignored, and a blank value still means that the option is not set.
+- The [Docker command](./docs/docker.md) for an app behind a proxy publishes the
+  port on `127.0.0.1` only. With `-p 3000:3000` and the bridge gateway in
+  `TRUSTED_PROXIES`, as printed before, the app believed the `X-Forwarded-For`
+  header of visitors who came over IPv6 past the proxy. If you copied that
+  command, put `127.0.0.1:` in front of the port.
+- The rate limit plugin with `keyBy: 'ip'` counts a visitor with IPv6 by the /64
+  network (a 6to4 address by its /48), as the built-in limits do. It counted
+  every address, and one line or server has 2^64 of them. An office behind one
+  /64 now shares a budget. See
+  [IPv6 visitors](./docs/plugins.md#ipv6-visitors) for limits that need another
+  key.
+- A client can no longer keep the server busy by leaving and joining a large
+  presence room in turn. `snapshotRateLimit` now also paces the joins of
+  `presence.hooks.subscribe`: a second join of a topic within 250 ms
+  [waits for that time](./docs/plugins.md#repeated-joins), and the fields that
+  are set for it meanwhile wait with it.
+- The groups plugin does the same for a client that keeps subscribing to a
+  group: it gets the member list, and the members hear of its joins, at most
+  every 250 ms. A `subscribe` hook that calls `group.hooks.subscribe` has to
+  return its result, which can now be a promise.
+- A `subscribe` hook that calls `platform.checkSubscribe` for the topic it is
+  deciding no longer runs itself until the server is out of memory. The call
+  answers `RATE_LIMITED` once 4096 are waiting on one connection, until all of
+  them have answered. The server
+  [names the cause once](./docs/errors.md#adapter-err-subscribe-hook-loop), also
+  for a hook that calls `platform.subscribe`.
 - Every way to publish now reaches exactly the connections that are on the
   topic, however they joined or left it, on all three servers.
   See [the socket methods](./docs/hooks.md).
@@ -48,6 +80,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or set `authorizeWireSubscribe: false` for public topics. The server names
   these choices once, at the first refusal. See the
   [migration guide](./docs/migrations/0.5-to-0.6.md#check-client-subscriptions-behind-a-websocket-upgrade-hook).
+- **BREAKING** An `upgrade` hook that answers `null`, `undefined`, `0`, `NaN` or
+  `''`, or returns nothing, now refuses the connection with `401`, also when the
+  value is the user data of `upgradeResponse()`. These are the answers of a
+  session lookup that found nobody, and they used to open the connection. Return
+  `{}` to accept a visitor without user data. The server logs the type of such
+  an answer, at most once a minute. See the
+  [migration guide](./docs/migrations/0.5-to-0.6.md#check-what-your-upgrade-hook-returns).
+- **BREAKING** `createSession` from `svelte-adapter-uws/plugins/session` now throws
+  when `CLUSTER_WORKERS` has several workers serve requests. Each of
+  them kept its own sessions, so a sign-out removed the session on one worker and
+  the old token went on working on the others. Use `createDistributedSession` from
+  svelte-adapter-uws-extensions, or pass `perWorker: true` for a cache in front of
+  a store that all workers share. See the
+  [migration guide](./docs/migrations/0.5-to-0.6.md#the-in-memory-session-store-needs-one-worker-or-perworker).
+- **BREAKING** Refusing `__cursor:{topic}` in a `subscribe` hook no longer keeps a
+  connection out of a topic's cursors, as the type comment of the cursor plugin
+  advised. The server asks the hook about the topic itself before it installs the
+  cursor channel, so every connection that holds the topic can read its cursors
+  and place one. Refuse the topic itself. See the
+  [migration guide](./docs/migrations/0.5-to-0.6.md#decide-who-sees-cursors-on-the-topic-itself).
 - **BREAKING** A `subscribe` hook that answers with anything but `true`, `null`,
   `undefined`, `false` or a string, such as `403` or `{ allowed: false }`, now
   refuses the topic with `INTERNAL_ERROR`. So does a `subscribeBatch` answer that
@@ -68,6 +120,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in the native runtime and `createTestServer`.
 - Grouped WebSocket deliveries now honor each recipient's subscriptions
   and negotiated frame formats on every worker.
+- A webhook delivery to an address the host has no route to, or to a name with
+  only IPv6 addresses on a host without IPv6, fails like any other connection
+  error. On Node 22 and 24 it ended the server process, and so did a request
+  of the application made with `createPinnedLookup`. The lookup now calls back
+  after it has returned, as `dns.lookup` does, so code that calls it directly
+  has to wait for the callback.
 - `deliverWebhook` closes the response as soon as its status line arrives.
   It used to drain the unused body in the background after the delivery had
   settled, so a receiver that trickled its body kept sockets open beyond any
@@ -271,6 +329,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   manual refresh. A custom server that sends `welcome` to the bundled client
   must include `"wireRevision":1`, also in tests.
 
+- `pendingSubscribe(ws, topic, land, { inHook, runsHook })` has two options for plugins with
+  a function that an application may call in its `subscribe` hook, like `cursors.attach`.
+  See [plugins](./docs/plugins.md).
 - `afterServerGrant(ws, topic, serve, tap?)` from `svelte-adapter-uws/subscriptions`
   answers a client request once a `platform.subscribe` that is still running for the topic
   has its outcome. It drops the request when the socket closes or unsubscribes from `tap`.
@@ -708,6 +769,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An open CRDT document no longer sends all its deletions both ways with every background
   sync. For a rich text after 5,000 edits that is 234 bytes instead of 11 KB, every 30
   seconds and for each tab.
+- `denials` and the browser console no longer report the refusal of a subscribe that
+  the page released before the answer came. A visitor who left a room and came back
+  while the first request still waited was shown an error, although they got in.
+- A `subscribe` hook may call `cursors.attach()` for the topic it is deciding.
+  `attach` runs that hook to check the topic, so the hook ran itself about 2,000
+  times for one subscribe, filled the log and refused the topic with
+  `INTERNAL_ERROR`. It now runs once for the subscribe and once for the check.
+- The members of a group no longer keep an entry for a visitor who left while the
+  `subscribe` hook still waited, or whose connection may hold no further topic.
 - A replay buffer whose first row was sent before the publish threw no longer gives a later
   row the same epoch and number, when another row was published during that call. A client
   with the first row was told that it had everything. The same holds when the buffer
@@ -916,8 +986,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `cursors.hooks.message()` takes a parsed frame in `data`, as the presence hook does.
   It used to drop it without a word.
 - A user who leaves a page while the WebSocket stays open takes their cursor along,
-  and the page's cursor and presence traffic ends. `cursors.detach()` removes the
-  cursor too, and `cursors.remove()` takes a topic.
+  and the page's cursor and presence traffic ends a second after the last reader of
+  the topic is gone. `cursors.detach()` removes the cursor too, and
+  `cursors.remove()` takes a topic.
 - A canvas cursor follows `connect().close()` and the next `connect()`. Its worker
   used to keep a socket open as the user who had signed out.
 - A client reply above 8191 bytes rejects `platform.request()` at once with its size
@@ -1058,9 +1129,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A room refused with `RATE_LIMITED` on a connection's last subscription no longer
   leaves the user in the presence roster. The `unsubscribe` hook now runs for a
   topic that the subscribe hook admitted and the adapter refused for capacity.
-- A user who leaves a topic while an async `subscribe` hook is still checking it no
-  longer stays in the presence roster when the hook joins them afterwards. The
-  `unsubscribe` hook runs again once the `subscribe` hook has finished.
+- A user who leaves a topic while an async `subscribe` hook is still checking it, or
+  is removed from it with `platform.unsubscribe`, no longer stays in the presence
+  roster and its channel when the hook joins them afterwards, and gets none of the
+  cursors that the hook attaches afterwards. That holds as well when
+  the hook then refuses or throws, and while more subscribes of theirs are waiting for
+  an answer. The `unsubscribe` hook runs again for such a topic. Cursors that other
+  server code attaches after the removal stay.
 - Restarting many topics no longer changes the epoch of a topic that has
   subscribers or a live replay ring. Past 4,096 per-topic epochs, a client on
   such a topic could stop recording its offset and lose the messages of its
@@ -1485,9 +1560,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   show how to recognize a delivery that was already handled. They suggested the
   `x-webhook-signature` header, which a copy can change and still pass the check.
 - The docs say what each worker keeps for itself with
-  [`CLUSTER_WORKERS`](./docs/clustering.md#websocket--clustering). A login in the
-  in-memory session store is known to one worker only, and `throttle()` and
-  `debounce()` need `{ seq: false }`.
+  [`CLUSTER_WORKERS`](./docs/clustering.md#websocket--clustering), and that
+  `throttle()` and `debounce()` need `{ seq: false }` there.
 
 ## [0.6.0] - Unreleased
 

@@ -11,6 +11,7 @@ import { setOperationalEventSink } from '../src/runtime/diagnostic.js';
 import { setRuntimeEnv, resetRuntimeEnv } from '../src/runtime/runtime.js';
 import { ATTRIBUTION_FAILURE_REPORT_INTERVAL_MS } from '../src/runtime/utils/attribution.js';
 import { attribution } from '../src/connection.js';
+import { createRateLimit } from '../src/plugins/ratelimit/server.js';
 
 /** @type {any} */
 let httpServer = null;
@@ -161,6 +162,19 @@ describe('attribution on the dev plugin (src/vite.js)', () => {
 		expect(openSaw).toEqual({ tenantId: 'acme' });
 		expect(Object.isFrozen(openSaw)).toBe(true);
 		expect(resolverCalls).toBe(1);
+	});
+
+	it('the rate limit plugin counts IPv6 visitors by network', async () => {
+		const limiter = createRateLimit({ points: 5, interval: 900000 });
+		const addresses = ['2001:db8:1:2::1', '2001:db8:1:2:aaaa::9', '2001:db8:1:3::1'];
+		const remaining = [];
+		const dev = await bootDev({
+			upgrade: () => ({ remoteAddress: addresses[remaining.length] }),
+			open: (ws) => { remaining.push(limiter.consume(ws).remaining); }
+		});
+		await dev.connectMore();
+		await dev.connectMore();
+		expect(remaining).toEqual([4, 3, 4]);
 	});
 
 	it('admits an unattributed connection unchanged', async () => {

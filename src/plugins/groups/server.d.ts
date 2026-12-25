@@ -23,9 +23,11 @@ export interface GroupOptions {
 	onJoin?: (ws: WebSocket<any>, role: GroupRole) => GroupRole | false | void;
 
 	/**
-	 * Called after a member leaves. This callback and the two below may be
-	 * async: nothing waits for them, and a rejection is logged as
-	 * `runtime.callback.rejected`.
+	 * Called after a member leaves, not for a visitor whom `onJoin` let in but
+	 * who never became one.
+	 *
+	 * This callback and the two below may be async: nothing waits for them,
+	 * and a rejection is logged as `runtime.callback.rejected`.
 	 */
 	onLeave?: (ws: WebSocket<any>, role: GroupRole) => void;
 
@@ -115,7 +117,9 @@ export interface Group {
 	 * `join()` to gate access. Returns `false` when `onJoin` rejects or the group
 	 * is full or closed. Its registered namespace can reach this hook through
 	 * the default system-topic guard, but the wire landing still requires
-	 * `join()` to establish tracked membership.
+	 * `join()` to establish tracked membership. When a page subscribes again
+	 * within 250 ms of its last join or member list, the answer is a promise that
+	 * settles when that time is over, so a wrapper has to return the result.
 	 * `unsubscribe` calls `leave()` when the client unsubscribes from the
 	 * internal topic. `close` calls `leave()`.
 	 *
@@ -125,7 +129,7 @@ export interface Group {
 	 * ```
 	 */
 	hooks: {
-		subscribe(ws: WebSocket<any>, topic: string, ctx: { platform: Platform }): boolean | void;
+		subscribe(ws: WebSocket<any>, topic: string, ctx: { platform: Platform }): boolean | void | Promise<boolean | string | void>;
 		unsubscribe(ws: WebSocket<any>, topic: string, ctx: { platform: Platform }): void;
 		close(ws: WebSocket<any>, ctx: { platform: Platform }): void;
 	};

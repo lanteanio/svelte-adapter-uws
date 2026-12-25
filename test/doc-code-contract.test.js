@@ -200,6 +200,23 @@ describe('README code-block contract', () => {
 		expect(comment("import { on } from 'svelte-adapter-uws/client';", 'return on;')).toEqual([]);
 	});
 
+	it('says who may subscribe next to every printed upgrade hook', () => {
+		// Behind an upgrade hook the server refuses every topic that neither a subscribe
+		// hook nor a grant allows, so a hook pasted alone locks all visitors out.
+		const guide = 'docs/migrations/0.5-to-0.6.md';
+		const texts = { ...sources, [guide]: readFileSync(new URL('../' + guide, import.meta.url), 'utf8') };
+		const printed = Object.entries(texts).flatMap(([document, source]) => {
+			const lines = source.replaceAll('\r', '').split('\n');
+			// The paragraph below the example may say it as well.
+			return inventoryMarkdown(source, document).map(block => ({
+				...block, below: lines.slice(block.line + block.content.split('\n').length).join('\n').trim().split('\n\n')[0]
+			}));
+		}).concat(typeCommentBlocks()).filter(block => /export (?:async )?function upgrade\b/.test(block.content));
+		expect(printed.length).toBeGreaterThan(6);
+		const silent = printed.filter(block => !/function subscribe\b|platform\.subscribe\(/.test(block.content) && !/\bgrant\b/.test(block.below));
+		expect(silent.map(block => block.document + ':' + block.line)).toEqual([]);
+	});
+
 	it.skipIf(!hasUWS).each([['one process', {}], ['two workers', { CLUSTER_WORKERS: '2', CLUSTER_MODE: 'acceptor' }]])('runs the init and shutdown examples of the type comments as a hooks file with %s', async (_name, env) => {
 		const examples = typeCommentBlocks().filter(block => /\bticks\b/.test(block.content));
 		expect(readFileSync(new URL('./fixture/src/hooks.ws.hook-examples.js', import.meta.url), 'utf8').replaceAll('\r', '')).toBe(examples.map(block => block.content).join('\n').replace(/^(?: {2})+/gm, indent => '\t'.repeat(indent.length / 2)));

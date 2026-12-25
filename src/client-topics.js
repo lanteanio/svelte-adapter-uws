@@ -177,6 +177,11 @@ function createTopicPlane(connection, link) {
 	// retry on its replacement, including the default RATE_LIMITED policy.
 	/** @type {Map<string, number>} */
 	const subscribeRefs = new Map();
+	// Subscribes the page released before their answer came, as `ref topic`.
+	// That answer is no news to anybody: the page has left the topic, or has
+	// asked again under another ref.
+	/** @type {Set<string>} */
+	const releasedRefs = new Set();
 	/** @param {{ topic: string, ref?: number | string }} ack */
 	function currentSubscribeAck(ack) {
 		// Older peers may omit the ref. Preserve that default behavior.
@@ -584,6 +589,7 @@ function createTopicPlane(connection, link) {
 		retrySteps.clear();
 		pendingRetryRefs.clear();
 		subscribeRefs.clear();
+		releasedRefs.clear();
 	}
 
 	/**
@@ -659,6 +665,7 @@ function createTopicPlane(connection, link) {
 		subscribedTopics.delete(topic);
 		frames.retainInactive(topic);
 		pendingRecoveries.delete(topic);
+		if (subscribeRefs.has(topic)) releasedRefs.add(subscribeRefs.get(topic) + ' ' + topic);
 		subscribeRefs.delete(topic);
 		cancelRetry(topic);
 		topicStores.delete(topic);
@@ -959,6 +966,7 @@ function createTopicPlane(connection, link) {
 				}
 				return true;
 			}
+			if ((msg.type === 'subscribed' || msg.type === 'subscribe-denied') && releasedRefs.delete(msg.ref + ' ' + msg.topic)) return true;
 			if (msg.type === 'subscribed' && typeof msg.topic === 'string') {
 				if (!currentSubscribeAck(msg)) return true;
 				subscribeRefs.delete(msg.topic);

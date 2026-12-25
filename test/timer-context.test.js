@@ -85,18 +85,28 @@ it.each(Object.entries(DELAYS))('%s ends in the context it was started in', asyn
 
 it('the leave of a held presence member goes out in the context its connection closed in', async () => {
 	const presence = createPresence({ key: 'id', grace: 60, heartbeat: 0, topicThrottle: 0 });
-	const seen = {};
+	let seen, gone;
 	const from = (id) => as(id, () => {
-		const platform = publisher((_topic, _event, data) => { if (Object.keys(data.leaves ?? {}).length > 0) seen[id] = whose(); });
+		const platform = publisher((_topic, _event, data) => {
+			const leaves = Object.keys(data.leaves ?? {}).length;
+			if (leaves > 0) seen[id] = whose();
+			gone += leaves;
+		});
 		const peer = peerOf('u' + id);
 		presence.join(peer, 'room' + id, platform);
 		presence.hooks.close(peer, { platform, code: 1006, leave: false });
 	});
-	from(1);
-	// Leaves of one moment share a flush, so the next one comes later.
-	await sleep(30);
-	from(2);
-	await vi.waitFor(() => expect(seen).toEqual({ 1: 1, 2: 2 }), { timeout: 5000 });
+	// Leaves of one moment share a flush through the platform of the first. That is
+	// why the second one starts later, and why a stalled machine needs another turn.
+	do {
+		seen = {};
+		gone = 0;
+		from(1);
+		await sleep(30);
+		from(2);
+		await vi.waitFor(() => expect(gone).toBe(2), { timeout: 5000 });
+	} while (!(2 in seen));
+	expect(seen).toEqual({ 1: 1, 2: 2 });
 });
 
 describe.each([

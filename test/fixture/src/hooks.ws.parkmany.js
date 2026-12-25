@@ -12,9 +12,32 @@
 // lands in full once released; the only refusals a client can see are the
 // runtime's own, which is exactly what the suite asserts.
 
+//
+// The topics named in RUNS do not park. They answer at once, `loop:*` by asking
+// the platform about themselves, and the hook counts its runs for them.
+
 const PARKS = '__parkedResolvers';
+const RUNS = new Set(['plain', 'plain:2', 'other', 'other:meta', 'loop:check', 'loop:subscribe', 'twice:check', 'twice:subscribe']);
+let runs = 0;
+
+async function decide(ws, topic, platform) {
+	// A loop without an end would never let the suite time out.
+	if (++runs > 40960) return new Promise(() => {});
+	// As a rule that reads a database does.
+	await null;
+	if (topic === 'loop:check') return { [topic]: await platform.checkSubscribe(ws, topic) ?? undefined };
+	if (topic.startsWith('twice:')) {
+		const ask = topic === 'twice:check' ? 'checkSubscribe' : 'subscribe';
+		const first = await platform[ask](ws, topic), second = await platform[ask](ws, topic);
+		return { [topic]: first ?? second ?? undefined };
+	}
+	if (topic === 'loop:subscribe') await platform.subscribe(ws, topic);
+	if (topic === 'other') await platform.subscribe(ws, 'other:meta');
+	return {};
+}
 
 export function subscribeBatch(ws, topics, { platform }) {
+	if (RUNS.has(topics[0])) return decide(ws, topics[0], platform);
 	const ud = ws.getUserData();
 	return new Promise((resolve) => {
 		if (!ud[PARKS]) ud[PARKS] = [];
@@ -27,6 +50,10 @@ export function subscribeBatch(ws, topics, { platform }) {
 
 export function message(ws, { data, platform }) {
 	const msg = JSON.parse(Buffer.from(data).toString());
+	if (msg.type === 'runs') {
+		platform.send(ws, 'probe', 'runs', runs);
+		runs = 0;
+	}
 	if (msg.type === 'release') {
 		const ud = ws.getUserData();
 		const parked = ud[PARKS] ?? [];
