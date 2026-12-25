@@ -2410,16 +2410,19 @@ export default function uws(options = {}) {
 				// bound production applies: pending attempts are live hook work the
 				// landed cap cannot see.
 				const pending = pendingSubscribeTotal(ud);
-				if (exceedsPendingSubscribeCap({ pending, max: MAX_PENDING_SUBSCRIBES_PER_CONNECTION })) {
-					noticeSubscribeLoop();
-					return 'RATE_LIMITED';
-				}
 				if (!canSubscribeImmediately(topic, handlers, held, pending)) {
+					const counted = beginSubscribeCheck(ws, pending);
+					if (counted === null) {
+						noticeSubscribeLoop();
+						return 'RATE_LIMITED';
+					}
 					// Enrolled, like the wire lanes and like production: a server-side
 					// kick racing a server-side join must cancel it, not install the
 					// grant a moment after `unsubscribe` answered "nothing to revoke".
 					const tokenS = beginPendingSubscribe(ud, topic, held, true);
-					const denial = await runUserSubscribeGateV(ws, topic, handlers, 'platform');
+					let denial;
+					try { denial = await runUserSubscribeGateV(ws, topic, handlers, 'platform'); }
+					finally { endSubscribeCheck(counted); }
 					// A closed socket is a counted abort on the programmatic path.
 					if (isSettledSubscriptionRegistry(subs) || (denial !== null && isSubscriptionSettled(ws))) {
 						settlePendingSubscribe(ud, topic, tokenS);

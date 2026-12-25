@@ -80,8 +80,11 @@ export const WS_PENDING_SUBSCRIBES = Symbol.for('adapter-uws.ws.pending-subscrib
  */
 export const WS_PENDING_SUBSCRIBES_TOTAL = Symbol.for('adapter-uws.ws.pending-subscribes-total');
 
-/** Per-connection count of `platform.checkSubscribe` calls whose hook has not answered yet. */
+/** Per-connection count of server-side checks and subscribes whose hook has not answered yet. */
 const WS_PENDING_CHECKS = Symbol.for('adapter-uws.ws.pending-checks');
+
+// Added to the count from the moment it reaches the limit until it is back at zero.
+const CHECKS_REFUSED = 2 ** 20;
 
 // A closed socket has no user data. Checks for all of them share one count.
 const CLOSED_CHECKS = { [WS_PENDING_CHECKS]: 0 };
@@ -121,24 +124,32 @@ export function pendingSubscribeTotal(ud) {
 }
 
 /**
- * Count a `platform.checkSubscribe` in before it runs the application's hook.
- * A hook that asks about its own topic runs itself, and nothing else ends that.
+ * Count a `platform.checkSubscribe` or `platform.subscribe` in before it runs the
+ * application's hook. A hook that asks about its own topic runs itself, and
+ * nothing else ends that. One that asks twice would start a new round after each
+ * answer, twice as many with every level, so once the limit is reached all are
+ * refused until those that run have answered.
  *
  * @param {any} ws
- * @returns {any} what to hand to {@link endSubscribeCheck}, or null past the limit
+ * @param {number} [pending] - subscribes of the connection in flight, held to the same limit
+ * @returns {any} what to hand to {@link endSubscribeCheck}, or null when refused
  */
-export function beginSubscribeCheck(ws) {
+export function beginSubscribeCheck(ws, pending = 0) {
 	let ud;
-	try { ud = ws.getUserData(); } catch { ud = CLOSED_CHECKS; }
+	try { ud = ws.getUserData() ?? CLOSED_CHECKS; } catch { ud = CLOSED_CHECKS; }
 	const running = ud[WS_PENDING_CHECKS] ?? 0;
-	if (exceedsPendingSubscribeCap({ pending: running, max: MAX_PENDING_SUBSCRIBES_PER_CONNECTION })) return null;
+	if (exceedsPendingSubscribeCap({ pending: Math.max(running, pending), max: MAX_PENDING_SUBSCRIBES_PER_CONNECTION })) {
+		// Without one that runs, nothing would end the refusal.
+		if (running > 0 && running < CHECKS_REFUSED) ud[WS_PENDING_CHECKS] = running + CHECKS_REFUSED;
+		return null;
+	}
 	ud[WS_PENDING_CHECKS] = running + 1;
 	return ud;
 }
 
 /** @param {any} counted - what {@link beginSubscribeCheck} returned */
 export function endSubscribeCheck(counted) {
-	counted[WS_PENDING_CHECKS]--;
+	if (--counted[WS_PENDING_CHECKS] === CHECKS_REFUSED) counted[WS_PENDING_CHECKS] = 0;
 }
 
 /**

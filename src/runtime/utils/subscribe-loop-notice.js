@@ -19,7 +19,7 @@ export function noticeSubscribeLoop() {
 		event: 'runtime.subscription.hook-loop',
 		severity: 'warn',
 		dataClass: 'operational',
-		message: 'A connection has 4096 subscribe checks running at once, so further ones are refused with RATE_LIMITED. A subscribe or subscribeBatch hook that calls platform.subscribe or platform.checkSubscribe for the topic it is deciding runs itself again. Return the decision from the hook instead.',
+		message: 'A connection has 4096 subscribe checks running at once, so further ones are refused with RATE_LIMITED until all of them have answered. A subscribe or subscribeBatch hook that calls platform.subscribe or platform.checkSubscribe for the topic it is deciding runs itself again. Return the decision from the hook instead.',
 		attributes: {}
 	});
 }
