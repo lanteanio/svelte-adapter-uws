@@ -111,8 +111,13 @@ export interface SafeUrlOptions {
 	 * recoverable from the address text, and trying every length would restore the
 	 * over-block this option exists to remove. A non-zero suffix proves some
 	 * mismatches and is refused, but a clean suffix does not prove the declaration
-	 * correct. Only an UNPARSEABLE value is safe by default - that one is ignored
-	 * and every length is read.
+	 * correct.
+	 *
+	 * A value that cannot be read (no length, a length other than the six of
+	 * RFC 6052, quotes, no address) refuses every destination that would have
+	 * passed, with `invalid-nat64-prefix`: for a prefix of your own network
+	 * nothing is read without the declaration. White space around the value is
+	 * ignored. `undefined`, `null` and a blank string mean the option is not set.
 	 *
 	 * At `/96`, RFC 6052 also requires bits 64-71 of the prefix itself to be
 	 * zero; a `/96` declaration that violates it refuses every destination in
@@ -130,7 +135,8 @@ export interface SafeUrlOptions {
  * when the resolver throws, returns empty, or returns a non-address;
  * `not-allowlisted` only in `allowlist` mode; `not-an-ip` only by
  * `classifyAddress` when handed a non-IP string; `invalid-mode` when
- * `options.mode` is not one of `'strict' | 'allowlist' | 'off'`; `userinfo`
+ * `options.mode` is not one of `'strict' | 'allowlist' | 'off'`;
+ * `invalid-nat64-prefix` when `options.nat64Prefix` cannot be read; `userinfo`
  * when a URL embeds credentials or an empty `@` authority prefix; and
  * `protocol-downgrade` when `validateRedirectHop` blocks `https:` to `http:`.
  */
@@ -151,6 +157,7 @@ export type SafeUrlReason =
 	| 'parse-error'
 	| 'not-an-ip'
 	| 'invalid-mode'
+	| 'invalid-nat64-prefix'
 	| 'userinfo'
 	| 'protocol-downgrade';
 
@@ -346,6 +353,9 @@ export function checkUrlResolved(
  * `(hostname, options, cb)` with both `{ all: true }` and single-address
  * responses. Throws `TypeError` eagerly on empty arrays, non-IP entries, or
  * (unless `options.allowPrivate` is `true`) blocked SSRF ranges.
+ *
+ * Like `dns.lookup`, the returned function never calls back before it has
+ * returned.
  */
 export function createPinnedLookup(
 	addresses: readonly ResolvedAddressInput[],

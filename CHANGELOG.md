@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- A `nat64Prefix` that cannot be read, such as one without its length or with
+  quotes around it, now refuses every URL and address with `invalid-nat64-prefix`
+  in `svelte-adapter-uws/safe-url` and in webhook delivery. It was ignored, so
+  a typing error in a prefix of your own network let the metadata address and
+  private addresses behind that prefix through. White space around the value is
+  ignored, and a blank value still means that the option is not set.
+- The [Docker command](./docs/docker.md) for an app behind a proxy publishes the
+  port on `127.0.0.1` only. With `-p 3000:3000` and the bridge gateway in
+  `TRUSTED_PROXIES`, as printed before, the app believed the `X-Forwarded-For`
+  header of visitors who came over IPv6 past the proxy. If you copied that
+  command, put `127.0.0.1:` in front of the port.
 - Every way to publish now reaches exactly the connections that are on the
   topic, however they joined or left it, on all three servers.
   See [the socket methods](./docs/hooks.md).
@@ -57,6 +68,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in the native runtime and `createTestServer`.
 - Grouped WebSocket deliveries now honor each recipient's subscriptions
   and negotiated frame formats on every worker.
+- A webhook delivery to an address the host has no route to, or to a name with
+  only IPv6 addresses on a host without IPv6, fails like any other connection
+  error. On Node 22 and 24 it ended the server process, and so did a request
+  of the application made with `createPinnedLookup`. The lookup now calls back
+  after it has returned, as `dns.lookup` does, so code that calls it directly
+  has to wait for the callback.
 - `deliverWebhook` closes the response as soon as its status line arrives.
   It used to drain the unused body in the background after the delivery had
   settled, so a receiver that trickled its body kept sockets open beyond any
@@ -662,6 +679,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A `subscribe` hook may call `cursors.attach()` for the topic it is deciding.
+  `attach` runs that hook to check the topic, so the hook ran itself about 2,000
+  times for one subscribe, filled the log and refused the topic with
+  `INTERNAL_ERROR`. It now runs once for the subscribe and once for the check.
 - A replay buffer whose first row was sent before the publish threw no longer gives a later
   row the same epoch and number, when another row was published during that call. A client
   with the first row was told that it had everything. The same holds when the buffer
