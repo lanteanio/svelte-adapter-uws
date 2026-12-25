@@ -662,6 +662,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `postureExport` no longer deletes a file or link that is already at its path. The
+  servers built with 0.6.0-next.87 to 0.6.0-next.99 did that at each start and stop; 0.5
+  has no such option. Only a socket that no process serves any more is replaced. When
+  another server listens there, the new one leaves it alone and takes the path over once
+  that server stops. See [adapter options](./docs/adapter-options.md).
 - A replay buffer whose first row was sent before the publish threw no longer gives a later
   row the same epoch and number, when another row was published during that call. A client
   with the first row was told that it had everything. The same holds when the buffer
