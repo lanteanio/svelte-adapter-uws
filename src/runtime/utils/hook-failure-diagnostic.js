@@ -12,6 +12,7 @@ const SUBSCRIBE_BATCH_HOOK = adapterErrorDefinition(ADAPTER_ERROR_IDS.SUBSCRIBE_
 const SUBSCRIBE_BATCH_RESULT = adapterErrorDefinition(ADAPTER_ERROR_IDS.SUBSCRIBE_BATCH_RESULT);
 const RESUME_HOOK = adapterErrorDefinition(ADAPTER_ERROR_IDS.RESUME_HOOK);
 const RESUME_HOOK_READ = adapterErrorDefinition(ADAPTER_ERROR_IDS.RESUME_HOOK_READ);
+const UPGRADE_HOOK = adapterErrorDefinition(ADAPTER_ERROR_IDS.UPGRADE_HOOK);
 
 /** @param {unknown} error */
 export function reportShutdownHookError(error) {
@@ -146,6 +147,40 @@ export function reportUnreadableSubscribeAnswer(name, hook, detail) {
 			attributes: { errorId: definition.id }
 		});
 	} catch { /* reporting cannot interrupt subscribe denial */ }
+}
+
+/** @type {WeakMap<Function, number>} */
+const emptyUpgradeReportedAt = new WeakMap();
+
+/**
+ * Report an upgrade hook that answered with nothing: `null`, `undefined`, `0`,
+ * `NaN` or `''`, bare or as the user data of `upgradeResponse()`. The upgrade
+ * was refused with 401. Any client can repeat the request behind it, so each
+ * hook gets one line a minute.
+ *
+ * @param {Function} hook
+ * @param {unknown} answer one of the empty answers; they carry no application data
+ */
+export function reportEmptyUpgradeAnswer(hook, answer) {
+	try {
+		const now = monotonicNow();
+		if (now - (emptyUpgradeReportedAt.get(hook) ?? -Infinity) < 60_000) return;
+		emptyUpgradeReportedAt.set(hook, now);
+		const kind = answer === null ? 'null'
+			: answer === undefined ? 'undefined'
+			: answer === '' ? 'an empty string'
+			: 'the number ' + answer;
+		emitOperationalEvent({
+			source: 'svelte-adapter-uws',
+			component: UPGRADE_HOOK.component,
+			event: UPGRADE_HOOK.event,
+			severity: UPGRADE_HOOK.severity,
+			dataClass: 'operational',
+			message: UPGRADE_HOOK.problemPrefix + ' It returned ' + kind + ', which names no user, so the connection was refused with 401. '
+				+ 'Return an object to accept, {} for a visitor without user data, and false to refuse.',
+			attributes: { errorId: UPGRADE_HOOK.id }
+		});
+	} catch { /* reporting cannot interrupt the refusal */ }
 }
 
 /** @param {unknown} error */

@@ -79,7 +79,8 @@ describe('the in-flight total mirrors the pending map', () => {
 
 		const t3 = beginPendingSubscribe(ud, 'z');
 		tombstonePendingSubscribe(ud, 'z');
-		expect(settleDeniedSubscribe(ud, 'z', t3, false)).toBe('deny');
+		// Its hook may have set something up before it refused.
+		expect(settleDeniedSubscribe(ud, 'z', t3, false)).toBe('deny-unwind');
 		expect(pendingSubscribeTotal(ud)).toBe(0);
 	});
 });

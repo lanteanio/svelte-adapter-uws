@@ -16,6 +16,7 @@ import { hasUWS, startRealRuntime, connectRealClient } from './helpers/real-runt
 import { bootViteDev } from './helpers/vite-dev.js';
 import * as client from '../src/client.js';
 import { variantOut } from './fixture/variants.js';
+import { runGatedOrder } from './helpers/gated-room-orders.js';
 import * as fixtureHandler from './fixture/src/hooks.ws.presence-grace.js';
 
 const GRACE_MS = fixtureHandler.GRACE_MS;
@@ -290,5 +291,54 @@ for (const surface of surfaces) {
 			p.send({ type: 'roster', topics: ['gated-room'] });
 			expect((await p.waitFor((f) => f?.event === 'roster', 3000))?.parsed.data).toEqual([{ members: stays ? 1 : 0, tap: stays }]);
 		}, 30_000);
+
+		const standing = async (p, topic, id) => {
+			p.send({ type: 'standing', topic, id });
+			return (await p.waitFor((f) => f?.event === 'standing' && f.data.id === id, 3000))?.parsed.data;
+		};
+		it.each(['refuse', 'throw'])('takes a removed member back whose hook joins and then answers with a %s', async (after) => {
+			const topic = 'gated-' + after;
+			const p = await peer(topic, []);
+			p.send({ type: 'subscribe', topic, ref: 1 });
+			expect(await standing(p, topic, 'asked')).toMatchObject({ waiting: 1 });
+			p.send({ type: 'remove', topic });
+			p.send({ type: 'gate', admit: true, after });
+			expect((await p.waitFor((f) => f?.type === 'subscribe-denied' && f.ref === 1, 3000))?.parsed.reason).toBe(after === 'throw' ? 'INTERNAL_ERROR' : 'FORBIDDEN');
+			expect(await standing(p, topic, 'end')).toMatchObject({ waiting: 0, member: false, room: false, tap: false });
+		}, 30_000);
+
+		it.each(['subscribe', 'subscribe-batch'])('takes a removed member back who always has another %s waiting in the hook', async (type) => {
+			const topic = 'gated-flood-' + type;
+			const p = await peer(topic, []);
+			const ask = async (waiting) => {
+				p.send(type === 'subscribe' ? { type, topic, ref: 1 } : { type, topics: [topic], ref: 1 });
+				expect(await standing(p, topic, 'asked ' + waiting)).toMatchObject({ waiting });
+				p.frames.length = 0;
+			};
+			for (let n = 1; n <= 3; n++) await ask(n);
+			p.send({ type: 'remove', topic });
+			expect(await standing(p, topic, 'removed')).toMatchObject({ waiting: 3 });
+			for (let n = 4; n <= 6; n++) await ask(n);
+			// The hooks that ran during the removal join afterwards, one of them refuses.
+			p.send({ type: 'gate', admit: true });
+			p.send({ type: 'gate', admit: true, after: 'refuse' });
+			p.send({ type: 'gate', admit: true });
+			expect(await standing(p, topic, 'joined')).toMatchObject({ waiting: 3, member: true, room: false });
+			for (let n = 0; n < 3; n++) {
+				await ask(4);
+				p.send({ type: 'gate', admit: false });
+			}
+			expect(await standing(p, topic, 'refused')).toMatchObject({ waiting: 3, member: false, room: false, tap: false });
+			for (let n = 0; n < 3; n++) p.send({ type: 'gate', admit: false });
+			expect(await standing(p, topic, 'end')).toMatchObject({ waiting: 0, member: false, room: false, tap: false });
+		}, 30_000);
+
+		it('keeps the presence list and the room together in every order', async () => {
+			const p = await peer('gated-orders', []);
+			for (let seed = 1; seed <= 40; seed++) {
+				const { order, standing } = await runGatedOrder(p, seed);
+				expect(standing, `seed ${seed}: ${order}`).toEqual({ member: standing.room, room: standing.room, tap: standing.room, waiting: 0 });
+			}
+		}, 60_000);
 	});
 }

@@ -16,8 +16,11 @@ Create `src/hooks.ws.js` (or `.ts`, `.mjs`) and it will be automatically discove
 
 ```js
 // Called during the HTTP -> WebSocket upgrade handshake.
-// Return an object to accept (becomes ws.getUserData()).
+// Return an object to accept (becomes ws.getUserData()), {} for a visitor
+// without user data.
 // Return false to reject with 401, or a Response to reject with that answer.
+// null, undefined, 0 and '' reject with 401 too: a lookup that found nobody
+// must not open the connection.
 // Omit this export to accept all connections.
 export async function upgrade({ headers, cookies, url, remoteAddress }) {
   const sessionId = cookies.session_id;
@@ -71,8 +74,8 @@ export function subscribe(ws, topic, { platform }) {
 // Called when a client unsubscribes from a topic (optional). Clean up per-topic
 // state here. It also runs for a topic your subscribe hook admitted when the
 // connection has no subscription left and the adapter answers RATE_LIMITED, and
-// a second time when the client unsubscribed before an async subscribe hook
-// had finished. It is fire-and-forget, a returned promise is not awaited. A throw
+// a second time when the topic was unsubscribed before an async subscribe hook
+// had finished, whatever that hook answered. It is fire-and-forget, a returned promise is not awaited. A throw
 // or a rejection is reported as ADAPTER-ERR-UNSUBSCRIBE-HOOK and the connection survives.
 export function unsubscribe(ws, topic, { platform }) {
   console.log(`Unsubscribed from ${topic}`);

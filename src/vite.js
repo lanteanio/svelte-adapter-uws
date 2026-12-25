@@ -1,4 +1,4 @@
-import { reportShutdownHookError, reportSubscribeHookError, reportResumeHookError } from './runtime/utils/hook-failure-diagnostic.js';
+import { reportEmptyUpgradeAnswer, reportShutdownHookError, reportSubscribeHookError, reportResumeHookError } from './runtime/utils/hook-failure-diagnostic.js';
 import { runSubscribeHook, runSubscribeBatchHook } from './runtime/utils/subscribe-hook-runner.js';
 import { reportRecoverHookError } from './runtime/utils/recover-hook-diagnostic.js';
 import { requestSendFailureDetail, requestTimeoutMs } from './runtime/utils/request-outcome.js';
@@ -5902,13 +5902,16 @@ export default function uws(options = {}) {
 								if (!socket.destroyed) socket.end(refusalBytes(answer));
 								return;
 							}
-							if (result === false) {
+							const wrapped = isUpgradeResponse(result);
+							userData = wrapped ? result.userData : result;
+							// Only an object accepts, as in production; see handler.js.
+							if (!userData) {
+								if (userData !== false) reportEmptyUpgradeAnswer(userHandlers.upgrade, userData);
 								socket.write('HTTP/1.1 401 Unauthorized\r\nContent-Type: text/plain\r\n\r\nUnauthorized');
 								socket.destroy();
 								return;
 							}
-							if (isUpgradeResponse(result)) {
-								userData = result.userData || {};
+							if (wrapped) {
 								// Validated exactly as production validates it, so a malformed
 								// header name or value throws here rather than reaching the
 								// handshake - an app cannot verify a broken upgrade in dev and
@@ -5922,8 +5925,6 @@ export default function uws(options = {}) {
 									warnSetCookieOnUpgradeOnce(responseHeaders);
 									pendingUpgradeHeaders.set(req, responseHeaders);
 								}
-							} else {
-								userData = result || {};
 							}
 							userData = copyUpgradeUserData(userData);
 							requireGrants = wirePolicy === undefined;
@@ -6710,10 +6711,10 @@ export default function uws(options = {}) {
 													// standing: the held branch below defers to a sibling attempt still in
 													// flight, so when that sibling's hook denies too, every attempt leaves
 													// through this exit and nothing remains to judge the membership.
-													// Refused for capacity after the hook admitted it, or unsubscribed while
-													// the hook ran: no membership, but state the hook may have set up.
+													// Refused for capacity after the hook admitted it: no membership,
+													// but state the hook may have set up.
 													const capped = !held && _capDenied !== null && _capDenied[topic] === denial;
-													if (settleDeniedV(held || capped || (batchTokensV !== null && isPendingSubscribeCancelled(batchUdV, topic, batchTokensV[i]))) === 'deny-unwind') {
+													if (settleDeniedV(held || capped) === 'deny-unwind') {
 														unwindRevokedMembership(wrapped, topic);
 														runUnsubscribeHook(userHandlers.unsubscribe, wrapped, topic, { platform: batchUdV[WS_PLATFORM] });
 													}

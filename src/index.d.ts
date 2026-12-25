@@ -2677,6 +2677,7 @@ export interface WebSocketHandler<UserData = unknown> {
 	 * - Return an object to accept - it becomes `ws.getUserData()`. Top-level `__proto__` and native WebSocket method names are dropped.
 	 * - Return the result of `upgradeResponse()` directly to set handshake headers. A plain object's `__upgradeResponse` key is ordinary user data.
 	 * - Return `false` to reject with 401.
+	 * - `null`, `undefined`, `0`, `NaN` and `''` reject with 401 as well, bare or as the user data of `upgradeResponse()`. They are what a lookup that found nobody answers. Return `{}` to accept a visitor without user data.
 	 * - Return a `Response` to reject with its status, headers and body. The connection is never opened, whatever the status.
 	 * - Throw, or return an `Error`, to reject with 500.
 	 * - Omit this export to accept all connections with `{}` as user data.

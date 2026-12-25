@@ -180,8 +180,11 @@ describeUWS('upgradeResponse handshake', () => {
 		class User { constructor() { this.id = 1; } }
 		let answer;
 		server = await createTestServer({ handler: { upgrade: () => answer } });
-		for (answer of [undefined, null, {}, new User(), [1], new Map(), { status: 401, body: null }, 0, '']) {
+		for (answer of [{}, new User(), [1], new Map(), { status: 401, body: null }]) {
 			expect((await readHandshake(server.port)).status).toBe('101');
+		}
+		for (answer of [undefined, null, 0, '']) {
+			expect((await readHandshake(server.port)).status).toBe('401');
 		}
 	});
 

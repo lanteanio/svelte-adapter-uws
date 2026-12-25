@@ -797,6 +797,13 @@ where metrics are enabled. Each request that reaches the production
 per-address limiter uses its own unit. Keep refusal-side effects idempotent
 and interpret rejection counts as requests.
 
+`null`, `undefined`, `0`, `NaN` and `''`, bare or as the user data of
+`upgradeResponse()`, are refused like `false`: only an object accepts, and
+`{}` accepts a visitor without user data. The server reports such an answer
+as `ADAPTER-ERR-UPGRADE-HOOK`, at most once a minute for each hook.
+`subscribe` differs on purpose: it answers a question about one topic, so
+nothing means no objection, while `upgrade` says who the visitor is.
+
 On uWebSockets.js 20.72 and newer, the native HTTP parser refuses
 `Transfer-Encoding` alongside `Content-Length` (including an empty
 `Transfer-Encoding`), malformed `Host` headers, non-HTTP/1.1 request lines,
