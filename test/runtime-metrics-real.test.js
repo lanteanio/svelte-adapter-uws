@@ -152,11 +152,11 @@ describeUWS('runtime platform.setMetrics over real sockets', () => {
 	});
 
 	it('counts 403 bad_origin, 503 capacity, and 429 ip_rate_limit on one single-eval registry', async () => {
-		// 1. 403 foreign origin (rate count = 1/2).
+		// 1. 403 foreign origin, which does not count toward upgradeRateLimit=2.
 		const badOrigin = await rawUpgrade(server.port, { Origin: 'http://evil.test' });
 		expect(badOrigin.status).toBe('403');
 
-		// 2. Start a held async upgrade (`?hold=1`, rate count = 2/2, inFlight = 1/1).
+		// 2. Start a held async upgrade (`?hold=1`, rate count = 1/2, inFlight = 1/1).
 		const heldPromise = openRawUpgrade(server.port, '/ws?hold=1', { Origin: 'http://allowed.test' });
 		await new Promise((r) => setTimeout(r, 50));
 
@@ -179,7 +179,11 @@ describeUWS('runtime platform.setMetrics over real sockets', () => {
 		}
 		await new Promise((r) => setTimeout(r, 100));
 
-		// 5. Next upgrade from same IP exceeds upgradeRateLimit=2 -> 429 ip_rate_limit.
+		// 5. A second accepted upgrade spends the limit of 2, the next one gets
+		//    429 ip_rate_limit.
+		const second = await rawUpgrade(server.port, { Origin: 'http://allowed.test' });
+		expect(second.status).toBe('101');
+		await new Promise((r) => setTimeout(r, 100));
 		const rateLimited = await rawUpgrade(server.port, { Origin: 'http://allowed.test' });
 		expect(rateLimited.status).toBe('429');
 

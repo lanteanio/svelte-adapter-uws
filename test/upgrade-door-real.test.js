@@ -33,6 +33,25 @@ describeUWS('the door for new WebSocket connections (built runtime)', () => {
 
 	const pause = (/** @type {number} */ ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+	it('leaves upgrades with a foreign origin out of the limit per address', async () => {
+		const foreign = from('203.0.113.20', 'http://other.example');
+		// More of them than places: a refused one keeps none.
+		for (let i = 0; i < 10; i++) expect(await attempt(foreign)).toBe('403');
+		expect(await attempt(from('203.0.113.20'))).toBe('101');
+
+		// Accepted origins count, whatever the hook then answers.
+		const refusedByHook = { ...from('203.0.113.20'), cookie: 'token=reject' };
+		for (let i = 0; i < 9; i++) expect(await attempt(refusedByHook)).toBe('401');
+		expect(await attempt(refusedByHook)).toBe('429');
+		expect(await attempt(foreign)).toBe('403');
+	});
+
+	it('counts upgrades without an origin before the upgrade hook runs', async () => {
+		const headers = { 'x-forwarded-for': '203.0.113.30', cookie: 'token=reject' };
+		for (let i = 0; i < 10; i++) expect(await attempt(headers)).toBe('401');
+		expect(await attempt(headers)).toBe('429');
+	});
+
 	it('leaves siege after a rush while one connection still holds many topics', async () => {
 		const holder = await connectRealClient(server.wsUrl, { headers: from('203.0.113.1') });
 		const others = [];

@@ -2305,6 +2305,39 @@ if (WS_ENABLED) {
 			const directPeerTrusted = isTrustedProxyPeer(upgradeAddr.direct, upgradeAddr.effective);
 			const clientIp = resolveClientIp(upgradeAddr.effective, headers, upgradeAddr.direct);
 
+			// Origin validation - reject cross-origin WebSocket connections.
+			// Requests without an Origin header are also rejected unless the
+			// user supplied an upgrade hook that can authenticate non-browser
+			// clients itself. This stands before the limit per address, as at the
+			// auth preflight: a page of another site cannot choose its Origin, and
+			// its refused attempts must not spend the limit of everybody behind
+			// its visitor's address.
+			if (!isOriginAllowed(headers['origin'], headers, {
+				allowedOrigins,
+				hostHeader: host_header,
+				protocolHeader: protocol_header,
+				portHeader: port_header,
+				directPeerTrusted,
+				// The ORIGIN env (already parsed + URL-normalized for SSR) is
+				// the authoritative same-origin pin when set - the startup
+				// guard above counts it as a pin, so the check must compare
+				// against it rather than the attacker-controlled Host header.
+				pinnedOrigin: origin,
+				isTls: is_tls,
+				hasUpgradeHook: !!wsModule.upgrade
+			})) {
+				mUpgradeRejected?.inc({ reason: 'bad_origin' });
+				traceUpgradeRejection(req, headers, 'bad_origin', directPeerTrusted);
+				if (wsDebug) debugUpgradeRefused(resolveRequestId(headers['x-request-id']) || null, debugClientScope(clientIp), 403, 'bad_origin');
+				res.cork(() => {
+					res.writeStatus('403 Forbidden');
+					res.writeHeader('content-type', 'text/plain');
+					res.end('Origin not allowed');
+				});
+				releaseInFlight();
+				return;
+			}
+
 			// Rate limit upgrade requests per IP using a sliding window (0 =
 			// disabled), which stops a client doubling its effective rate by
 			// placing requests either side of a fixed-window boundary.
@@ -2390,36 +2423,6 @@ if (WS_ENABLED) {
 					}
 				}
 			};
-
-			// Origin validation - reject cross-origin WebSocket connections.
-			// Requests without an Origin header are also rejected unless the
-			// user supplied an upgrade hook that can authenticate non-browser
-			// clients itself.
-			if (!isOriginAllowed(headers['origin'], headers, {
-				allowedOrigins,
-				hostHeader: host_header,
-				protocolHeader: protocol_header,
-				portHeader: port_header,
-				directPeerTrusted,
-				// The ORIGIN env (already parsed + URL-normalized for SSR) is
-				// the authoritative same-origin pin when set - the startup
-				// guard above counts it as a pin, so the check must compare
-				// against it rather than the attacker-controlled Host header.
-				pinnedOrigin: origin,
-				isTls: is_tls,
-				hasUpgradeHook: !!wsModule.upgrade
-			})) {
-				mUpgradeRejected?.inc({ reason: 'bad_origin' });
-				traceUpgradeRejection(req, headers, 'bad_origin', directPeerTrusted);
-				if (wsDebug) debugUpgradeRefused(resolveRequestId(headers['x-request-id']) || null, debugClientScope(clientIp), 403, 'bad_origin');
-				res.cork(() => {
-					res.writeStatus('403 Forbidden');
-					res.writeHeader('content-type', 'text/plain');
-					res.end('Origin not allowed');
-				});
-				releaseInFlight();
-				return;
-			}
 
 			// Per-connection requestId stamped at upgrade time. Honours an
 			// X-Request-ID upgrade header if present, else generates a fresh
