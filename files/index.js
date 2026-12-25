@@ -273,7 +273,7 @@ if (is_primary) {
 
 	EXTRA_ENTRIES;
 
-	const { start, initialize, shutdown, drain, getDescriptor, relayPublish, relayPublishBatched } = await import('HANDLER');
+	const { start, initialize, shutdown, drain, closeSockets, getDescriptor, relayPublish, relayPublishBatched } = await import('HANDLER');
 
 	if (isMainThread) {
 		// Single-process mode (no clustering). Awaiting `start()` lets the
@@ -341,6 +341,13 @@ if (is_primary) {
 		// @ts-expect-error custom events cannot be typed
 		process.emit('sveltekit:shutdown', reason);
 		console.log(`${prefix}Shutdown complete.`);
+		if (!isMainThread) {
+			// Node aborts the whole process, and with it the answers of the other
+			// workers, when a thread ends around an open socket. The sockets are
+			// gone a turn after they were closed.
+			closeSockets();
+			await new Promise((resolve) => setTimeout(resolve, 0));
+		}
 		process.exit(0);
 	}
 

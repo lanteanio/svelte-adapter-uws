@@ -2007,8 +2007,10 @@ function endRest(res, body, state) {
 function endStaticBody(res, body) {
 	if (!res.tryEnd(body, body.byteLength)[1]) {
 		const state = { aborted: false, cancelResponse: null };
-		res.onAborted(() => { state.aborted = true; });
-		endRest(res, body, state);
+		res.onAborted(() => { state.aborted = true; state.cancelResponse?.(); });
+		// A graceful stop waits for the rest, as it does for rendered answers.
+		inFlightCount++;
+		endRest(res, body, state).then(requestDone);
 	}
 }
 
@@ -3103,6 +3105,7 @@ if (WS_ENABLED) {
 				platform: authPlatform
 			};
 
+			inFlightCount++;
 			Promise.resolve()
 				.then(() => wsModule.authenticate(event))
 				.then(async (result) => {
@@ -3159,7 +3162,7 @@ if (WS_ENABLED) {
 					console.error('[adapter-uws] authenticate error:', err);
 					if (!state.aborted) send500(res);
 				})
-				.finally(() => { releaseState(state); });
+				.finally(() => { releaseState(state); requestDone(); });
 		});
 
 		// Reject non-POST verbs on the auth path so GET/HEAD do not fall through
@@ -3781,13 +3784,16 @@ let drainResolvers = [];
 function requestDone() {
 	inFlightCount--;
 	if (inFlightCount === 0 && drainResolvers.length > 0) {
-		for (const resolve of drainResolvers) resolve();
+		// A turn later: an answer written while its request was being read leaves
+		// when that callback returns, and the caller exits the process.
+		for (const resolve of drainResolvers) setImmediate(resolve);
 		drainResolvers = [];
 	}
 }
 
 /**
- * Returns a promise that resolves when all in-flight SSR requests have completed.
+ * Returns a promise that resolves when every request in progress has its whole
+ * answer, or its client has left.
  * @returns {Promise<void>}
  */
 export function drain() {
@@ -3878,6 +3884,11 @@ export async function shutdown() {
 	for (const ws of wsConnections) {
 		ws.close(1001, 'Server shutting down');
 	}
+}
+
+/** Close every socket of this worker, once all answers are out. */
+export function closeSockets() {
+	app.close();
 }
 
 /**

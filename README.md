@@ -11,7 +11,7 @@ I've been loving Svelte and SvelteKit for a long time. I always wanted to expand
 - **In-memory static file cache** - assets loaded once at startup, served from RAM with precompressed brotli/gzip variants
 - **Dynamic response compression** - SSR HTML and API JSON compressed on the fly with brotli or gzip
 - **Backpressure handling** - streaming responses that won't blow up memory
-- **Graceful shutdown** - waits for in-flight requests before exiting
+- **Graceful shutdown** - waits for running requests and downloads before exiting
 - **Health check endpoint** - `/healthz` out of the box
 - **Zero-config WebSocket** - just set `websocket: true` and go
 
@@ -663,7 +663,7 @@ If you set `envPrefix: 'MY_APP_'` in the adapter config, all variables are prefi
 
 On `SIGTERM` or `SIGINT`, the server:
 1. Stops accepting new connections
-2. Waits for in-flight SSR requests to complete (up to `SHUTDOWN_TIMEOUT` seconds)
+2. Waits until running requests are answered and their answers delivered in full: pages, endpoints, streams, downloads of static files and the `authenticate` endpoint (up to `SHUTDOWN_TIMEOUT` seconds, so a slow download can take that long). A client that leaves during a download does not hold it up.
 3. Emits a `sveltekit:shutdown` event on `process` (for cleanup hooks like closing database connections)
 4. Exits
 

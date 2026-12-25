@@ -114,6 +114,68 @@ test.describe('answers larger than the socket takes at once', () => {
 		expect(summary('second', await second.rest(), 2)).toBe('second: 200 whole');
 	});
 
+	// Windows has no signal that lets a process stop itself in order.
+	test.describe('during a graceful stop', () => {
+		test.skip(process.platform === 'win32');
+
+		async function signalStop() {
+			server.child.kill('SIGTERM');
+			await expect.poll(() => server.output()).toMatch(/received SIGTERM, shutting down/i);
+		}
+
+		test('are delivered whole before the process exits', async () => {
+			const clients = [];
+			for (const [name, request] of Object.entries(largeAnswers())) {
+				clients.push([name, await slowClient(server.port, request)]);
+			}
+			await signalStop();
+			const outcomes = await Promise.all(clients.map(async ([name, client]) => summary(name, await client.rest())));
+			expect(outcomes).toEqual(clients.map(([name]) => `${name}: ${name === 'range' ? 206 : 200} whole`));
+			expect(await server.exited).toEqual({ code: 0, signal: null });
+		});
+
+		// A worker thread that ends around an open socket takes the others with it.
+		for (const CLUSTER_MODE of process.platform === 'linux' ? ['reuseport', 'acceptor'] : ['acceptor']) {
+			test(`are delivered whole with worker threads and idle connections (${CLUSTER_MODE})`, async () => {
+				await server.stop();
+				server = await startServer({ SHUTDOWN_TIMEOUT: '60', CLUSTER_WORKERS: '2', CLUSTER_MODE });
+				await expect.poll(() => server.output().match(/Worker thread \d+ (listening|registered)/g)?.length).toBe(2);
+				const idle = await Promise.all(Array.from({ length: 16 }, () =>
+					slowClient(server.port, 'GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n')));
+				const client = await slowClient(server.port, largeAnswers().file);
+				await signalStop();
+				await expect.poll(() => server.output()).toContain('Shutdown complete.');
+				expect(summary('file', await client.rest())).toBe('file: 200 whole');
+				expect(await server.exited).toEqual({ code: 0, signal: null });
+				for (const { socket } of idle) socket.destroy();
+			});
+		}
+
+		test('do not hold it up once the client has left', async () => {
+			const clients = [];
+			for (const request of Object.values(largeAnswers())) clients.push(await slowClient(server.port, request));
+			await signalStop();
+			for (const client of clients) client.socket.destroy();
+			const started = Date.now();
+			expect(await server.exited).toEqual({ code: 0, signal: null });
+			expect(Date.now() - started).toBeLessThan(20000);
+		});
+
+		test('go out for a request whose body ends meanwhile', async () => {
+			const socket = net.connect(server.port, '127.0.0.1');
+			let received = '';
+			socket.on('data', (part) => { received += part; });
+			socket.on('error', () => {});
+			const closed = new Promise((resolve) => socket.on('close', resolve));
+			await new Promise((resolve) => socket.write('POST /response/large HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4\r\n\r\nab', resolve));
+			await fetch(`http://127.0.0.1:${server.port}/healthz`);
+			await signalStop();
+			socket.write('cd');
+			await closed;
+			expect(received).toMatch(/^HTTP\/1\.1 200\b[^]*\r\n\r\nread 4$/);
+		});
+	});
+
 	test('leave requests sent ahead alone while the answers fit', async () => {
 		const client = await slowClient(server.port,
 			'GET /test.txt HTTP/1.1\r\nHost: localhost\r\n\r\n'.repeat(50) +

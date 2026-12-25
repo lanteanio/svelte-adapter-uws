@@ -30,7 +30,7 @@ export async function startServer(env = {}) {
 	await new Promise((resolve, reject) => {
 		const onData = (chunk) => {
 			output += chunk;
-			if (output.includes('Listening on')) resolve();
+			if (/listening on/i.test(output)) resolve();
 		};
 		child.stdout.on('data', onData);
 		child.stderr.on('data', onData);
