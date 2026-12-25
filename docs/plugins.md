@@ -1928,6 +1928,7 @@ const reply = {
     ? { pieces, format: 1, diff: authority.diff(topic, clientStateVector) }
     : authority.answerSync(topic, clientStateVector, connectionAcceptsCrdtV2(ws))),
   sv: authority.stateVector(topic), // so the client can upload what the SERVER lacks
+  maxUpdateBytes: 262_144, // the limit of the authority: a larger upload comes in parts
 };
 
 // Merge a new edit; duplicate or already-held state returns null.
@@ -1975,6 +1976,10 @@ they are gone. An edit of a nested type while the document is read-only is
 taken back in the same way. Read nested types from the facet again once
 `synced` is reported, the ones from before no longer belong to the document.
 Disable editing while `channel.readOnly` is true.
+
+What a client uploads after a sync can be larger than one update may be, for example after an hour without a connection. Name the limits of your server in the sync reply: `maxUpdateBytes` and `maxDocumentBytes` of the authority and `maxFrameBytes`, the `platform.maxPayloadLength`. The channel then sends such an upload in parts. After each part it calls `sync` again, and the `sv` of the reply decides what comes next. So answer a sync after the updates that came before it on the connection; a part that is missing in the reply goes up again a second later. A part consists of whole transactions, which means that the server, a check of yours and other people only see states that the user had. Edits made meanwhile wait and go along. Until the last part is sent `synced` is false, or `degraded` is true if the channel was in sync before. A server that has lost the document gets it back the same way.
+
+One transaction that is larger than an update, such as a large paste, is cut between its items, and a text or a row of values between two characters or values. Others can see it arrive in steps then. The channel does not cut a transaction that `maxDocumentBytes` has no room for, or one with a value that is too large by itself. After everything before it has arrived it hands that one to `sendUpdate` as it is, for your refusal. Without limits in the reply all goes up as one update.
 
 A transport may also supply `ingress`, the bind target of a `crdt.update:1` binary ingress binding, and `canSendBinaryUpdate(byteLength)`: the channel then sends each update the predicate allows as raw bytes over that binding and uses `sendUpdate` while the binding is not live or the predicate refuses. The server side decodes it with `decodeCrdtIngressUpdate` from `svelte-adapter-uws/plugins/crdt`; the decoded `bytes` is a view of the received frame, so copy it before keeping it past the ingress `route` call.
 

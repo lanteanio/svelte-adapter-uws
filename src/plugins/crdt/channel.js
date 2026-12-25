@@ -101,7 +101,7 @@ const PRESYNC_BUFFER_CAP = 256;
  */
 const KEPT_EDITS = 1024;
 const KEPT_EDIT_BYTES = 4096;
-const KEPT_BYTES = 8 * 1024 * 1024;
+const KEPT_BYTES = 8388608;
 
 const EMPTY_UPDATE = /* @__PURE__ */ Uint8Array.of(0, 0);
 

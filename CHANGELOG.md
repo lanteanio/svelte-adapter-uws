@@ -220,6 +220,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `svelte-adapter-uws/plugins/smooth/commands` exports `createCommandBundler` alone, to be
   loaded with `import()` by apps that decide at run time whether they send binary commands.
+- A CRDT channel sends edits that are too large for one update together in parts when
+  the sync reply names `maxUpdateBytes`. Before, a server refused all of them at once, so
+  a user could lose everything typed during an outage. One large paste goes up in parts
+  too. See [CRDT documents](./docs/plugins.md#crdt-documents-replicas-sync-persistence).
 - `authority.syncPieces(topic, stateVector)` says whether a client that holds nothing
   should build a CRDT document in pieces, because Yjs would take long to build it from
   one update. An application with its own transport puts the answer into the sync reply
