@@ -247,6 +247,49 @@ describe('browser wake reconnects', () => {
 		}
 	});
 
+	it.each([['pagehide', 'pageshow'], ['freeze', 'resume']])('charges a %s restore only when the page was suspended while disconnected', async (hide, show) => {
+		connect({ maxReconnectAttempts: 1 });
+		latest().open();
+
+		// A healthy suspension spends nothing: its restore can fail and still retry once.
+		event(hide); event(show);
+		expect(sockets()).toHaveLength(2);
+		latest().closed(1006);
+		expect(statuses.at(-1)).toBe('disconnected');
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(sockets()).toHaveLength(3);
+		latest().open();
+
+		// Suspended while the dropped socket is still closing: the restore is retry 1 of 1.
+		event('offline');
+		expect(latest().readyState).toBe(ControlledSocket.CLOSING);
+		event(hide); event(show);
+		expect(sockets()).toHaveLength(4);
+		latest().closed(1006);
+		expect(statuses.at(-1)).toBe('failed');
+		expect(failures.at(-1)?.class).toBe('EXHAUSTED');
+	});
+
+	it.each([0, 1])('spends no retry on a wake event from a status subscriber while it reconnects (%i left)', async budget => {
+		connect({ maxReconnectAttempts: budget });
+		latest().open();
+		connection.simulateOffline();
+		let fired = false;
+		const stop = connection.status.subscribe(status => {
+			if (status !== 'connecting' || fired) return;
+			fired = true;
+			event('online'); event('visibilitychange');
+		});
+		connection.resumeOnline();
+		stop();
+		expect(fired).toBe(true);
+		expect(sockets()).toHaveLength(2);
+		expect(statuses.at(-1)).toBe('connecting');
+		latest().closed(1006);
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(sockets()).toHaveLength(2 + budget);
+	});
+
 	it('does not retry a refused preflight when the page wakes', async () => {
 		globalThis.fetch = vi.fn(async () => ({ ok: false, status: 401 }));
 		connect({ auth: true, wakeJitterMs: 400 });

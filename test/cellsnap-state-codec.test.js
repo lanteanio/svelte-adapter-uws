@@ -581,3 +581,15 @@ it.each(['update', 'cell-batch'])('rejects trailing data before dispatching the 
 	expect(decodeCell(frame, 1, { decodeBinary })).not.toBeNull();
 	expect(reads).toBe(1);
 });
+
+it('can force a full stamp on one frame of a compact stream', () => {
+	const t = 1700000123456;
+	const frame = encodeCell('update', { key: 'p1', data: { x: 2, y: 3 }, t, fullT: true }, { fullTimestamp: false });
+	expect(frame[1] & CELL_FLAG_FULL_T).toBe(CELL_FLAG_FULL_T);
+	// Decodes exact timestamp regardless of refEpochMs!
+	expect(decodeCell(frame, 1, { refEpochMs: 0 })).toEqual({
+		event: 'update',
+		data: { key: 'p1', data: { x: 2, y: 3 } },
+		t
+	});
+});
