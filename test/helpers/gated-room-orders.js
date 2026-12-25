@@ -49,7 +49,14 @@ async function readRooms(client, topics) {
 /** What is wrong in the rooms of earlier orders, once every join that had to wait has come. */
 export async function brokenLater(client, topics) {
 	await new Promise((resolve) => setTimeout(resolve, 400));
-	return (await readRooms(client, topics)).broken;
+	let now = await readRooms(client, topics);
+	// A snapshot request that waited for its turn asks the hook only now. Left without an
+	// answer, its call would count for the tests that come after.
+	while (now.calls.length > 0) {
+		for (const call of now.calls) client.send({ type: 'gate', call: call.id, admit: true });
+		now = await readRooms(client, topics);
+	}
+	return now.broken;
 }
 
 /**
