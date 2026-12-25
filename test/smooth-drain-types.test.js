@@ -128,7 +128,7 @@ if (res.applied) {
 }
 const bytes: number | null = auth.documentBytes('doc');
 const err = new CrdtAuthorityError('ROOT_TYPES_LIMIT_EXCEEDED', 'too many roots', { limit: 1024, actual: 1025 });
-const errCode: 'DOCUMENT_TOO_LARGE' | 'ROOT_TYPES_LIMIT_EXCEEDED' | 'MALFORMED_UPDATE' = err.code;
+const errCode: 'DOCUMENT_TOO_LARGE' | 'ROOT_TYPES_LIMIT_EXCEEDED' | 'UPDATE_TOO_COMPLEX' | 'MALFORMED_UPDATE' = err.code;
 // @ts-expect-error source must be 'client' or 'cluster'.
 auth.admitUpdate('doc', new Uint8Array([0, 0]), { source: 'peer' });
 void budgetFlag; void rootLimitFlag; void samePosFlag; void bytes; void errCode;
