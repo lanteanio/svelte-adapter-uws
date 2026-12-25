@@ -1897,6 +1897,13 @@ function readBody(res, limit, state, contentLength) {
 				controller.error(new Error('Request aborted'));
 				return;
 			}
+			// uWS does not report the end of a body with "Content-Length: 0" when
+			// the request head arrived in more than one read. There is nothing to wait for.
+			if (contentLength === 0) {
+				done = true;
+				controller.close();
+				return;
+			}
 			// A client that goes away mid-body sends no last chunk, so a read in
 			// progress would wait forever - and the request with it. The abort
 			// ends the read instead.

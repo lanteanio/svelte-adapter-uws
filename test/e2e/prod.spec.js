@@ -624,6 +624,34 @@ test.describe('SSR response and abort paths (production)', () => {
 		}
 	});
 
+	// A head larger than one packet arrives in several reads, and uWS then does
+	// not report the end of an empty body.
+	test('a POST without a body is answered when its head arrives in two parts', async () => {
+		const id = nextId('empty');
+		for (const [request, answer] of [
+			['POST /response/large HTTP/1.1\r\nHost: localhost\r\n', '\r\n\r\nread 0'],
+			[`POST /__ws/auth HTTP/1.1\r\nHost: localhost\r\nX-Requested-With: XMLHttpRequest\r\nX-Probe-Id: ${id}\r\n`, '\r\n\r\n']
+		]) {
+			for (const length of ['Content-Length: 0\r\n', '']) {
+				const socket = net.connect(PORT, '127.0.0.1');
+				let received = '';
+				socket.on('data', (part) => { received += part; });
+				socket.on('error', () => {});
+				await new Promise((resolve) => socket.write(request, resolve));
+				await expectServing();
+				socket.write(length + '\r\n');
+				await expect.poll(() => received, { message: request + length }).toMatch(/^HTTP\/1\.1 20[04]\b/);
+				expect(received.endsWith(answer), received).toBe(true);
+				// The connection goes on with the next request.
+				received = '';
+				socket.write('POST /response/large HTTP/1.1\r\nHost: localhost\r\nContent-Length: 3\r\n\r\nabc');
+				await expect.poll(() => received).toContain('read 3');
+				socket.destroy();
+			}
+		}
+		expect(await probe(id)).toEqual(['entered', 'resolved:0', 'entered', 'resolved:0']);
+	});
+
 	// Without ORIGIN the base URL comes from the Host header. A Host that is
 	// not a URL authority is the client's fault: a 400, not a throw escaping
 	// the native route callback.

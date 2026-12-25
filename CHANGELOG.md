@@ -17,9 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The `ETag` of a static file comes from its content. It stays the same across builds and servers while the file does, and a changed file always gets a new one, also when the build gives every file the same date. Browsers fetch each file once more after the update.
 - `platform.unsubscribe()` removes the connection from the topic however it joined.
-- Files, pages and endpoint answers wait for the socket: what a client has not read yet stays in the server's own copy of the file, or in one copy of the answer, and the answer counts as open until all of it is out. A client that sends further requests on the same connection and does not read the answer in front of them is now disconnected. Browsers and proxies do not do that. A client of your own that does should wait for each answer, or repeat the request on a new connection.
+- Files, pages and endpoint answers go out as fast as the client takes them, and an answer stays open until the socket has all of it. A client that sends further requests on the same connection without reading the answer in front of them is now disconnected. Browsers and proxies do not do that. A client of your own that does should wait for each answer, or repeat the request on a new connection.
 - A graceful stop now waits until running downloads and pages have been delivered. It can take as long as the slowest of them, at most `SHUTDOWN_TIMEOUT` (30 seconds by default), so give the server at least that long before it is killed.
 - A stop with `CLUSTER_WORKERS` no longer aborts the process (exit code 134) when clients are still connected.
+- A POST without a body is answered even if its header arrives in several packets, as it does with a few cookies. An endpoint, a form action or an `authenticate` hook that read the body waited for an end that never came.
 - Static files are sent with one `Date` header instead of two. A 304 repeats the caching headers of the file and no longer says `Content-Length: 0`.
 
 ## [0.5.12] - 2026-10-23
