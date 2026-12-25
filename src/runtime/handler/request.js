@@ -315,7 +315,7 @@ export function handleRequest(res, req) {
 	// active requests.
 	const state = acquireState();
 	const controller = openRequestSignal();
-	state.signal = controller.signal;
+	state.signal = controller;
 	onHttpAborted(res, () => {
 		state.aborted = true;
 		state.body?.fail();

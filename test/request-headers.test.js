@@ -19,6 +19,7 @@
 
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { collectRequestHeaders, createRequest, declareSingleValuedProxyHeaders } from '../src/runtime/utils/request-headers.js';
+import { RequestAbort } from '../src/runtime/utils/request-signal.js';
 import { createClientIpResolver, createTrustedProxyMatcher } from '../src/runtime/utils/trusted-proxies.js';
 
 // The declared names are process state (the runtime declares them once at boot),
@@ -548,6 +549,13 @@ describe('createRequest', () => {
 				expect(cookie.split(';').map((pair) => pair.split('=')[0].trim()), name).not.toContain('__Host-sid');
 			}
 		}
+	});
+
+	it('keeps the abort of a request whose header value had to be converted', () => {
+		const abort = new RequestAbort();
+		const { headers, signal } = createRequest(url, { headers: { 'x-city': '\u0141\u00f3d\u017a' } }, abort);
+		abort.abort();
+		expect([signal.aborted, headers.get('x-city')]).toEqual([true, '\u00c5\u0081\u00c3\u00b3d\u00c5\u00ba']);
 	});
 
 	it('looks at no header value unless the constructor refused the request', () => {

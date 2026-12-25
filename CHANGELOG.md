@@ -315,6 +315,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Throttle, debounce, presence grace, cursor settling and the deadlines of closing
   sockets use one timer for all entries, no longer one for each entry. On the fake
   timers of a test each entry still has its own.
+- Rendered pages, endpoints and admin requests take less CPU time and memory:
+  `event.request.signal` is the signal of the Request itself and no longer
+  follows a second one. It now aborts too when the app kept only the signal.
 - `platform.request()` documents that a timeout of 500 ms or more may end up to
   250 ms late in production.
 - The cursor client's `move()` no longer reorders its list of recent topics on

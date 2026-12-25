@@ -1,4 +1,5 @@
 import { statePool, requestSignals } from './state.js';
+import { RequestAbort } from '../utils/request-signal.js';
 
 const STATE_POOL_MAX = 256;
 
@@ -22,7 +23,7 @@ export function acquireState() {
 	};
 }
 
-/** @param {{ aborted: boolean, responseStarted: boolean, closedByServer: boolean, bodyReceived: boolean, body: { release: () => void } | null, cancelResponse: (() => void) | null, signal: AbortSignal | null }} s */
+/** @param {{ aborted: boolean, responseStarted: boolean, closedByServer: boolean, bodyReceived: boolean, body: { release: () => void } | null, cancelResponse: (() => void) | null, signal: RequestAbort | null }} s */
 export function releaseState(s) {
 	// The signal and the body stream belong to the request that just finished;
 	// a pooled state must not keep either reachable. The body is detached
@@ -35,19 +36,19 @@ export function releaseState(s) {
 }
 
 /**
- * The AbortController an SSR or admin request's `request.signal` comes from,
- * registered while the request is in flight. It aborts when the client goes
+ * What ends an SSR or admin request's `request.signal`, registered while the
+ * request is in flight. It aborts when the client goes
  * away during GET or HEAD, before a request body arrives in full, or
  * when shutdown stops waiting for the request. An
  * application that awaits slow work can pass the signal on and stop with it.
  */
 export function openRequestSignal() {
-	const controller = new AbortController();
+	const controller = new RequestAbort();
 	requestSignals.add(controller);
 	return controller;
 }
 
-/** @param {AbortController} controller */
+/** @param {RequestAbort} controller */
 export function closeRequestSignal(controller) {
 	requestSignals.delete(controller);
 }
