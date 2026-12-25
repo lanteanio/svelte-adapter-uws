@@ -22,7 +22,7 @@ class ControlledSocket {
 	}
 	close() { this.readyState = 2; }
 	open() { this.readyState = 1; this.onmessage?.({ data: '{"type":"welcome","wireRevision":1,"sessionId":"test"}' }); }
-	closed(code = 1000) { this.readyState = 3; this.onclose?.({ code, reason: '' }); }
+	closed(code = 1000, reason = '') { this.readyState = 3; this.onclose?.({ code, reason }); }
 	receive(value) { this.onmessage?.({ data: JSON.stringify(value) }); }
 	frames() { return this.sent.map(value => typeof value === 'string' ? JSON.parse(value) : value); }
 }
@@ -228,6 +228,23 @@ describe('browser wake reconnects', () => {
 		event('freeze'); event('resume');
 		expect(sockets()).toHaveLength(1);
 		expect(failures.at(-1)?.class).toBe('EXHAUSTED');
+	});
+
+	it.each(['before', 'after'])('waits for the reason when the server hung up %s the first frame', when => {
+		for (const [code, cls] of [[4401, 'TERMINAL'], [1006, 'EXHAUSTED']]) {
+			connect({ maxReconnectAttempts: 0 });
+			const socket = latest();
+			if (when === 'after') socket.open();
+			// The close frame is in, the close event is not.
+			socket.readyState = ControlledSocket.CLOSING;
+			event('online'); event('visibilitychange');
+			expect(statuses.at(-1)).not.toBe('failed');
+
+			socket.closed(code, 'why');
+			expect(statuses.at(-1)).toBe('failed');
+			expect(failures.at(-1)).toMatchObject({ kind: 'ws-close', class: cls, code, reason: 'why' });
+			connection.close();
+		}
 	});
 
 	it('does not retry a refused preflight when the page wakes', async () => {

@@ -670,6 +670,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The client no longer reconnects without a pause when `maxReconnectInterval` or the delay
   a draining server asked for is above 24.8 days, the longest a browser timer can wait. It
   now waits that long.
+- With no reconnect attempt left, `failure` keeps the reason of a server that has just
+  closed the connection, for example code 4401. When the network or the tab came back
+  before the close event, it said `EXHAUSTED` without a code.
 - A replay buffer whose first row was sent before the publish threw no longer gives a later
   row the same epoch and number, when another row was published during that call. A client
   with the first row was told that it had everything. The same holds when the buffer
