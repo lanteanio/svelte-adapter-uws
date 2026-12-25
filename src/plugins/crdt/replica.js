@@ -230,6 +230,9 @@ const MAX_ANY_DEPTH = 512;
 function normalizeBoundedBytes(bytes, maxBytes) {
 	if (bytes instanceof Uint8Array) {
 		if (bytes.byteLength > maxBytes) return { ok: false, reason: 'too_large', length: bytes.byteLength };
+		// slice() of a Node Buffer is a view, and writing to it would change the
+		// caller's bytes. A plain Uint8Array of the same memory copies.
+		if (bytes.constructor !== Uint8Array) bytes = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 		return { ok: true, bytes };
 	}
 	if (!Array.isArray(bytes)) return { ok: false, reason: 'malformed' };
