@@ -1967,7 +1967,7 @@ const doc = new Y.Doc();
 applySyncAnswer(doc, reply, "server"); // like Y.applyUpdate, the last argument is the origin
 ```
 
-It reads `diff` in the `format` of the answer and builds the document from `pieces` where the answer has them, all in one transaction. The bytes can be a `Uint8Array` or the array of numbers that JSON makes of them. An answer without `diff` changes nothing. The document has to come from the yjs that the adapter uses, so the function throws when two versions of yjs are installed and `doc` is from the other one.
+It reads `diff` in the `format` of the answer and builds the document from `pieces` where the answer has them, all in one transaction. The bytes can be a `Uint8Array` or the array of numbers that JSON makes of them. An answer without `diff` changes nothing. To copy a document on the server, for a check of your own for example, ask for it without a state vector: `applySyncAnswer(doc, authority.answerSync(topic, null, false))`. The document has to come from the yjs that the adapter uses, so the function throws when two versions of yjs are installed and `doc` is from the other one.
 
 #### The client channel
 

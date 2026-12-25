@@ -261,6 +261,8 @@ it('answers in v1 while something waits, and for a document it does not hold', a
 	authority.applyUpdate('doc', Y.encodeStateAsUpdate(source, vector));
 	expect(authority.answerSync('doc', [0], true).format).toBe(2);
 	expect(authority.answerSync('other', [0], true)).toEqual({ format: 1, diff: null });
+	// Only a client asks with [0]. A copy made without a state vector stays v1.
+	expect(authority.answerSync('doc', null, true)).toEqual({ format: 1, diff: authority.diff('doc') });
 	authority.destroy();
 	for (const ws of [undefined, null, {}, { getUserData: () => ({}) }]) expect(connectionAcceptsCrdtV2(ws)).toBe(false);
 });
@@ -268,14 +270,16 @@ it('answers in v1 while something waits, and for a document it does not hold', a
 it('says nothing about pieces while something waits', async () => {
 	const book = guestbook();
 	const authority = await authorityWith(Y.encodeStateAsUpdate(book));
-	expect(authority.answerSync('doc', [0], true)).toMatchObject({ format: 1, pieces: Y.encodeStateVector(book) });
+	const vectors = [[0], null, undefined];
+	for (const vector of vectors) expect(authority.answerSync('doc', vector, true)).toMatchObject({ format: 1, pieces: Y.encodeStateVector(book) });
 	const vector = Y.encodeStateVector(book);
 	book.getText('text').insert(0, 'first');
 	const later = Y.encodeStateVector(book);
 	book.getText('text').insert(0, 'second');
 	expect(authority.admitUpdate('doc', Y.encodeStateAsUpdate(book, later)).ok).toBe(true);
 	expectV1(authority);
-	expect(authority.answerSync('doc', [0], true)).not.toHaveProperty('pieces');
+	for (const vector of vectors) expect(authority.answerSync('doc', vector, true)).not.toHaveProperty('pieces');
+	expect(authority.answerSync('doc', null, true).diff).toEqual(authority.diff('doc'));
 	authority.applyUpdate('doc', Y.encodeStateAsUpdate(book, vector));
 	expect(authority.answerSync('doc', [0], true)).toMatchObject({ format: 1, pieces: expect.any(Uint8Array) });
 	expect(authority.answerSync('doc', vector, true)).not.toHaveProperty('pieces');

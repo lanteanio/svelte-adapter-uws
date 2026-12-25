@@ -1919,9 +1919,11 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 					joiner.destroy();
 				}
 				// Only the first sync of a client that holds nothing comes in pieces.
-				for (const [topic, vector] of [['t', Y.encodeStateVector(whole)], ['t', null], ['other', [0]]]) {
+				for (const [topic, vector] of [['t', Y.encodeStateVector(whole)], ['other', [0]], ['other', null]]) {
 					expect(auth.answerSync(topic, vector, true)).not.toHaveProperty('pieces');
 				}
+				// Without a state vector it is the whole document as well.
+				expect(auth.answerSync('t', null, true)).toEqual(auth.answerSync('t', [0], true));
 				whole.destroy();
 				auth.destroy();
 			}

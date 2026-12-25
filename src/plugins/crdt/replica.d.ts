@@ -408,10 +408,11 @@ export interface CrdtAuthority {
 	 * Spread the result into the answer: the client needs `format` to read
 	 * `diff`.
 	 *
-	 * `pieces` is there for a document that Yjs takes long to build from one
-	 * update. A channel of `createCrdtChannel` then builds it in pieces, which
-	 * takes less long. A client that does not know the field applies `diff` as
-	 * it is and ends with the same document.
+	 * `pieces` is there for a whole document (state vector `[0]` or none) that
+	 * Yjs takes long to build from one update. A channel of `createCrdtChannel`
+	 * and `applySyncAnswer` then build it in pieces, which takes less long. A
+	 * client that does not know the field applies `diff` as it is and ends with
+	 * the same document.
 	 */
 	answerSync(
 		topic: string,
