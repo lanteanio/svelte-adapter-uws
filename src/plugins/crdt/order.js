@@ -1,13 +1,12 @@
 /**
  * The order in which a whole CRDT document is cheap to build, for the server
- * that loads it and for the client that gets it. No Node imports: the client
- * channel uses this too.
+ * that loads it and for the client that gets it, and for a client that sends a
+ * large upload in parts. No Node imports: the client channel uses this too.
  *
  * @module svelte-adapter-uws/plugins/crdt/order
  */
 
 import * as Y from 'yjs';
-import { writeUpdate } from './parts.js';
 
 /** Structs of several clients that go into one piece of such a build. Yjs takes its own order for them. */
 const ORDERED_PIECE_STRUCTS = 64;
@@ -57,7 +56,6 @@ export function orderedPieces(bytes, vector = null) {
 	const byClient = new Map();
 	/** What begins at or behind the vector. @type {Array<Y.Item | Y.GC>} */
 	const later = [];
-	let n = 0;
 	for (const st of decoded.structs) {
 		// A gap means that something waits, and a subdocument is made when it is read.
 		if (st instanceof Y.Skip || (st instanceof Y.Item && st.content instanceof Y.ContentDoc)) return null;
@@ -65,11 +63,43 @@ export function orderedPieces(bytes, vector = null) {
 			later.push(st);
 			continue;
 		}
-		n++;
 		const list = byClient.get(st.id.client);
 		if (list === undefined) byClient.set(st.id.client, [st]);
 		else list.push(st);
 	}
+	const order = inOrder(byClient);
+	if (order === null) return null;
+	const pieces = [];
+	/** @type {Array<Y.Item | Y.GC>} */
+	let piece = [];
+	let mixed = false;
+	const close = () => {
+		pieces.push(writeUpdate(piece, new Map()));
+		piece = [];
+		mixed = false;
+	};
+	for (const st of order) {
+		if (piece.length > 0 && piece[piece.length - 1].id.client !== st.id.client) {
+			if (piece.length >= ORDERED_PIECE_STRUCTS) close();
+			else mixed = true;
+		} else if (mixed && piece.length >= ORDERED_PIECE_STRUCTS) close();
+		piece.push(st);
+	}
+	if (piece.length > 0) close();
+	const deletes = decoded.ds.clients;
+	if (later.length > 0 || deletes.size > 0) pieces.push(writeUpdate(later, deletes));
+	return pieces;
+}
+
+/**
+ * Structs in the order that `orderedPieces` describes: none comes before one
+ * it needs.
+ * @param {Map<number, Array<Y.Item | Y.GC>>} byClient the structs of each client, in a row
+ * @returns {Array<Y.Item | Y.GC> | null} null when two need each other
+ */
+export function inOrder(byClient) {
+	let n = 0;
+	for (const list of byClient.values()) n += list.length;
 	/** @type {Map<Y.Item | Y.GC, number>} */
 	const indexOf = new Map();
 	/** The struct before each one of its client, or -1. */
@@ -146,28 +176,40 @@ export function orderedPieces(bytes, vector = null) {
 			stack.pop();
 		}
 	}
-	const order = Array.from({ length: n }, (_, i) => i).sort((a, b) =>
-		depth[a] - depth[b] || chain[a] - chain[b] || all[b].id.client - all[a].id.client || all[a].id.clock - all[b].id.clock);
-	const pieces = [];
-	/** @type {Array<Y.Item | Y.GC>} */
-	let piece = [];
-	let mixed = false;
-	const close = () => {
-		pieces.push(writeUpdate(piece, new Map()));
-		piece = [];
-		mixed = false;
-	};
-	for (const i of order) {
-		const st = all[i];
-		if (piece.length > 0 && piece[piece.length - 1].id.client !== st.id.client) {
-			if (piece.length >= ORDERED_PIECE_STRUCTS) close();
-			else mixed = true;
-		} else if (mixed && piece.length >= ORDERED_PIECE_STRUCTS) close();
-		piece.push(st);
-	}
-	if (piece.length > 0) close();
-	const deletes = decoded.ds.clients;
-	if (later.length > 0 || deletes.size > 0) pieces.push(writeUpdate(later, deletes));
-	return pieces;
+	return Array.from({ length: n }, (_, i) => i).sort((a, b) =>
+		depth[a] - depth[b] || chain[a] - chain[b] || all[b].id.client - all[a].id.client || all[a].id.clock - all[b].id.clock)
+		.map((i) => all[i]);
 }
 
+/**
+ * @param {Array<Y.Item | Y.GC>} structs those of each client in their order
+ * @param {Map<number, Array<{ clock: number, len: number }>>} deletes by client
+ * @returns {Uint8Array} a v1 update
+ */
+export function writeUpdate(structs, deletes) {
+	/** @type {Map<number, Array<Y.Item | Y.GC>>} */
+	const byClient = new Map();
+	for (const struct of structs) {
+		const row = byClient.get(struct.id.client);
+		if (row === undefined) byClient.set(struct.id.client, [struct]);
+		else row.push(struct);
+	}
+	const encoder = new Y.UpdateEncoderV1();
+	encoder.writeLen(byClient.size);
+	for (const [client, row] of [...byClient].sort((a, b) => b[0] - a[0])) {
+		encoder.writeLen(row.length);
+		encoder.writeClient(client);
+		encoder.writeLen(row[0].id.clock);
+		for (const struct of row) struct.write(encoder, 0);
+	}
+	encoder.writeLen(deletes.size);
+	for (const [client, ranges] of [...deletes].sort((a, b) => b[0] - a[0])) {
+		encoder.writeClient(client);
+		encoder.writeLen(ranges.length);
+		for (const { clock, len } of ranges) {
+			encoder.writeDsClock(clock);
+			encoder.writeDsLen(len);
+		}
+	}
+	return encoder.toUint8Array();
+}

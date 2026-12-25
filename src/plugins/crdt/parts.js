@@ -6,6 +6,7 @@
  */
 
 import * as Y from 'yjs';
+import { inOrder, writeUpdate } from './order.js';
 
 /** @typedef {Map<number, Array<{ clock: number, len: number }>>} Deletes by client, in the order of their clocks */
 /** @typedef {Y.Item | Y.GC} Struct */
@@ -65,39 +66,6 @@ export function lacks(update, clocks, known) {
 		(ds.clients.size > 0 && without(ds.clients, known()).size > 0);
 }
 
-/**
- * @param {Struct[]} structs those of each client in their order
- * @param {Deletes} deletes
- * @returns {Uint8Array} a v1 update
- */
-export function writeUpdate(structs, deletes) {
-	/** @type {Map<number, Struct[]>} */
-	const byClient = new Map();
-	for (const struct of structs) {
-		const row = byClient.get(struct.id.client);
-		if (row === undefined) byClient.set(struct.id.client, [struct]);
-		else row.push(struct);
-	}
-	const encoder = new Y.UpdateEncoderV1();
-	encoder.writeLen(byClient.size);
-	for (const [client, row] of [...byClient].sort((a, b) => b[0] - a[0])) {
-		encoder.writeLen(row.length);
-		encoder.writeClient(client);
-		encoder.writeLen(row[0].id.clock);
-		for (const struct of row) struct.write(encoder, 0);
-	}
-	encoder.writeLen(deletes.size);
-	for (const [client, ranges] of [...deletes].sort((a, b) => b[0] - a[0])) {
-		encoder.writeClient(client);
-		encoder.writeLen(ranges.length);
-		for (const { clock, len } of ranges) {
-			encoder.writeDsClock(clock);
-			encoder.writeDsLen(len);
-		}
-	}
-	return encoder.toUint8Array();
-}
-
 /** @param {Struct} struct */
 function sizeOf(struct) {
 	const encoder = new Y.UpdateEncoderV1();
@@ -107,43 +75,6 @@ function sizeOf(struct) {
 
 /** @param {Struct[]} row the structs of one client, without a gap */
 const endOf = (row) => row[row.length - 1].id.clock + row[row.length - 1].length;
-
-/**
- * Structs in an order in which none comes before one it needs.
- * @param {Map<number, Struct[]>} byClient the structs of each client, without a gap
- * @returns {Struct[] | null} null when two need each other
- */
-function inOrder(byClient) {
-	/** @type {Struct[]} */
-	const order = [];
-	/** How many of each client are in the order. @type {Map<number, number>} */
-	const taken = new Map();
-	/** @param {any} struct @returns {Y.ID | undefined} what it needs that is not in the order yet */
-	const lacking = ({ origin, rightOrigin, parent }) => [origin, rightOrigin, parent].find((id) => {
-		const row = id instanceof Y.ID ? byClient.get(id.client) : undefined;
-		const next = row?.[taken.get(id.client) ?? 0];
-		return next !== undefined && id.clock >= next.id.clock && id.clock < endOf(/** @type {Struct[]} */ (row));
-	});
-	for (const start of byClient.keys()) {
-		const waiting = [start];
-		while (waiting.length > 0) {
-			const client = waiting[waiting.length - 1], at = taken.get(client) ?? 0;
-			const struct = byClient.get(client)?.[at], first = struct && lacking(struct)?.client;
-			if (first !== undefined) {
-				if (waiting.includes(first)) return null;
-				waiting.push(first);
-				continue;
-			}
-			if (struct !== undefined) {
-				order.push(struct);
-				taken.set(client, at + 1);
-			}
-			// Back to the one that waits for this client, or on with this one.
-			if (struct === undefined || waiting.length > 1) waiting.pop();
-		}
-	}
-	return order;
-}
 
 /**
  * Cut a long text or a row of values in two.
@@ -170,7 +101,7 @@ function halve(struct, room) {
 
 /**
  * Cut an update into several that go in one after the other: first the deletes
- * of what is there already, then the structs, none before one it needs. Only a
+ * of what is there already, then the structs in the order of `inOrder`. Only a
  * struct that is too large for a part is cut itself, between two characters or
  * two values.
  * @param {Uint8Array} update a v1 update
