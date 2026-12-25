@@ -64,7 +64,7 @@ import {
 } from './codec.js';
 import { ROSTER_INTERVAL } from './roster.js';
 import { applyEvent, mergeOutput, sweepExpired, sweepRoster } from './decode.js';
-import { isLeaving, keepTap, releaseTap } from '../_shared/tap.js';
+import { askedOn, isLeaving, keepTap, releaseTap, tapAsked } from '../_shared/tap.js';
 
 // Opt this connection into binary cursor frames: advertise both the full-string
 // and the short-id dictionary capabilities in the `hello` frame and route
@@ -402,7 +402,7 @@ export function cursorStore(topic, options) {
 			sourceUnsub();
 			sourceUnsub = null;
 		}
-		const asked = stopAsking?.();
+		stopAsking?.();
 		stopAsking = null;
 		if (sweepTimer) {
 			clearIntervalTimer(sweepTimer);
@@ -415,7 +415,7 @@ export function cursorStore(topic, options) {
 			viewportPending.delete(topic);
 			try { forgetReportedViewport(clientConnection.get(), topic); } catch { /* not connected */ }
 			releaseMovedTopic(topic);
-			if (asked) releaseFeed(topic, asked, moveHolds.get(topic)?.self);
+			if (askedOn(cursorTopic)) releaseFeed(topic, undefined, moveHolds.get(topic)?.self);
 		}
 		state.rosterSeen.clear();
 		state.positionMap.clear();
@@ -467,20 +467,18 @@ export function cursorStore(topic, options) {
 }
 
 /**
- * What `move()` keeps per topic: its latest data, the turn it moved in and, on a
- * page without a reader of the topic, the connection it asked for it on.
- * @typedef {{ data: any, turn: number, asked: any }} MovedTopic
+ * What `move()` keeps per topic: its latest data and the turn it moved in.
+ * @typedef {{ data: any, turn: number }} MovedTopic
  */
 
 /**
  * Send `frame` for a topic on every open, once the server can admit it.
- * @param {{ topic: string }} frame
- * @param {() => void} [opened]
- * @returns {() => any} stops it, answers the connection it was last sent on
+ * @param {{ topic: string, feed?: boolean }} frame
+ * @param {(freshDial: boolean) => void} [opened]
+ * @returns {() => void} stops it
  */
 function askOnOpen(frame, opened) {
 	const { topic } = frame;
-	let asked = null;
 	let ackUnsub = null;
 	let previousStatus;
 	const statusUnsub = status.subscribe((s) => {
@@ -488,7 +486,7 @@ function askOnOpen(frame, opened) {
 		previousStatus = s;
 		if (s !== 'open') return;
 		const connection = clientConnection.get();
-		const ask = () => { if (connection.send(frame)) asked = connection; };
+		const ask = () => { if (connection.send(frame)) tapAsked((frame.feed === false ? MOVE_PREFIX : TOPIC_PREFIX) + topic, connection); };
 		ackUnsub?.();
 		// A guarded observer can ask once the base subscribe lands.
 		ackUnsub = connection._onSubscribeAck?.((ack) => {
@@ -499,19 +497,18 @@ function askOnOpen(frame, opened) {
 			}
 		}) ?? null;
 		if (!freshDial || !ackUnsub || !connection._hasWireTopic?.(topic) || managedTopics.has(topic)) ask();
-		opened?.();
+		opened?.(freshDial);
 	});
 	return () => {
 		statusUnsub();
 		ackUnsub?.();
-		return asked;
 	};
 }
 
 /**
  * Topics this page only moves on, because a worker reads their frames on its own
  * socket: how many canvases show them.
- * @type {Map<string, { refs: number, self: any, stop: () => any }>}
+ * @type {Map<string, { refs: number, self: any, stop: () => void }>}
  */
 const moveHolds = /* @__PURE__ */ new Map();
 
@@ -519,7 +516,8 @@ const moveHolds = /* @__PURE__ */ new Map();
  * Give back the frames of a topic that no store reads any more. A page that goes on
  * moving waits until the server has said that it takes moves without them: one that
  * does not know `feed` takes them only from a connection that gets the frames.
- * @param {string} topic @param {any} connection
+ * @param {string} topic
+ * @param {any} [connection] the one that got them, unless a store asked for them
  * @param {any} [self] the topic's `you` capture, when the page goes on moving
  */
 function releaseFeed(topic, connection, self) {
@@ -529,8 +527,9 @@ function releaseFeed(topic, connection, self) {
 }
 
 /** End what a request without frames got, on a server that knows it or not. */
-function releaseMoves(topic, connection, self) {
-	releaseTap(MOVE_PREFIX + topic, connection);
+function releaseMoves(topic, self) {
+	const connection = askedOn(MOVE_PREFIX + topic);
+	releaseTap(MOVE_PREFIX + topic);
 	if (!self.frameless) releaseFeed(topic, connection);
 }
 
@@ -547,9 +546,11 @@ export function holdMoves(topic) {
 		// What was there a moment ago may still have the frames to give back.
 		const feed = keepTap(TOPIC_PREFIX + topic) || self.onFrameless !== null;
 		// Every socket has to say it anew, and a new one has nothing to give back yet.
-		const stop = askOnOpen({ type: 'cursor-snapshot', topic, feed: false }, () => {
-			keepTap(TOPIC_PREFIX + topic);
+		// The page that a tab shows again still has what it had.
+		const stop = askOnOpen({ type: 'cursor-snapshot', topic, feed: false }, (freshDial) => {
 			self.frameless = false;
+			if (!freshDial) return;
+			keepTap(TOPIC_PREFIX + topic);
 			self.onFrameless = null;
 		});
 		moveHolds.set(topic, hold = { refs: 0, self, stop });
@@ -559,8 +560,8 @@ export function holdMoves(topic) {
 	return () => {
 		if (--hold.refs) return;
 		moveHolds.delete(topic);
-		const asked = hold.stop();
-		if (asked) releaseMoves(topic, asked, hold.self);
+		hold.stop();
+		releaseMoves(topic, hold.self);
 		releaseSelf(topic);
 	};
 }
@@ -596,7 +597,7 @@ export function releaseMovedTopic(topic) {
 	const moved = movedTopics.get(topic);
 	if (!moved) return;
 	movedTopics.delete(topic);
-	if (moved.asked && !moveHolds.has(topic)) releaseMoves(topic, moved.asked, selfChannels.get(topic));
+	if (askedOn(MOVE_PREFIX + topic) && !moveHolds.has(topic)) releaseMoves(topic, selfChannels.get(topic));
 	releaseSelf(topic);
 }
 
@@ -697,7 +698,7 @@ export function move(topic, data) {
 			for (const entry of movedTopics) if (entry[1].turn < oldest[1].turn) oldest = entry;
 			releaseMovedTopic(oldest[0]);
 		}
-		moved = { data, turn: 0, asked: null };
+		moved = { data, turn: 0 };
 		movedTopics.set(topic, moved);
 		acquireSelf(topic);
 	}
@@ -709,7 +710,7 @@ export function move(topic, data) {
 			self.frameless = false;
 			if (keepTap(TOPIC_PREFIX + topic)) releaseFeed(topic, queuedConn, self);
 			keepTap(MOVE_PREFIX + topic);
-			if (queuedConn.send({ type: 'cursor-snapshot', topic, feed: false })) moved.asked = queuedConn;
+			if (queuedConn.send({ type: 'cursor-snapshot', topic, feed: false })) tapAsked(MOVE_PREFIX + topic, queuedConn);
 		}
 		const byTopic = moveBindings.get(queuedConn);
 		if (!byTopic?.has(topic) && isPlainXY(data)) {

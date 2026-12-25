@@ -96,7 +96,7 @@ describe.each(surfaces)('leaving a page with an open socket on %s', (name, start
 	});
 
 	describe('with the bundled client', () => {
-		let client, cursors, users, sent, received, main, workers, knowsFeed;
+		let client, cursors, users, sent, received, main, workers, knowsFeed, tab;
 		beforeEach(async () => {
 			sent = []; received = []; workers = []; knowsFeed = true;
 			const { WebSocket } = await import('ws');
@@ -120,6 +120,7 @@ describe.each(surfaces)('leaving a page with an open socket on %s', (name, start
 				}
 			});
 			vi.stubGlobal('window', new EventTarget());
+			vi.stubGlobal('document', tab = Object.assign(new EventTarget(), { hidden: false }));
 			vi.stubGlobal('Worker', createWorkerClass(workers));
 			vi.stubGlobal('OffscreenCanvas', class {});
 			vi.resetModules();
@@ -334,6 +335,60 @@ describe.each(surfaces)('leaving a page with an open socket on %s', (name, start
 			unmount();
 			await wait(() => expect(peer.events(topic, 'remove')).toHaveLength(1));
 		}, 20_000);
+
+		// A store that is mounted in a hidden tab does not ask for its topic until
+		// the tab is shown, so it has to know that the page holds it already.
+		describe('in a hidden tab', () => {
+			const show = visible => {
+				tab.hidden = !visible;
+				tab.dispatchEvent(new Event('visibilitychange'));
+			};
+			/** Another user who sees the cursor of this page, which has `page` open. */
+			async function moving(topic) {
+				const peer = await watch(topic), page = open(topic);
+				await wait(() => {
+					cursors.move(topic, { x: 5, y: 5 });
+					expect(peer.events(topic, 'join')).toHaveLength(1);
+				});
+				return { peer, page };
+			}
+
+			it.each([
+				['is mounted again for a moment', async (page, topic) => {
+					page.leave();
+					await sleep(300);
+					show(false);
+					open(topic).leave();
+				}],
+				['is mounted twice and first loses the store that asked', async (page, topic) => {
+					show(false);
+					const second = open(topic, { maxAge: 60_000 });
+					page.leave();
+					second.leave();
+				}]
+			])('gives the topics of a page back that %s', async (_, leave) => {
+				const topic = newRoom(), { peer, page } = await moving(topic);
+				await leave(page, topic);
+				await wait(() => expect(released()).toEqual(['__cursor:' + topic, '__presence:' + topic]));
+				await wait(() => expect(peer.events(topic, 'remove')).toHaveLength(1));
+			}, 20_000);
+
+			it.each(['goes again', 'stays until the tab is shown'])('gives the frames back when a canvas follows the list and %s', async then => {
+				const topic = newRoom(), { peer, page } = await moving(topic);
+				page.leave();
+				await sleep(300);
+				show(false);
+				const unmount = mountCanvas(topic);
+				if (then === 'goes again') unmount();
+				else show(true);
+				await wait(() => expect(released()).toContain('__cursor:' + topic));
+				if (then !== 'goes again') {
+					expect(peer.events(topic, 'remove')).toEqual([]);
+					unmount();
+				}
+				await wait(() => expect(peer.events(topic, 'remove')).toHaveLength(1));
+			}, 20_000);
+		});
 	});
 });
 
