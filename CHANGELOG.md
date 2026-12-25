@@ -172,7 +172,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   after Yjs had cleaned up formatting in its replica.
 - CRDT containers nested thousands of levels deep could be added but not
   deleted again. A client's update with more than 512 levels is refused with
-  `UPDATE_TOO_COMPLEX`, and so is one that deletes more than 512 at once. Delete
+  `UPDATE_TOO_COMPLEX`, and so is one that deletes more than 512 at once. One that
+  waited for a missing update is left out if it would lie deeper. Delete
   containers that are stored deeper from the inside.
 - The reverse proxy run lines in the docs now set `ORIGIN`, `ADDRESS_HEADER`
   and `TRUSTED_PROXIES`. The earlier `HOST_HEADER` line let a visitor choose

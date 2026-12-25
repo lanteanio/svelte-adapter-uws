@@ -3529,7 +3529,9 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 		if (!res.ok && (repaired || parentInfo === null)) return null;
 		// A container that waits can fit with an update of somebody else, whose
 		// upload can also bring it along. Refusing that update would keep out all
-		// that person types from then on, so the container goes in empty.
+		// that person types from then on, so an empty struct takes its place. The
+		// same for one from another instance, where it may not have waited: how
+		// deep it lies never changes, so all instances leave out the same ones.
 		if (sized && st.isContentType && parentInfo !== null && depthIn(parentInfo.parentKey) >= maxDepth && (parked || waitsHere(st))) return null;
 		chargeItem(st, res, clock);
 		let { left } = res;
@@ -4326,7 +4328,10 @@ export function createCrdtAuthority(options = {}) {
 	/** @type {AdmissionLimits} */
 	const clientLimits = Object.freeze({ maxRootTypes, maxSubdocuments, maxSamePositionInserts, maxUpdateStructs, maxUpdateCopies, maxWaitingStructs: MAX_WAITING_STRUCTS, maxDepth: MAX_ANY_DEPTH });
 	/** @type {AdmissionLimits} */
-	const clusterLimits = Object.freeze({ maxRootTypes, maxSamePositionInserts: Infinity, maxUpdateStructs: Infinity, maxUpdateCopies: Infinity, maxDepth: Infinity });
+	const clusterLimits = Object.freeze({ maxRootTypes, maxSamePositionInserts: Infinity, maxUpdateStructs: Infinity, maxUpdateCopies: Infinity, maxDepth: MAX_ANY_DEPTH });
+	// A stored document can hold deeper containers, and stays whole on its way
+	// to an instance that has nothing of it.
+	const wholeLimits = Object.freeze({ ...clusterLimits, maxDepth: Infinity });
 	// A stricter budget for client updates must not close documents that open
 	// with the default one.
 	const maxBuildComparisons = Math.max(maxSamePositionInserts, DEFAULT_MAX_SAME_POSITION_INSERTS) * 64 * LOAD_COMPARISON_UPDATES;
@@ -5243,7 +5248,7 @@ export function createCrdtAuthority(options = {}) {
 		let built = null;
 		if (growth === 0) {
 			/** @type {ReturnType<typeof analyzeAndRepair> & { built?: Y.Doc | null }} */
-			const read = whole ? analyzeWhole(u8, rec.doc, clusterLimits, rec.knownRootTypes)
+			const read = whole ? analyzeWhole(u8, rec.doc, wholeLimits, rec.knownRootTypes)
 				: analyzeAndRepair(u8, rec.doc, source === 'client' ? clientLimits : clusterLimits, rec.knownRootTypes, source === 'cluster');
 			({ analysis, built = null } = read);
 			u8 = analysis.extraDeletes ? withDeletes(read.bytes, analysis.extraDeletes) : read.bytes;

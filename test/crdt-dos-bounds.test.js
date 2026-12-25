@@ -1743,6 +1743,33 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 			return { result, ms: performance.now() - started };
 		};
 
+		it('compares little for thousands of inserts at one place, when they arrive and when the document is opened', async () => {
+			// One letter at the start of the text by each of 3,000 people who see
+			// nothing of each other, three times, with ever higher client ids.
+			const people = 3000;
+			const inserts = (from) => rawUpdate((v, o) => {
+				v(people);
+				for (let i = people - 1; i >= 0; i--) { v(1); v(from + i); v(0); o.push(4, 1, 1, 116, 1, 120); }
+				v(0);
+			});
+			const auth = createCrdtAuthority();
+			await auth.acquire('t');
+			const viewer = new Y.Doc();
+			for (let k = 0; k < 3; k++) {
+				let result;
+				expect(compared(() => { result = auth.admitUpdate('t', inserts(1000 + k * people)); })).toBeLessThan(3 * people);
+				expect(result).toMatchObject({ applied: true });
+				expect(compared(() => Y.applyUpdate(viewer, result.bytes))).toBeLessThan(3 * people);
+			}
+			const stored = auth.diff('t');
+			auth.destroy();
+			const opened = createCrdtAuthority({ persist: { load: () => stored } });
+			expect(await comparedBy(() => opened.acquire('t'))).toBeLessThan(3 * people);
+			expect(Buffer.compare(opened.diff('t'), stored)).toBe(0);
+			expect(viewer.getText('t').length).toBe(3 * people);
+			opened.destroy();
+		});
+
 		it('refuses a stored document that Yjs would build with more comparisons than 256 client updates get, and answers at once from then on', async () => {
 			const stored = costly;
 			const errors = [];
@@ -2515,6 +2542,63 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 				});
 			});
 
+			/** Arrays inside each other by one client, the first one in `parent`. @param {number} client @param {number} levels @param {[number, number]} parent */
+			const row = (client, levels, parent) => {
+				const bytes = [];
+				const v = (n) => { for (; n > 127; n = Math.floor(n / 128)) bytes.push(128 | n % 128); bytes.push(n); };
+				[1, levels, client, 1].forEach(v);
+				for (let clock = 1; clock <= levels; clock++, parent = [client, clock - 1]) { bytes.push(7, 0); parent.forEach(v); bytes.push(0); }
+				bytes.push(0);
+				return Uint8Array.from(bytes);
+			};
+			/** What the first level of a row waits for: clock 0 of its client. @param {number} client */
+			const gapOf = (client) => {
+				const doc = new Y.Doc();
+				doc.clientID = client;
+				return captureUpdate(doc, () => doc.getText('gap').insert(0, 'a'));
+			};
+
+			it('adds none with row after row that waits, on one instance or between two', async () => {
+				await play((send, person, here) => {
+					send(chain(300));
+					send(captureUpdate(person, () => person.getText('t').insert(5, 'x')));
+					let parent = /** @type {[number, number]} */ ([900, 299]);
+					for (const client of [901, 902, 903]) {
+						expect(send(row(client, 400, parent))).toMatchObject({ applied: true });
+						expect(send(gapOf(client))).toMatchObject({ applied: true });
+						parent = [client, 400];
+					}
+					expect(shape(loaded(here.diff('doc')))).toEqual({ letters: 6, levels: 512, waits: false });
+				});
+
+				const [one, two] = [createCrdtAuthority(), createCrdtAuthority()];
+				try {
+					await Promise.all([one.acquire('doc'), two.acquire('doc')]);
+					const person = new Y.Doc();
+					person.clientID = 5;
+					for (const update of [captureUpdate(person, () => person.getText('t').insert(0, 'hello')), chain(300), captureUpdate(person, () => person.getText('t').insert(5, 'x'))]) {
+						two.admitUpdate('doc', one.admitUpdate('doc', update).bytes, { source: 'cluster' });
+					}
+					let parent = /** @type {[number, number]} */ ([900, 299]);
+					for (const client of [901, 902, 903]) {
+						// Each takes one of the two before it hears of the other.
+						const gap = one.admitUpdate('doc', gapOf(client));
+						const waits = two.admitUpdate('doc', row(client, 400, parent));
+						expect(two.admitUpdate('doc', gap.bytes, { source: 'cluster' })).toMatchObject({ applied: true });
+						expect(one.admitUpdate('doc', waits.bytes, { source: 'cluster' })).toMatchObject({ applied: true });
+						parent = [client, 400];
+					}
+					expect(two.diff('doc')).toEqual(one.diff('doc'));
+					const editor = loaded(one.diff('doc'));
+					expect(shape(editor)).toEqual({ letters: 6, levels: 512, waits: false });
+					const deletion = captureUpdate(editor, () => editor.getText('t').delete(0, 7));
+					for (const instance of [one, two]) expect(instance.admitUpdate('doc', deletion)).toMatchObject({ applied: true });
+				} finally {
+					one.destroy();
+					two.destroy();
+				}
+			});
+
 			it('still refuses a client that brings levels of its own below them', async () => {
 				await play((send, person, here) => {
 					send(chain(512));
@@ -2544,7 +2628,16 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 				const passing = new Y.Doc({ gc: false });
 				const brought = captureUpdate(passing, () => nest(passing, 600, passing.getMap('n')));
 				const dropped = captureUpdate(passing, () => passing.getMap('n').delete('k'));
-				expect(auth.admitUpdate('doc', Y.mergeUpdates([brought, dropped]), { source: 'cluster' })).toMatchObject({ ...refused, actual: 600 });
+				const both = Y.mergeUpdates([brought, dropped]);
+				const instance = createCrdtAuthority();
+				await instance.acquire('doc');
+				expect(instance.admitUpdate('doc', both, { source: 'cluster' })).toMatchObject({ ...refused, actual: 600 });
+				// Beside other content only 512 of them get in, and those can go.
+				const writer = new Y.Doc();
+				instance.admitUpdate('doc', captureUpdate(writer, () => writer.getText('t').insert(0, 'beside')));
+				expect(instance.admitUpdate('doc', both, { source: 'cluster' })).toMatchObject({ applied: true });
+				expect(editorOf(instance.diff('doc')).getMap('n').size).toBe(0);
+				instance.destroy();
 				expect(Buffer.compare(auth.diff('doc'), before)).toBe(0);
 
 				const patient = editorOf(before);
