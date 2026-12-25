@@ -778,7 +778,8 @@ export function createCrdtChannel(options) {
 					} catch { /* malformed server vector: skip the upload, stay correct */ }
 					// The answer holds all deletes of the server. It is empty when the
 					// request named the same ones.
-					const known = () => (diff?.length
+					let held;
+					const known = () => held ??= (diff?.length
 						? (reply.format === 2 ? Y.decodeUpdateV2 : Y.decodeUpdate)(diff)
 						: Y.decodeUpdate(diff && deletions && own ? own : EMPTY_UPDATE)).ds.clients;
 					// A state vector does not cover deletions, so `mine` always has all

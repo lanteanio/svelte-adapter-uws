@@ -481,6 +481,35 @@ describe('sync lifecycle', () => {
 		}
 	});
 
+	it('reads the deletes of an answer once, however many edits wait for it', async () => {
+		const reads = [];
+		for (const count of [1, 100]) {
+			const s = makeServer();
+			const { sync } = s.transport;
+			s.doc.getText('t').insert(0, 'ab'.repeat(500));
+			s.doc.transact(() => { for (let i = 400; i > 0; i--) s.doc.getText('t').delete(i * 2 - 1, 1); });
+			let read = 0;
+			s.transport.sync = async (sv) => {
+				const reply = await sync(sv), diff = Uint8Array.from(reply.diff), { length } = diff;
+				// Yjs asks for the length with every number it reads.
+				Object.defineProperty(diff, 'length', { get() { read++; return length; } });
+				return { ...reply, diff, maxUpdateBytes: 262144 };
+			};
+			const ch = createCrdtChannel({ transport: s.transport, reconcileIntervalMs: 0 });
+			await vi.waitFor(() => expect(ch.synced).toBe(true));
+			clientModule.connect().close();
+			for (let i = 0; i < count; i++) ch.text('t').delete(ch.text('t').length - 1, 1);
+			read = 0;
+			clientModule.connect();
+			await vi.waitFor(() => expect(ch.synced).toBe(true));
+			expect(s.doc.getText('t').toString()).toBe(ch.text('t').toString());
+			reads.push(read);
+			ch.destroy();
+		}
+		expect(reads[0]).toBeGreaterThan(400);
+		expect(reads[1]).toBeLessThan(reads[0] * 2);
+	});
+
 	it('heals pending and degraded state on refocus but skips a healthy exchange', async () => {
 		const { emit, restore } = mockPage();
 		clientModule.connect().close();
