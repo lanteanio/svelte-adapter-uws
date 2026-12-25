@@ -105,7 +105,7 @@ const MAX_SENT_WAITING_STRUCTS = 4 * MAX_WAITING_STRUCTS;
  * in the order its updates arrived in, so it can compare far more items for a
  * load than it did for all the updates together.
  */
-const LOAD_COMPARISON_UPDATES = 128;
+const LOAD_COMPARISON_UPDATES = 256;
 /** How many refused documents are remembered. */
 const MAX_REFUSED_BUILDS = 256;
 /**
