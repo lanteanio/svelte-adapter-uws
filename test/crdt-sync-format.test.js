@@ -284,13 +284,14 @@ it.each(serverSurfaces)('lets a channel build a document that takes Yjs long in 
 	/** What Yjs compares while this is counting: it puts every item it passes into two sets. */
 	const add = Set.prototype.add;
 	let compared = 0;
-	const count = (on) => { Set.prototype.add = on ? function (value) { if (value instanceof Y.Item) compared++; return add.call(this, value); } : add; };
+	const itemsOf = [Y.Item];
+	const count = (on) => { Set.prototype.add = on ? function (value) { if (itemsOf.some((Item) => value instanceof Item)) compared++; return add.call(this, value); } : add; };
 	count(true);
 	Y.applyUpdate(new Y.Doc(), authority.diff('doc', [0]));
 	count(false);
 	const asOne = compared / 2;
 	expect(asOne).toBeGreaterThan(1_000_000);
-	let connection, channel, old;
+	let connection, channel, old, write = true;
 	try {
 		vi.resetModules();
 		const client = await import('../src/client.js');
@@ -306,10 +307,11 @@ it.each(serverSurfaces)('lets a channel build a document that takes Yjs long in 
 		const answer = (ws, sv) => {
 			const { format, diff, pieces } = authority.answerSync('doc', sv, connectionAcceptsCrdtV2(ws));
 			sent.push(pieces);
-			return { topic: 'doc', access: { read: true, write: true }, format, diff: [...diff], ...(pieces && { pieces: [...pieces] }), sv: [...authority.stateVector('doc')] };
+			return { topic: 'doc', access: { read: true, write }, format, diff: [...diff], ...(pieces && { pieces: [...pieces] }), sv: [...authority.stateVector('doc')] };
 		};
 		compared = 0;
-		Set.prototype.add = function (value) { if (value instanceof Yc.Item || value instanceof Y.Item) compared++; return add.call(this, value); };
+		itemsOf.push(Yc.Item);
+		count(true);
 		channel = createCrdtChannel({ reconcileIntervalMs: 0, transport: {
 			sendUpdate: bytes => authority.applyUpdate('doc', bytes),
 			async sync(sv) {
@@ -329,6 +331,20 @@ it.each(serverSurfaces)('lets a channel build a document that takes Yjs long in 
 		expect(list.length).toBe(2970);
 		expect(list.toArray()).toEqual(book.getArray('a').toArray());
 		// The channel built it for less than a tenth of what one update takes.
+		expect(compared / 2).toBeLessThan(asOne / 10);
+
+		// The right to write ends after an edit. The whole document comes once
+		// more, and is built in pieces as well.
+		list.insert(0, 'mine');
+		await vi.waitFor(() => expect(Y.decodeStateVector(authority.stateVector('doc')).size).toBe(3001), 4000);
+		write = false;
+		compared = 0;
+		count(true);
+		channel.resync();
+		await vi.waitFor(() => expect([channel.readOnly, channel.synced]).toEqual([true, true]), 8000);
+		count(false);
+		expect(sent.at(-1)).toBeInstanceOf(Uint8Array);
+		expect(list.toArray()).toEqual(['mine', ...book.getArray('a').toArray()]);
 		expect(compared / 2).toBeLessThan(asOne / 10);
 
 		// A client that does not know the field gets one update and the same document.

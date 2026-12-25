@@ -398,18 +398,16 @@ export function createCrdtChannel(options) {
 
 	/**
 	 * Apply remote bytes; a malformed update drops without corrupting the doc.
-	 * `apply` reads their update format. `pieces` are the same bytes cut into
-	 * several v1 updates, which go in one after the other, in one transaction.
+	 * `apply` reads their update format.
 	 */
-	function applyRemote(u8, apply = Y.applyUpdate, pieces = null) {
+	function applyRemote(u8, apply = Y.applyUpdate) {
 		if (u8.length === 0) return; // an empty diff carries nothing
 		if (replacing()) return bufferFrame(wireTopic, u8);
 		const events = access?.write === false ? cleanupEvents : [];
 		applying = true;
 		for (const [name, mark] of events) doc.on(name, mark);
 		try {
-			if (pieces === null) apply(doc, u8, REMOTE_ORIGIN);
-			else Y.transact(doc, () => { for (const piece of pieces) Y.applyUpdate(doc, piece, REMOTE_ORIGIN); }, REMOTE_ORIGIN, false);
+			apply(doc, u8, REMOTE_ORIGIN);
 		} catch {
 			return; // drop; the pending-structs detector or next sync reconciles
 		} finally {
@@ -726,7 +724,17 @@ export function createCrdtChannel(options) {
 					bindTap();
 					if (destroyed) return;
 				}
-				const apply = reply.format === 2 ? Y.applyUpdateV2 : Y.applyUpdate;
+				let apply = reply.format === 2 ? Y.applyUpdateV2 : Y.applyUpdate;
+				// The server found that Yjs takes long to build this document from
+				// one update, and less long from the pieces up to this state
+				// vector. Only a server can tell: it counts both.
+				const upTo = reply.format === 2 ? null : toBytes(reply.pieces);
+				const pieces = diff && upTo && orderedPieces(diff, upTo);
+				if (pieces) {
+					apply = (to, _diff, origin) => {
+						Y.transact(to, () => { for (const piece of pieces) Y.applyUpdate(to, piece, origin); }, origin, false);
+					};
+				}
 				let before = new Set();
 				// Frames that wait or are buffered can be from a server that has lost
 				// them since.
@@ -766,11 +774,7 @@ export function createCrdtChannel(options) {
 					checkPending();
 				} else if (diff !== null) {
 					before = gaps();
-					// The server found that Yjs takes long to build this document
-					// from one update, and less long from the pieces up to this
-					// state vector. Only a server can tell: it counts both.
-					const upTo = reply.format === 2 ? null : toBytes(reply.pieces);
-					applyRemote(diff, apply, upTo === null ? null : orderedPieces(diff, upTo));
+					applyRemote(diff, apply);
 					if (destroyed) return;
 				}
 				if (diff !== null) {
