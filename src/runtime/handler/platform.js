@@ -2297,7 +2297,7 @@ export const platform = {
 		if (!pending.has(key)) {
 			detachName(key);
 			if (pending.size >= MAX_COALESCED_KEYS_PER_CONNECTION) {
-				pending.delete(pending.keys().next().value);
+				pending.dropOldest();
 				skippedEvents.lost(ws, userData);
 			}
 		}

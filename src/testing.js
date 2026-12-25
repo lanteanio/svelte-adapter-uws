@@ -1048,7 +1048,7 @@ export async function createTestServer(input = {}) {
 		const pending = userData[WS_COALESCED];
 		if (!pending) return;
 		// Any flush ends the wait, an empty one too (see production).
-		pending.awaitingDrain = false;
+		pending.startFlush();
 		if (pending.size === 0) return;
 		let callerError = null;
 		let pressured = false;
@@ -3231,7 +3231,7 @@ export async function createTestServer(input = {}) {
 				userData[WS_COALESCED] = pending;
 			}
 			if (pending.size >= MAX_COALESCED_KEYS_PER_CONNECTION && !pending.has(key)) {
-				pending.delete(pending.keys().next().value);
+				pending.dropOldest();
 				skippedEvents.lost(ws, userData);
 			}
 			const entry = { topic, event, data, prefix };
