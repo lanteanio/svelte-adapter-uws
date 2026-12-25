@@ -1286,6 +1286,10 @@ describe('a nat64Prefix that cannot be read', () => {
 		expect(checkUrl('http://[64:ff9b::a9fe:a9fe]/', options)).toEqual({ safe: false, reason: 'metadata' });
 		expect(checkUrl('http://127.0.0.1/', options)).toEqual({ safe: false, reason: 'loopback' });
 		expect(checkUrl('ftp://example.com/', options)).toEqual({ safe: false, reason: 'bad-scheme' });
+		expect(checkUrl('http://user:pw@example.com/', options)).toEqual({ safe: false, reason: 'userinfo' });
+		const listed = { ...options, mode: /** @type {const} */ ('allowlist'), allow: ['example.com'] };
+		expect(checkUrl('https://other.example/', listed)).toEqual({ safe: false, reason: 'not-allowlisted' });
+		expect(checkUrl('https://example.com/', listed)).toEqual({ safe: false, reason: 'invalid-nat64-prefix' });
 		expect(classifyAddress('10.0.0.1', options)).toBe('rfc1918');
 		expect(classifyAddress('example.com', options)).toBe('not-an-ip');
 		expect(checkUrl('https://example.com/', { ...options, mode: 'off' })).toEqual({ safe: true });
