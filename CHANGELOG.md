@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   /64 now shares a budget. See
   [IPv6 visitors](./docs/plugins.md#ipv6-visitors) for limits that need another
   key.
+- A client can no longer keep the server busy by leaving and joining a large
+  presence room in turn. `snapshotRateLimit` now also paces the joins of
+  `presence.hooks.subscribe`: a second join of a topic within 250 ms
+  [waits for that time](./docs/plugins.md#repeated-joins).
 - Every way to publish now reaches exactly the connections that are on the
   topic, however they joined or left it, on all three servers.
   See [the socket methods](./docs/hooks.md).

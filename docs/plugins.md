@@ -615,7 +615,7 @@ export const { subscribe, unsubscribe, message, close } = presence.hooks;
 
 With this `upgrade` hook, grant each regular topic with `platform.subscribe(ws, topic)` or use an application hook as below. The presence hook alone does not authorize ordinary client joins. See [wire-subscribe authorization](./hooks.md#wire-subscribe-authorization).
 
-For authorized joins, `subscribe` calls `join()` for regular topics and sends the current presence snapshot for `__presence:*` topics, `message` answers the client's reconnect/late-join snapshot request (so a reconnecting client re-binds its roster instead of waiting for the next diff), `close` calls `leave()`. Wire `message` in - omitting it leaves board-scoped presence stale across reconnects. If you need custom logic (auth gating, topic filtering), wrap the hook:
+For authorized joins, `subscribe` calls `join()` for regular topics (a second join of a topic can [wait a moment](#repeated-joins)) and sends the current presence snapshot for `__presence:*` topics, `message` answers the client's reconnect/late-join snapshot request (so a reconnecting client re-binds its roster instead of waiting for the next diff), `close` calls `leave()`. Wire `message` in - omitting it leaves board-scoped presence stale across reconnects. If you need custom logic (auth gating, topic filtering), wrap the hook:
 
 ```js
 export function subscribe(ws, topic, ctx) {
@@ -643,6 +643,10 @@ A deployment with public topics can serve unheld observers when it exports no su
 The result of `select` must have a JSON form. A join whose data holds a BigInt, a cycle or a `toJSON` that throws is refused on its own: `join()` throws a `TypeError` that names the field, the bundled subscribe hook answers `INTERNAL_ERROR`, and the other members are not affected. Convert such values, for example `dbId: String(u.dbId)`.
 
 Presence options follow the [option rules](#option-rules): `binary` must be a boolean, `transient` and `clientUpdateFields` must be arrays of strings, `select` must be a function when given, and `heartbeat`, `topicThrottle` and `grace` stop at the 2147483647 ms timer ceiling.
+
+#### Repeated joins
+
+Every join sends the whole roster to the client and tells every member, so `snapshotRateLimit` also paces the joins of `presence.hooks.subscribe`. They have a budget of their own with the same settings, and its burst is at least `maxTopicsPerConnection` (100), so a page or a reconnect joins all its topics at once. A client that leaves a topic and joins it again within 250 ms joins when that time is over: its subscription works at once, but the roster arrives and other members see it up to 250 ms later. When it leaves before that, nobody hears of the second join. A direct `presence.join()` is not paced, so a `subscribe` hook of your own should call `presence.hooks.subscribe(ws, topic, ctx)` instead.
 
 #### Binary wire mode
 
@@ -710,7 +714,7 @@ const presence = createPresence({
 });
 
 presence.hooks; // ready-made { subscribe, unsubscribe, close } hooks
-presence.join(ws, topic, platform); // add user to topic (call from subscribe hook)
+presence.join(ws, topic, platform); // add user to topic now, without the limit on repeated joins
 presence.leave(ws, platform); // remove from all topics (call from close hook)
 presence.releaseHeld(topic, key); // end one local grace-held membership
 presence.sync(ws, topic, platform); // send snapshot without joining (for observers)
