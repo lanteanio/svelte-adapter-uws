@@ -2193,18 +2193,21 @@ function defineHookRuns() {
 }
 
 /**
- * Run a subscribe hook inside {@link hookRuns}.
- * @template T
+ * Call a subscribe hook inside {@link hookRuns}. It is given the parts of the call: a
+ * closure would cost every subscribe an allocation, also those that nobody follows.
+ * @param {any} receiver
+ * @param {Function} hook
  * @param {any} ws
- * @param {string[]} topics - as the hook sees them
- * @param {string[]} wireTopics - the names under which their subscribes wait
- * @param {() => T} hook
- * @returns {T}
+ * @param {string | string[]} asked - the topic or the topics, as the hook sees them
+ * @param {{ wireTopic?: string, wireTopics?: string[] }} ctx - with the names under which
+ * their subscribes wait
+ * @returns {any}
  */
-export function followHook(ws, topics, wireTopics, hook) {
+export function followHook(receiver, hook, ws, asked, ctx) {
 	const pending = ws.getUserData()[WS_PENDING_SUBSCRIBES];
 	// A check that server code makes, on a connection that has subscribed nothing yet.
-	if (pending === undefined) return hook();
+	if (pending === undefined) return hook.call(receiver, ws, asked, ctx);
+	const [topics, wireTopics] = typeof asked === 'string' ? [[asked], [ctx.wireTopic]] : [asked, ctx.wireTopics ?? asked];
 	const outer = hookRuns.storage.getStore();
 	const subscribes = new Map(outer?.pending === pending ? outer.subscribes : undefined);
 	for (let i = 0; i < topics.length; i++) {
@@ -2214,7 +2217,7 @@ export function followHook(ws, topics, wireTopics, hook) {
 		const subscribe = { entry, token: entry.newest, certain: true };
 		subscribes.set(topics[i], subscribe).set(wireTopics[i], subscribe);
 	}
-	return hookRuns.storage.run({ pending, subscribes }, hook);
+	return hookRuns.storage.run({ pending, subscribes }, () => hook.call(receiver, ws, asked, ctx));
 }
 
 /**

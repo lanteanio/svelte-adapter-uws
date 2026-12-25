@@ -68,7 +68,7 @@ export async function runSubscribeHook(receiver, hooks, ws, topic, wireTopic, au
 		const ctx = { platform: subscribeHookPlatform(ws, ws.getUserData()[WS_PLATFORM], wireTopic), wireTopic, authorizationOnly };
 		const answer = await (hookRuns.storage === null || authorizationOnly
 			? hook.call(receiver, ws, topic, ctx)
-			: followHook(ws, [topic], [wireTopic], () => hook.call(receiver, ws, topic, ctx)));
+			: followHook(receiver, hook, ws, topic, ctx));
 		const verdict = readVerdict(answer);
 		if (verdict !== undefined) return verdict;
 		reportUnreadableSubscribeAnswer('subscribe', hook, `It returned ${kindOf(answer)}. ${VERDICTS}`);
@@ -102,7 +102,7 @@ export async function runSubscribeBatchHook(receiver, hooks, ws, topics, wireTop
 		// A copy, because a hook may empty the array it is given before it fails.
 		answer = await (hookRuns.storage === null || authorizationOnly
 			? hook.call(receiver, ws, topics.slice(), ctx)
-			: followHook(ws, topics, wireTopics ?? topics, () => hook.call(receiver, ws, topics.slice(), ctx)));
+			: followHook(receiver, hook, ws, topics.slice(), ctx));
 	} catch (err) {
 		reportSubscribeBatchHookError(err);
 		return denyAll(topics);
