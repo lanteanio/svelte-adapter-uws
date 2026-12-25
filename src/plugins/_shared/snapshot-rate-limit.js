@@ -10,22 +10,24 @@ export const SNAPSHOT_RATE_LIMIT_KEYS = new Set(['cooldownMs', 'burst', 'refillP
  * Serve the first request immediately and keep one trailing request per topic.
  * The caller waits inside the normal subscription check, so revoking the room or
  * its tap cancels the wait.
- * @param {'cursor' | 'presence'} label - also names the tap, `__{label}:{topic}`
+ * @param {'cursor' | 'presence' | 'group'} label - also names the tap, `__{label}:{topic}`
  * @param {boolean | { cooldownMs?: number, burst?: number, refillPerSec?: number }} [option]
  * @param {string} [second] - the prefix that tells a second kind of request for a
  * room from the first. Revoking the room cancels both.
+ * @param {number} [minBurst] - the burst is never smaller than this
  */
-export function createSnapshotRateLimit(label, option, second) {
+export function createSnapshotRateLimit(label, option, second, minBurst = 1) {
 	if (option === false) return null;
 	if (option !== undefined && option !== true && (!option || typeof option !== 'object' || Array.isArray(option))) {
 		throw new Error(`${label}: snapshotRateLimit must be a boolean or an object`);
 	}
 	const settings = option === true ? undefined : option;
 	const cooldownMs = settings?.cooldownMs ?? 250;
-	const burst = settings?.burst ?? 240;
+	let burst = settings?.burst ?? 240;
 	const refillPerSec = settings?.refillPerSec ?? 40;
 	assertTimerCeiling(`${label}: snapshotRateLimit.cooldownMs`, cooldownMs);
 	if (!Number.isSafeInteger(burst) || burst < 1) throw new Error(`${label}: snapshotRateLimit.burst must be a positive integer`);
+	burst = Math.max(burst, minBurst);
 	if (!Number.isFinite(refillPerSec) || refillPerSec <= 0) throw new Error(`${label}: snapshotRateLimit.refillPerSec must be a positive number`);
 
 	const capacity = Math.min(4096, Math.max(512, burst * 2));
@@ -111,13 +113,8 @@ export function createSnapshotRateLimit(label, option, second) {
 			const now = deadlineNow();
 			let bucket = sockets.get(ws);
 			if (!bucket) {
-				const created = bucket = { tokens: burst, at: now, topics: new Map(), waiting: null };
+				bucket = { tokens: burst, at: now, topics: new Map(), waiting: null, watched: false };
 				sockets.set(ws, bucket);
-				onPendingSubscribeRevoked(ws, queue, name => {
-					if (name.startsWith(tapPrefix)) return cancelTopic(created, name.slice(tapPrefix.length));
-					cancelTopic(created, name);
-					if (second !== undefined) cancelTopic(created, second + name);
-				});
 			}
 			// Overdue, or on another clock: a test ended its timers while a request waited.
 			const due = scheduled.get(bucket);
@@ -136,6 +133,15 @@ export function createSnapshotRateLimit(label, option, second) {
 			if (!wait) return null;
 			const waiting = bucket.waiting ??= new Map();
 			if (waiting.size === capacity) return 'RATE_LIMITED';
+			// Most connections never wait, so they do not pay for a listener.
+			if (!bucket.watched) {
+				bucket.watched = true;
+				onPendingSubscribeRevoked(ws, queue, name => {
+					if (name.startsWith(tapPrefix)) return cancelTopic(bucket, name.slice(tapPrefix.length));
+					cancelTopic(bucket, name);
+					if (second !== undefined) cancelTopic(bucket, second + name);
+				});
+			}
 			return new Promise(resolve => {
 				waiting.set(topic, resolve);
 				schedule(bucket, now, wait);

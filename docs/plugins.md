@@ -623,7 +623,7 @@ export const { subscribe, unsubscribe, message, close } = presence.hooks;
 
 With this `upgrade` hook, grant each regular topic with `platform.subscribe(ws, topic)` or use an application hook as below. The presence hook alone does not authorize ordinary client joins. See [wire-subscribe authorization](./hooks.md#wire-subscribe-authorization).
 
-For authorized joins, `subscribe` calls `join()` for regular topics and sends the current presence snapshot for `__presence:*` topics, `message` answers the client's reconnect/late-join snapshot request (so a reconnecting client re-binds its roster instead of waiting for the next diff), `close` calls `leave()`. Wire `message` in - omitting it leaves board-scoped presence stale across reconnects. If you need custom logic (auth gating, topic filtering), wrap the hook:
+For authorized joins, `subscribe` calls `join()` for regular topics (a second join of a topic can [wait a moment](#repeated-joins)) and sends the current presence snapshot for `__presence:*` topics, `message` answers the client's reconnect/late-join snapshot request (so a reconnecting client re-binds its roster instead of waiting for the next diff), `close` calls `leave()`. Wire `message` in - omitting it leaves board-scoped presence stale across reconnects. If you need custom logic (auth gating, topic filtering), wrap the hook:
 
 ```js
 export function subscribe(ws, topic, ctx) {
@@ -651,6 +651,10 @@ A deployment with public topics can serve unheld observers when it exports no su
 The result of `select` must have a JSON form. A join whose data holds a BigInt, a cycle or a `toJSON` that throws is refused on its own: `join()` throws a `TypeError` that names the field, the bundled subscribe hook answers `INTERNAL_ERROR`, and the other members are not affected. Convert such values, for example `dbId: String(u.dbId)`.
 
 Presence options follow the [option rules](#option-rules): `binary` must be a boolean, `transient` and `clientUpdateFields` must be arrays of strings, `select` must be a function when given, and `heartbeat`, `topicThrottle` and `grace` stop at the 2147483647 ms timer ceiling.
+
+#### Repeated joins
+
+Every join sends the whole roster to the client and tells every member, so `snapshotRateLimit` also paces the joins of `presence.hooks.subscribe`. They have a budget of their own with the same settings, and its burst is at least `maxTopicsPerConnection` (100), so a page or a reconnect joins all its topics at once. A client that leaves a topic and joins it again within 250 ms joins when that time is over: its subscription works at once, but the roster arrives and other members see it up to 250 ms later. When it leaves before that, nobody hears of the second join. A direct `presence.join()` is not paced, so a `subscribe` hook of your own should call `presence.hooks.subscribe(ws, topic, ctx)` instead.
 
 #### Binary wire mode
 
@@ -718,7 +722,7 @@ const presence = createPresence({
 });
 
 presence.hooks; // ready-made { subscribe, unsubscribe, close } hooks
-presence.join(ws, topic, platform); // add user to topic (call from subscribe hook)
+presence.join(ws, topic, platform); // add user to topic now, without the limit on repeated joins
 presence.leave(ws, platform); // remove from all topics (call from close hook)
 presence.releaseHeld(topic, key); // end one local grace-held membership
 presence.sync(ws, topic, platform); // send snapshot without joining (for observers)
@@ -1108,6 +1112,15 @@ export function message(ws, { data, platform }) {
 | `onEvict`        | -           | `({ key, banned }) => void`, called once per eviction, after the call that triggered it has finished deciding. `key` is the stored bucket name: the key, or `'\0' + tenantId + '\0' + key` when it is tenant-scoped (the tenant id alone under `budget: 'tenant'`). A key starting with a NUL appears with two more NULs in front, the no-key bucket as a lone `'\0'` and a `'connection'` bucket as `'\0\0conn:<n>'`, so no two buckets share a name whatever the keys are. `banned: true` means every sampled candidate was still serving a ban, so enforcement state had to be dropped - alert on it: the cap is too small for the number of bans in flight                                                                                                                                                                                                               |
 
 With `keyBy: 'ip'` (default), the limiter reads `userData.remoteAddress`, `.ip`, or `.address`. With `keyBy: 'connection'`, each WebSocket gets its own bucket. Pass a function for custom grouping (e.g. by user ID or room).
+
+#### IPv6 visitors
+
+With `keyBy: 'ip'` a visitor with IPv6 is counted by network, as in the adapter's built-in limits: a global address by its /64, a 6to4 address by its /48. One home line, phone or server holds all of those addresses, so a limit per address would hold nobody back. IPv4, IPv4-mapped, NAT64, Teredo and link-local addresses keep a budget each. `reset`, `ban` and `unban` apply the same rule, so `ban(address)` bans the network.
+
+- **Many people in one network.** An office or campus often has one /64 and then shares a budget and a ban, as it does behind one IPv4 address. Count signed-in users by their id, or go back to single addresses on a network you trust with `keyBy: (ws) => ws.getUserData().remoteAddress`.
+- **One person with many networks.** Some providers hand a customer a /56 or a /48, which the address does not show. Give a login a limit per account as well.
+- **Keys you build yourself.** The result of a `keyBy` function is used as it is, and so is text around an address such as `'login:' + address`: an IPv6 visitor gets a new budget with every address. Use a separate limiter with `keyBy: 'ip'` instead.
+- **Explicit keys that are not addresses.** On a limiter with `keyBy: 'ip'`, a key that reads like an IPv6 address is cut as well, for example `feed::42` or `aa:bb:cc:dd:ee:ff:00:11`. Pass a `keyBy` function to a limiter that counts such keys.
 
 Rate limit options follow the [option rules](#option-rules); `blockDuration`, `keyBy`, `tenant` and `budget` take their defaults for `null`.
 
@@ -2423,7 +2436,9 @@ The client store exposes two reactive values: the main store for events (`$lobby
 
 The first reader of `group('lobby')` subscribes to `__group:lobby`, which joins the group through the `subscribe` hook, and a reconnect joins again. When the last reader goes away, the client unsubscribes and the `unsubscribe` hook leaves the group. A refused join appears in the `denials` store.
 
-A group your server code joins itself, with `lobby.join(ws, platform)` in `open` or in the hook for another topic, stays joined until your code calls `lobby.leave()` or the connection closes: components can mount and unmount `group('lobby')` freely, and no refusal is reported for it. This also holds when the page was in the group first: your join takes the membership over. Pass a role to change the one the member has: `onJoin` decides, the member keeps its place, and the others see a `leave` and a `join`. Let your `subscribe` hook call `lobby.hooks.subscribe` for the group topic there too: it sends the member list again to a component that mounts later.
+A group your server code joins itself, with `lobby.join(ws, platform)` in `open` or in the hook for another topic, stays joined until your code calls `lobby.leave()` or the connection closes: components can mount and unmount `group('lobby')` freely, and no refusal is reported for it. This also holds when the page was in the group first: your join takes the membership over. Pass a role to change the one the member has: `onJoin` decides, the member keeps its place, and the others see a `leave` and a `join`. Let your `subscribe` hook call `lobby.hooks.subscribe` for the group topic there too: it sends the member list again to a component that mounts later. Return what it returns.
+
+A page that subscribes to the group again within 250 ms of its last join or member list gets the answer and the list when that time is over, and nobody hears of the join when it unsubscribes first. This keeps one client from filling the server with member lists. The first subscribe is never held back, and neither is a direct `lobby.join()`, so prefer `onJoin` and the ready-made hook to a join in a hook of your own.
 
 #### Server API
 

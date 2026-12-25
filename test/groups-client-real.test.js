@@ -1,6 +1,8 @@
 // The bundled group() client against every server surface: it joins a group whose
 // hook decides on the subscribe frame, and it leaves alone a group that server
 // code joined.
+import { once } from 'node:events';
+import { WebSocket } from 'ws';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as handler from './fixture/src/hooks.ws.group-client.js';
 import * as batchHandler from './fixture/src/hooks.ws.group-client-batch.js';
@@ -97,6 +99,30 @@ describe.each(surfaces('groupclient', handler))('group() on %s', (_name, boot) =
 		await delivers('asked', page, 'back');
 	});
 
+	it('sends a page that keeps subscribing one member list per cooldown', async () => {
+		const { WebSocket } = await import('ws');
+		const socket = new WebSocket(server.wsUrl), frames = [];
+		socket.on('message', (raw) => frames.push(JSON.parse(raw.toString())));
+		await new Promise((resolve, reject) => { socket.on('open', resolve); socket.on('error', reject); });
+		const send = (type, ref) => socket.send(JSON.stringify({ type, topic: '__group:asked', ref }));
+		const lists = () => frames.filter((frame) => frame.topic === '__group:asked' && frame.event === 'members').length;
+		const allowed = () => 2 + Math.ceil((performance.now() - started) / 250);
+		const started = performance.now();
+		try {
+			send('subscribe', 0);
+			await expect.poll(lists).toBe(1);
+			for (let ref = 1; ref <= 300; ref++) send('subscribe', ref);
+			await expect.poll(lists, { timeout: 3000 }).toBeGreaterThan(1);
+			for (let ref = 301; ref <= 600; ref++) { send('unsubscribe'); send('subscribe', ref); }
+			await expect.poll(() => frames.some((frame) => frame.type === 'subscribed' && frame.ref === 600), { timeout: 3000 }).toBe(true);
+			expect(lists()).toBeLessThanOrEqual(allowed());
+			expect(state.asked.count()).toBe(1);
+		} finally {
+			socket.close();
+		}
+		await expect.poll(() => state.asked.count()).toBe(0);
+	});
+
 	it('reports a refused join and stays empty', async () => {
 		state.admit = false;
 		const page = mount('asked');
@@ -158,6 +184,24 @@ describe.each(surfaces('groupclient', handler))('group() on %s', (_name, boot) =
 		expect([state.opened.count(), state.platform.subscribers('__group:opened')]).toEqual([1, 1]);
 		await delivers('opened', mount('opened'), 'later');
 		expect(denials).toEqual([]);
+	});
+
+	it('does not list a visitor who left while the hook waited', async () => {
+		const page = mount('asked');
+		await expect.poll(() => page.members.value).toEqual([{ role: 'member' }]);
+		const gate = Promise.withResolvers();
+		state.gate = gate.promise;
+		state.waiting = 0;
+		const visitor = new WebSocket(server.wsUrl);
+		await once(visitor, 'open');
+		visitor.send(JSON.stringify({ type: 'subscribe', topic: '__group:asked', ref: 1 }));
+		await expect.poll(() => state.waiting).toBe(1);
+		visitor.terminate();
+		await expect.poll(() => state.opened.count()).toBe(1);
+		gate.resolve();
+		await settled();
+		await delivers('asked', page, 'after');
+		expect(page.members.value).toEqual([{ role: 'member' }]);
 	});
 
 	it('keeps a join server code makes while the hook still refuses the page', async () => {

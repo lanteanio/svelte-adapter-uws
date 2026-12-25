@@ -80,6 +80,15 @@ export const WS_PENDING_SUBSCRIBES = Symbol.for('adapter-uws.ws.pending-subscrib
  */
 export const WS_PENDING_SUBSCRIBES_TOTAL = Symbol.for('adapter-uws.ws.pending-subscribes-total');
 
+/** Per-connection count of server-side checks and subscribes whose hook has not answered yet. */
+const WS_PENDING_CHECKS = Symbol.for('adapter-uws.ws.pending-checks');
+
+// Added to the count from the moment it reaches the limit until it is back at zero.
+const CHECKS_REFUSED = 2 ** 20;
+
+// A closed socket has no user data. Checks for all of them share one count.
+const CLOSED_CHECKS = { [WS_PENDING_CHECKS]: 0 };
+
 /** Per-connection listeners of {@link onPendingSubscribeRevoked}: owner -> listener. */
 const WS_REVOKED_PENDING = Symbol.for('adapter-uws.ws.revoked-pending');
 
@@ -112,6 +121,35 @@ export const WS_RESUME_OFFSETS = Symbol.for('adapter-uws.ws.resume-offsets');
  */
 export function pendingSubscribeTotal(ud) {
 	return ud[WS_PENDING_SUBSCRIBES_TOTAL] ?? 0;
+}
+
+/**
+ * Count a `platform.checkSubscribe` or `platform.subscribe` in before it runs the
+ * application's hook. A hook that asks about its own topic runs itself, and
+ * nothing else ends that. One that asks twice would start a new round after each
+ * answer, twice as many with every level, so once the limit is reached all are
+ * refused until those that run have answered.
+ *
+ * @param {any} ws
+ * @param {number} [pending] - subscribes of the connection in flight, held to the same limit
+ * @returns {any} what to hand to {@link endSubscribeCheck}, or null when refused
+ */
+export function beginSubscribeCheck(ws, pending = 0) {
+	let ud;
+	try { ud = ws.getUserData() ?? CLOSED_CHECKS; } catch { ud = CLOSED_CHECKS; }
+	const running = ud[WS_PENDING_CHECKS] ?? 0;
+	if (exceedsPendingSubscribeCap({ pending: Math.max(running, pending), max: MAX_PENDING_SUBSCRIBES_PER_CONNECTION })) {
+		// Without one that runs, nothing would end the refusal.
+		if (running > 0 && running < CHECKS_REFUSED) ud[WS_PENDING_CHECKS] = running + CHECKS_REFUSED;
+		return null;
+	}
+	ud[WS_PENDING_CHECKS] = running + 1;
+	return ud;
+}
+
+/** @param {any} counted - what {@link beginSubscribeCheck} returned */
+export function endSubscribeCheck(counted) {
+	if (--counted[WS_PENDING_CHECKS] === CHECKS_REFUSED) counted[WS_PENDING_CHECKS] = 0;
 }
 
 /**
@@ -2102,6 +2140,13 @@ export function markSideEffectHooks(hooks, names, options) {
  */
 export const WS_ATTRIBUTION = Symbol.for('adapter-uws.ws.attribution');
 
+/**
+ * The rate limit plugin's bucket name for the connection's address, as
+ * `{ address, key }`. Kept because parsing an IPv6 address costs far more than
+ * the rest of a `consume`. Undefined until a limiter with `keyBy: 'ip'` asks.
+ */
+export const WS_ADDRESS_KEY = Symbol.for('adapter-uws.ws.address-key');
+
 export const WS_COALESCED = Symbol.for('adapter-uws.ws.coalesced');
 export const WS_SESSION_ID = Symbol.for('adapter-uws.ws.session-id');
 export const WS_PENDING_REQUESTS = Symbol.for('adapter-uws.ws.pending-requests');
@@ -2247,11 +2292,13 @@ export const CONNECTION_SLOTS = Object.freeze([
 	WS_UPGRADE_STARTED,
 	WS_PENDING_SUBSCRIBES,
 	WS_PENDING_SUBSCRIBES_TOTAL,
+	WS_PENDING_CHECKS,
 	WS_REVOKED_PENDING,
 	WS_PENDING_RESUMES,
 	WS_RESUME_OFFSETS,
 	WS_PUBLISH_GRANT,
 	WS_ATTRIBUTION,
+	WS_ADDRESS_KEY,
 	WS_COALESCED,
 	WS_SESSION_ID,
 	WS_PENDING_REQUESTS,

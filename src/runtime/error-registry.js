@@ -75,6 +75,7 @@ export const ADAPTER_ERROR_IDS = Object.freeze({
 	SUBSCRIBE_OPEN: 'ADAPTER-ERR-SUBSCRIBE-OPEN',
 	SUBSCRIBE_UNGRANTED: 'ADAPTER-ERR-SUBSCRIBE-UNGRANTED',
 	SNAPSHOT_UNHELD: 'ADAPTER-ERR-SNAPSHOT-UNHELD',
+	SUBSCRIBE_HOOK_LOOP: 'ADAPTER-ERR-SUBSCRIBE-HOOK-LOOP',
 	CONNECTION_UNBOUNDED: 'ADAPTER-ERR-CONNECTION-UNBOUNDED',
 	DELIVERY_AUTHORIZATION_DENIED: 'ADAPTER-ERR-DELIVERY-AUTHORIZATION-DENIED',
 	DELIVERY_AUTHORIZATION_FAILED: 'ADAPTER-ERR-DELIVERY-AUTHORIZATION-FAILED',
@@ -893,6 +894,23 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		sources: Object.freeze(['src/runtime/utils/open-subscribe-notice.js']),
 		anchor: 'adapter-err-snapshot-unheld',
 		help: 'docs/errors.md#adapter-err-snapshot-unheld'
+	}),
+	Object.freeze({
+		id: ADAPTER_ERROR_IDS.SUBSCRIBE_HOOK_LOOP,
+		code: null,
+		event: 'runtime.subscription.hook-loop',
+		component: 'runtime.subscription',
+		severity: 'warn',
+		emission: 'direct',
+		problemPrefix: 'A connection has 4096 subscribe checks running at once, so further ones are refused with RATE_LIMITED until all of them have answered. A subscribe or subscribeBatch hook that calls platform.subscribe or platform.checkSubscribe for the topic it is deciding runs itself again. Return the decision from the hook instead.',
+		messagePrefix: direct('runtime.subscription', 'runtime.subscription.hook-loop', 'warn', 'A connection has 4096 subscribe checks running at once, so further ones are refused with RATE_LIMITED until all of them have answered. A subscribe or subscribeBatch hook that calls platform.subscribe or platform.checkSubscribe for the topic it is deciding runs itself again. Return the decision from the hook instead.'),
+		cause: 'Both calls ask the application\'s hook, so a hook that makes one for its own topic, or for a topic whose rule asks back, starts another run of itself before it answers. A server that starts thousands of such calls on one connection against a slow hook reaches the same limit.',
+		consequence: 'One request of a client runs the hook thousands of times. Once 4096 calls of a connection wait for their hook, its further ones return RATE_LIMITED until all of them have answered, which refuses the topic if the hook passes that answer on.',
+		automaticRecovery: 'The runs end by themselves and other connections keep their own count. The line is printed once per worker; the loop runs again with the next request for the topic.',
+		nextAction: 'Decide in the hook itself: return false or a reason to refuse, and nothing to allow, which also subscribes the connection. Share a rule between topics as a plain function that the hook calls. Calling platform.subscribe for another topic is fine as long as that topic\'s rule does not ask back.',
+		sources: Object.freeze(['src/runtime/utils/subscribe-loop-notice.js']),
+		anchor: 'adapter-err-subscribe-hook-loop',
+		help: 'docs/errors.md#adapter-err-subscribe-hook-loop'
 	}),
 	Object.freeze({
 		id: ADAPTER_ERROR_IDS.CONNECTION_UNBOUNDED,
