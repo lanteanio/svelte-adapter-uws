@@ -51,6 +51,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   svelte-adapter-uws-extensions, or pass `perWorker: true` for a cache in front of
   a store that all workers share. See the
   [migration guide](./docs/migrations/0.5-to-0.6.md#the-in-memory-session-store-needs-one-worker-or-perworker).
+- **BREAKING** Refusing `__cursor:{topic}` in a `subscribe` hook no longer keeps a
+  connection out of a topic's cursors, as the type comment of the cursor plugin
+  advised. The server asks the hook about the topic itself before it installs the
+  cursor channel, so every connection that holds the topic can read its cursors
+  and place one. Refuse the topic itself. See the
+  [migration guide](./docs/migrations/0.5-to-0.6.md#decide-who-sees-cursors-on-the-topic-itself).
 - **BREAKING** A `subscribe` hook that answers with anything but `true`, `null`,
   `undefined`, `false` or a string, such as `403` or `{ allowed: false }`, now
   refuses the topic with `INTERNAL_ERROR`. So does a `subscribeBatch` answer that
