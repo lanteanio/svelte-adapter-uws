@@ -14,7 +14,7 @@
 // by source-level guards - a string assertion cannot tell whether a code path
 // runs, so it must never be the only thing standing behind a security fix.
 
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { hasUWS } from './helpers/real-runtime.js';
 import { expectStatement, expectStatementBlock } from './helpers/source-pins.js';
 import { readFileSync } from 'node:fs';
@@ -218,6 +218,23 @@ describe('who owns a plugin join made without a platform', () => {
 		expect(subs.hookAsked('room')).toBe(true);
 		running.resolve(null);
 		expect(await slow).toBeNull();
+		expect(subs.hookAsked('room')).toBe(false);
+	});
+
+	it('frees what it noted once no check runs any more', async () => {
+		const made = [];
+		vi.stubGlobal('Map', class extends Map {
+			constructor() { super(); made.push(new WeakRef(this)); }
+		});
+		const subs = new LogicalSubscriptionSet();
+		try {
+			for (const topic of ['room', 'other']) subs.startHook(topic);
+			for (const topic of ['room', 'other']) subs.endHook(topic);
+		} finally { vi.unstubAllGlobals(); }
+		expect(made).toHaveLength(1);
+		await new Promise((resolve) => setImmediate(resolve));
+		globalThis.gc();
+		expect(made[0].deref()).toBeUndefined();
 		expect(subs.hookAsked('room')).toBe(false);
 	});
 });

@@ -1299,8 +1299,8 @@ describe('every socket surface routes its subscribe decisions through the shared
 	// does; the dev lane keeps that refusal in its shared landing branch.
 	// platform.checkSubscribe runs the application's hooks without a token, so it
 	// goes through askHookAlone. Every other run of a hook or gate holds a token; a
-	// new one shows in the counts of the last rows. The gate of production has a
-	// file of its own, those of the other two count here as well.
+	// new one shows in the counts of the last rows, also in the two files where
+	// production keeps its gate and its lifecycle.
 	const ENROLMENT = [
 		{ fn: 'beginPendingSubscribe', production: 3, testing: 3, dev: 3, shared: 3 },
 		// Each surface also settles a denial when strict policy arms during awaited resume,
@@ -1319,9 +1319,9 @@ describe('every socket surface routes its subscribe decisions through the shared
 		{ fn: 'runUserSubscribeGate', production: 3, testing: 0, dev: 0, shared: 0 },
 		{ fn: 'runUserSubscribeGateT', production: 0, testing: 3, dev: 0, shared: 0 },
 		{ fn: 'runUserSubscribeGateV', production: 0, testing: 0, dev: 3, shared: 0 },
-		{ fn: 'runSubscribeHook', production: 1, testing: 2, dev: 2, shared: 0 },
-		{ fn: 'runSubscribeBatchHook', production: 1, testing: 2, dev: 2, shared: 0 },
-		{ fn: 'runPrefixSubscribeGate', production: 1, testing: 2, dev: 2, shared: 0 }
+		{ fn: 'runSubscribeHook', production: 2, testing: 2, dev: 2, shared: 0 },
+		{ fn: 'runSubscribeBatchHook', production: 2, testing: 2, dev: 2, shared: 0 },
+		{ fn: 'runPrefixSubscribeGate', production: 2, testing: 2, dev: 2, shared: 0 }
 	];
 	const KEY = {
 		production: 'production',
@@ -1330,7 +1330,8 @@ describe('every socket surface routes its subscribe decisions through the shared
 		'the shared enrolment primitive': 'shared'
 	};
 	const ENROLMENT_GROUPS = [
-		...SURFACES,
+		{ ...SURFACES[0], files: [...SURFACES[0].files, 'src/runtime/handler/lifecycle.js', 'src/runtime/handler/subscribe-hooks.js'] },
+		...SURFACES.slice(1),
 		{ label: 'the shared enrolment primitive', files: ['src/runtime/utils/ws-symbols.js'] }
 	];
 

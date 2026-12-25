@@ -155,7 +155,8 @@ export class LogicalSubscriptionSet extends Set {
 	endHook(topic) {
 		const runs = this.#asked?.get(topic) ?? 0;
 		if (runs > 1) this.#asked.set(topic, runs - 1);
-		else this.#asked?.delete(topic);
+		// An empty Map would cost each connection about 190 bytes.
+		else if (this.#asked?.delete(topic) && this.#asked.size === 0) this.#asked = undefined;
 	}
 
 	/** @param {string} topic @returns {boolean} whether {@link startHook} still holds for the topic */
