@@ -11,6 +11,7 @@
 // each close context on `audit`, so every assertion reads what a subscribed
 // client received.
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { hasUWS, startRealRuntime, connectRealClient } from './helpers/real-runtime.js';
 import { bootViteDev } from './helpers/vite-dev.js';
@@ -324,9 +325,10 @@ for (const surface of surfaces) {
 			p.send({ type: 'gate', admit: true, after: 'refuse' });
 			p.send({ type: 'gate', admit: true });
 			expect(await standing(p, topic, 'joined')).toMatchObject({ waiting: 3, member: true, room: false });
-			for (let n = 0; n < 3; n++) {
+			for (let n = 0; n < 6; n++) {
 				await ask(4);
 				p.send({ type: 'gate', admit: false });
+				expect(await standing(p, topic, 'refused ' + n)).toMatchObject({ waiting: 3, member: n < 5 });
 			}
 			expect(await standing(p, topic, 'refused')).toMatchObject({ waiting: 3, member: false, room: false, tap: false });
 			for (let n = 0; n < 3; n++) p.send({ type: 'gate', admit: false });
@@ -398,9 +400,11 @@ for (const surface of surfaces) {
 			await answer(first);
 			const [third] = await send({ type: 'subscribe', ref: 3 }, { early: true });
 			await answer(second, false);
+			const [fourth] = await send({ type: 'subscribe', ref: 4 }, { early: true });
+			await answer(third, false);
 			expect(await has()).toEqual([]);
-			await answer(third);
-			expect(await answered(3)).toBe('subscribe-denied');
+			await answer(fourth);
+			expect(await answered(4)).toBe('subscribe-denied');
 			expect(await has()).toEqual([]);
 		}, 30_000);
 
@@ -434,6 +438,23 @@ for (const surface of surfaces) {
 			expect(await has()).toEqual([...everything, 'cursors']);
 			for (const check of await answer(removed)) await answer(check);
 			expect(await has()).toEqual([...everything, 'cursors']);
+		}, 30_000);
+
+		it.each([['attach', 1], ['attach', 3], ['server-subscribe', 1], ['server-subscribe', 3]])('lets a page back in that every check admits while a check of server code ends in between (%s, page left %i times)', async (type, times) => {
+			// The first attach of a process counts as the hook's own, see hookOpening().
+			globalThis[Symbol.for('adapter-uws.subscribe-hook-runs')].storage ??= new AsyncLocalStorage();
+			const { has, send, answer, answered } = await room('gated-in-between-' + type + times);
+			let [page] = await send({ type: 'subscribe', ref: 0 });
+			for (let n = 1; n <= times; n++) {
+				await send({ type: 'unsubscribe' });
+				const [server] = await send({ type, id: type + n });
+				await answer(page);
+				[page] = await send({ type: 'subscribe', ref: n });
+				await answer(server, type === 'attach');
+			}
+			await answer(page);
+			expect(await answered(times)).toBe('subscribed');
+			await expect.poll(has).toEqual(type === 'attach' ? [...everything, 'cursors'] : everything);
 		}, 30_000);
 
 		it.each(['before', 'after'])('leaves a removed member the cursors that server code attaches %s the hook does', async (when) => {

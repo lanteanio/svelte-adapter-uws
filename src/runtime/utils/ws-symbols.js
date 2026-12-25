@@ -290,14 +290,14 @@ function enterPending(ud, topic, held) {
 			// which they are revoked, and the epoch when that was last brought up to date.
 			hooks: 0, newest: 0, revoked: 0, seen: 0,
 			// See settleDeniedSubscribe.
-			undo: -1, older: 0,
+			undo: -1, older: 0, extended: false,
 			// See hookOpening.
 			followed: hookRuns.storage !== null, taps: null
 		};
 		pending.set(topic, entry);
 	} else if (entry.hooks === undefined) {
 		// An older copy of this module has opened it.
-		Object.assign(entry, { hooks: 0, newest: 0, revoked: 0, seen: entry.epoch, undo: -1, older: 0, followed: true, taps: null });
+		Object.assign(entry, { hooks: 0, newest: 0, revoked: 0, seen: entry.epoch, undo: -1, older: 0, extended: false, followed: true, taps: null });
 	}
 	entry.inflight++;
 	ud[WS_PENDING_SUBSCRIBES_TOTAL] = (ud[WS_PENDING_SUBSCRIBES_TOTAL] ?? 0) + 1;
@@ -534,10 +534,12 @@ export function settleHeldSubscribe(ud, topic, token) {
  *
  * The unwind takes away what every hook has set up for the topic. So it waits for the
  * hooks that run when something is left behind: one of those attempts may be admitted,
- * and then all of it belongs to that one. Attempts that begin later do not count, or a
- * client that keeps sending could put the unwind off forever. They are revoked with it
- * instead, so that none is admitted without what its hook has set up. The bundled
- * client has no such attempt, because it unsubscribes in between.
+ * and then all of it belongs to that one. When none was, it waits once more, for the
+ * attempts that began meanwhile. Later ones do not count, or a client that keeps
+ * sending could put the unwind off forever. They are revoked with it instead, so that
+ * none is admitted without what its hook has set up. An attempt that is revoked in
+ * between starts this again: the unsubscribe hook has run then, so only what came after
+ * it is left.
  *
  * @param {any} ud - the connection's userData
  * @param {string} topic
@@ -559,8 +561,16 @@ export function settleDeniedSubscribe(ud, topic, token, held) {
 	if ((token > 0 && isRevoked(entry, token)) || (held && entry.undo < 0)) {
 		entry.undo = entry.newest;
 		entry.older = entry.hooks;
+		entry.extended = false;
 	}
 	if (entry.undo < 0 || entry.older > 0 || joinedByServer(ud, topic)) return 'deny';
+	if (entry.hooks > 0 && !entry.extended) {
+		// None of them was admitted. One that began meanwhile may be, so wait once more.
+		entry.extended = true;
+		entry.undo = entry.newest;
+		entry.older = entry.hooks;
+		return 'deny';
+	}
 	entry.undo = -1;
 	entry.revoked = entry.newest;
 	const { taps } = entry;
