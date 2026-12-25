@@ -186,6 +186,23 @@ describe.each(surfaces)('leaving a page with an open socket on %s', (name, start
 			expect(received.filter(name => name === 'binary' || name?.endsWith(topic))).toEqual([]);
 		});
 
+		it('ends the traffic of a page that was loaded in the room, and does so once', async () => {
+			const topic = newRoom(), taps = ['__cursor:' + topic, '__presence:' + topic];
+			client.connect().close();
+			const room = client.on(topic).subscribe(() => {}), page = open(topic);
+			onTestFinished(room);
+			// On a new connection both stores wait for the answer to the subscribe of the room.
+			client.connect({ url: server.url, reconnectInterval: 20 });
+			await wait(() => expect(sent.filter(frame => frame.type.endsWith('-snapshot'))).toHaveLength(2));
+			page.leave();
+			await wait(() => expect(released()).toEqual(taps));
+			// A list that comes and goes in a hidden tab asks for nothing, so it has nothing to give back.
+			show(false);
+			open(topic).leave();
+			await sleep(1300);
+			expect(released()).toEqual(taps);
+		}, 20_000);
+
 		it('keeps everything when the page is mounted again within a second', async () => {
 			const topic = newRoom(), peer = await watch(topic);
 			const page = open(topic);
