@@ -356,9 +356,9 @@ export interface PresenceTracker<Selected extends Record<string, any> = Record<s
 	 * broadcast in the next `diff` under `updates[key]` - so a typing toggle
 	 * sends `{ typing: true }`, not the whole user object. The update applies to
 	 * the user (per dedup key), so any of a multi-tab user's connections may call
-	 * it and every observer sees one change. A connection that is not present on
-	 * the topic is a silent no-op, and an update where no field changed is a
-	 * no-op.
+	 * it and every observer sees one change. An update where no field changed is a
+	 * no-op, and so is one for a connection that is not present on the topic. While
+	 * a repeated join of the subscribe hook waits, its fields wait with it.
 	 *
 	 * Fields listed in the `transient` option are broadcast live and in the
 	 * heartbeat, stay out of the `state` snapshot, and end with the connection

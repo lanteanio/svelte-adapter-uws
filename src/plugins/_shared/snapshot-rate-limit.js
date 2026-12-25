@@ -71,7 +71,7 @@ export function createSnapshotRateLimit(label, option, second, minBurst = 1) {
 		// The timers of a test do not always bring a clock.
 		const now = Math.max(deadlineNow(), scheduled.get(bucket));
 		scheduled.delete(bucket);
-		for (const [topic, resolve] of bucket.waiting) {
+		for (const [topic, { resolve }] of bucket.waiting) {
 			const wait = delay(bucket, topic, now);
 			if (wait > 0) schedule(bucket, now, wait);
 			else {
@@ -90,16 +90,16 @@ export function createSnapshotRateLimit(label, option, second, minBurst = 1) {
 	function cancel(bucket) {
 		if (!scheduled.delete(bucket)) return;
 		queue.cancel(bucket);
-		for (const resolve of bucket.waiting.values()) resolve('FORBIDDEN');
+		for (const { resolve } of bucket.waiting.values()) resolve('FORBIDDEN');
 		bucket.waiting.clear();
 	}
 
 	function cancelTopic(bucket, topic) {
-		const resolve = bucket?.waiting?.get(topic);
-		if (!resolve) return;
+		const turn = bucket?.waiting?.get(topic);
+		if (!turn) return;
 		if (bucket.waiting.size === 1) return cancel(bucket);
 		bucket.waiting.delete(topic);
-		resolve('FORBIDDEN');
+		turn.resolve('FORBIDDEN');
 	}
 
 	return {
@@ -126,8 +126,8 @@ export function createSnapshotRateLimit(label, option, second, minBurst = 1) {
 			// Keep the newest subscription check at the original deadline.
 			const previous = bucket.waiting?.get(topic);
 			if (previous) {
-				previous('RATE_LIMITED');
-				return new Promise(resolve => bucket.waiting.set(topic, resolve));
+				previous.resolve('RATE_LIMITED');
+				return new Promise(resolve => { previous.resolve = resolve; });
 			}
 			const wait = delay(bucket, topic, now);
 			if (!wait) return null;
@@ -143,9 +143,17 @@ export function createSnapshotRateLimit(label, option, second, minBurst = 1) {
 				});
 			}
 			return new Promise(resolve => {
-				waiting.set(topic, resolve);
+				waiting.set(topic, { resolve });
 				schedule(bucket, now, wait);
 			});
+		},
+		/**
+		 * The turn that is waited for on one topic, or undefined. A newer request
+		 * takes it over with whatever the caller has noted on it.
+		 * @returns {Record<string, any> | undefined}
+		 */
+		waiting(ws, topic) {
+			return sockets.get(ws)?.waiting?.get(topic);
 		},
 		/** Drop the waiting request for one topic; the others keep their turn. */
 		cancel(ws, topic) {

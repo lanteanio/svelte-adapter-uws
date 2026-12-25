@@ -29,7 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A client can no longer keep the server busy by leaving and joining a large
   presence room in turn. `snapshotRateLimit` now also paces the joins of
   `presence.hooks.subscribe`: a second join of a topic within 250 ms
-  [waits for that time](./docs/plugins.md#repeated-joins).
+  [waits for that time](./docs/plugins.md#repeated-joins), and the fields that
+  are set for it meanwhile wait with it.
 - The groups plugin does the same for a client that keeps subscribing to a
   group: it gets the member list, and the members hear of its joins, at most
   every 250 ms. A `subscribe` hook that calls `group.hooks.subscribe` has to

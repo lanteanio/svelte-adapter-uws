@@ -6,7 +6,7 @@ import { createPresence } from '../src/plugins/presence/server.js';
 import { createScheduler, createSeededRng } from '../src/runtime/sim-core.js';
 import { resetRuntimeEnv, setRuntimeEnv } from '../src/runtime/runtime.js';
 import { setOperationalEventSink } from '../src/runtime/diagnostic.js';
-import { declareConnectionSlots, releaseSubscription, trackedSubscribe, WS_SUBSCRIPTIONS } from '../src/runtime/utils/ws-symbols.js';
+import { beginPendingSubscribe, declareConnectionSlots, releaseSubscription, tombstonePendingSubscribe, trackedSubscribe, WS_SUBSCRIPTIONS } from '../src/runtime/utils/ws-symbols.js';
 import { mockPlatform, mockWs } from './_helpers.js';
 
 let clock;
@@ -169,4 +169,135 @@ it('reports a select that fails while a join waits, and other joins go on', asyn
 	await clock.advanceTo(500);
 	enter(ws);
 	expect(presence.count('room')).toBe(1);
+});
+
+/** A connection whose second join of `room` waits, `peer` watching, and what a visitor who enters now sees of it. */
+function waiting(options) {
+	const t = setup({ transient: ['typing'], clientUpdateFields: ['tool', 'status', 'typing'], ...options });
+	const ws = mockWs({ id: 'a' });
+	t.enter(mockWs({ id: 'peer' }));
+	t.enter(ws);
+	t.exit(ws);
+	t.enter(ws);
+	const say = (fields, who = ws) => t.presence.hooks.message(who, { platform: t.platform, msg: { type: 'presence-update', topic: 'room', fields } });
+	const seen = () => t.presence.list('room').find((user) => user.id === 'a');
+	return { ...t, ws, say, seen };
+}
+
+it('keeps the fields that arrive while a join waits, and tells them with the join', async () => {
+	const { presence, platform, ws, say, seen } = waiting();
+	say({ tool: 'pen', status: 'here' });
+	say({ tool: 'brush', role: 'admin', typing: true });
+	presence.update(ws, 'room', { status: 'away' }, platform);
+	await clock.advanceTo(200);
+	expect(presence.count('room')).toBe(1);
+	platform.reset();
+	await clock.advanceTo(300);
+	expect(seen()).toEqual({ id: 'a', tool: 'brush', status: 'away' });
+	expect(platform.published.filter((frame) => frame.event === 'diff').map((frame) => frame.data)).toEqual([{
+		joins: { a: { id: 'a', tool: 'brush', status: 'away' } }, leaves: {}, updates: { a: { typing: true } }
+	}]);
+	// They belong to that join. The next one starts without them.
+	presence.hooks.unsubscribe(ws, 'room', { platform });
+	await clock.advanceTo(600);
+	presence.hooks.subscribe(ws, 'room', { platform });
+	expect(seen()).toEqual({ id: 'a' });
+});
+
+it('forgets those fields with the join they were meant for', async () => {
+	const ends = {
+		unsubscribe: ({ exit, ws }) => exit(ws),
+		close: ({ presence, ctx, ws }) => presence.hooks.close(ws, { ...ctx, code: 1006 }),
+		leave: ({ presence, platform, ws }) => presence.leave(ws, platform),
+		clear: ({ presence }) => presence.clear()
+	};
+	for (const [name, end] of Object.entries(ends)) {
+		const t = waiting();
+		t.say({ tool: 'pen' });
+		end(t);
+		// At once, as frames of one TCP segment are handled.
+		t.enter(t.ws);
+		await clock.advanceTo(clock.now() + 300);
+		expect(t.seen(), name).toEqual({ id: 'a' });
+	}
+	// Taken away by the server, the topic itself and a subscribe that has not landed yet.
+	for (const held of [true, false]) {
+		const { presence, platform, enter, exit, say, seen } = waiting();
+		const userData = { id: 'b' };
+		declareConnectionSlots(userData);
+		userData[WS_SUBSCRIPTIONS] = new Set();
+		const ws = mockWs(userData);
+		enter(ws);
+		exit(ws);
+		if (held) trackedSubscribe(ws, 'room');
+		else beginPendingSubscribe(userData, 'room');
+		enter(ws);
+		say({ tool: 'pen' }, ws);
+		if (held) releaseSubscription(ws, 'room');
+		else tombstonePendingSubscribe(userData, 'room');
+		enter(ws);
+		await clock.advanceTo(clock.now() + 300);
+		expect(presence.list('room').find((user) => user.id === 'b'), held ? 'held' : 'pending').toEqual({ id: 'b' });
+		expect(platform.sent.some((frame) => JSON.stringify(frame.data).includes('pen'))).toBe(false);
+		expect(seen()).toEqual({ id: 'a' });
+	}
+});
+
+it('gives them to the newest of several joins that wait, and to one of server code at once', async () => {
+	const again = waiting();
+	again.say({ tool: 'pen' });
+	again.enter(again.ws);
+	again.say({ status: 'here' });
+	await clock.advanceTo(300);
+	expect(again.seen()).toEqual({ id: 'a', tool: 'pen', status: 'here' });
+
+	const { presence, platform, ws, say, seen } = waiting();
+	say({ tool: 'pen', status: 'here' });
+	presence.join(ws, 'room', platform);
+	say({ tool: 'brush' });
+	expect(seen()).toEqual({ id: 'a', tool: 'brush', status: 'here' });
+	await clock.advanceTo(clock.now() + 300);
+	expect(seen()).toEqual({ id: 'a', tool: 'brush', status: 'here' });
+});
+
+it('keeps no more of them than one update may hold', async () => {
+	const names = Array.from({ length: 40 }, (_, i) => 'f' + i);
+	// A field counts 18 bytes here, and the JSON of them all one more.
+	for (const [options, kept] of [[{ maxFieldsBytes: 90 }, 4], [{ maxFieldsBytes: 91 }, 5], [{ maxFieldsBytes: 100, maxTotalFieldsBytes: 60 }, 3]]) {
+		const { say, seen } = waiting({ clientUpdateFields: names, ...options });
+		say({ f0: 'x'.repeat(200) });
+		for (const name of names) say({ [name]: '0123456789' });
+		// An update that does not fit is dropped whole, as for a member. A shorter one still fits.
+		say({ f0: 1, f1: 'x'.repeat(90) });
+		await clock.advanceTo(clock.now() + 300);
+		const { id, ...fields } = seen();
+		expect(Object.keys(fields)).toEqual(names.slice(0, kept));
+		expect(JSON.stringify(fields).length).toBeLessThanOrEqual(options.maxFieldsBytes);
+		expect(fields.f0).toBe('0123456789');
+	}
+	const { say, seen } = waiting();
+	say({ tool: JSON.parse('['.repeat(600) + ']'.repeat(600)) });
+	await clock.advanceTo(clock.now() + 300);
+	expect(seen()).toEqual({ id: 'a' });
+});
+
+it('ignores fields for a topic that no join waits for, and after the join failed', async () => {
+	const { presence, platform, enter, exit, ws, say, seen } = waiting({ select: (user) => { if (user.broken) throw new Error('no profile'); return { id: user.id }; } });
+	const events = [];
+	setOperationalEventSink((record) => { events.push(record); });
+	say({ tool: 'pen' });
+	ws.getUserData().broken = true;
+	await clock.advanceTo(300);
+	expect(events).toHaveLength(1);
+	expect(seen()).toBeUndefined();
+	say({ tool: 'brush' });
+	presence.update(ws, 'elsewhere', { status: 'x' }, platform);
+	ws.getUserData().broken = false;
+	exit(ws);
+	await clock.advanceTo(600);
+	enter(ws);
+	enter(ws, 'elsewhere');
+	expect(seen()).toEqual({ id: 'a' });
+	expect(presence.list('elsewhere')).toEqual([{ id: 'a' }]);
+	expect(clock.uncaught).toEqual([]);
 });
