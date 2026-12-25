@@ -1434,7 +1434,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a long `Link` header.
 - The proxy page has configurations for [several servers](./docs/proxies.md#several-servers)
   behind nginx, HAProxy, Caddy or Traefik. The site stays up while you restart one
-  server after the other. Behind nginx a form can still get lost now and then.
+  server after the other. Behind nginx a form can still get lost in rare cases.
 - The [webhook docs](./docs/adapter-options.md#verifying-a-received-webhook-svelte-adapter-uwspluginswebhooks)
   show how to recognize a delivery that was already handled. They suggested the
   `x-webhook-signature` header, which a copy can change and still pass the check.
