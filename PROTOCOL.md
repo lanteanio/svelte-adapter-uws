@@ -562,6 +562,9 @@ client MUST NOT build credit math that assumes the next grant equals the `n` it
 sent. A client that does not advertise `lease` never sees these frames and is
 never flow-controlled at the protocol layer.
 
+Every `<int>` in these frames, and in the `lease` of `hello-ok`, is a whole
+number from 0 through `2^53 - 1`; `n` is at least 1.
+
 Each side measures the lease duration (`ttlMs`) using its own monotonic
 clock. Adjusting the wall clock does not change the remaining credit window.
 
@@ -1190,7 +1193,14 @@ The framework helpers a plugin codec builds on:
 - **f32** - 4-byte big-endian IEEE-754 single precision.
 - **f64** - 8-byte big-endian IEEE-754 double precision.
 - **str** - a varint byte-length prefix followed by that many UTF-8 bytes (not
-  null-terminated).
+  null-terminated). Encoders MUST write well-formed UTF-8 (RFC 3629) and write
+  U+FFFD for an unpaired surrogate. Decoders MUST reject ill-formed UTF-8 and
+  MUST NOT repair it, because two peers that repair it differently would
+  disagree about a key. A leading U+FEFF is part of the string. A receiver
+  drops a frame with an ill-formed string whole, like any other malformed
+  payload, and keeps the connection and its codec state. If that frame assigned a
+  dictionary id, later frames that refer to the id are dropped too, until it is
+  assigned again.
 - **Per-connection key dictionaries (stateful codecs)** - stateful binary codecs
   (such as `cursor.protocol:3`+ and `smooth.protocol:1`) intern repeated key and
   field-name strings into per-connection short-id dictionaries (`v == 0`
@@ -1246,8 +1256,8 @@ Encoder selection rules:
 - **Strings** - encoders compute the UTF-8 byte length (NOT UTF-16 code unit
   count). Strings of `0..31` UTF-8 bytes encode as `INLINE_STR` (`0x40 | byteLength`)
   followed by the UTF-8 bytes; longer strings encode as `TAG_STRING` followed by
-  a varint byte length and the UTF-8 bytes. Both forms and object keys preserve
-  a leading U+FEFF as part of the string.
+  a varint byte length and the UTF-8 bytes. The rules of `str` (section 6.3) on
+  ill-formed UTF-8 and a leading U+FEFF hold for both forms and object keys.
 - **Byte slices** - raw byte buffers (`Uint8Array`) encode as `TAG_BYTES`
   followed by `[len:varint][raw bytes]`. Encoders MUST reject slices longer than
   `1048576` bytes (1 MiB).
@@ -1304,7 +1314,8 @@ Leaves include the same member data as joins.
 
 Use opcode 4 when a diff includes field changes. The keys of `updates` are
 member keys and the values contain the fields to merge. The encoding is
-stateless and shared by all binary subscribers to the same event.
+stateless and shared by all binary subscribers to the same event. A receiver
+drops a payload with bytes after its last field.
 
 #### 6.3.3 Smooth entities (`smooth.protocol:1`)
 
@@ -2689,7 +2700,9 @@ Opening the stream creates one logical protocol connection:
    unchanged `hello` frame, which the bundled client sends. Inner capabilities
    are negotiated solely by `hello.caps`, not copied from CONNECT declarations.
    A server MUST accept records that arrive before it has sent `welcome`, and
-   handles them after it.
+   handles them after it. A client SHOULD limit how long it waits for `welcome`
+   and then close the lane with a close record (15.4). The bundled client waits
+   ten seconds from the moment the stream is open and closes with `1002`.
 3. Subscribe, batch, lease/request-n, resume, data-event, and binary topic records
    then behave as sections 2-11 specify, except where this section says
    otherwise - 15.1's rules on a message larger than its sender may emit

@@ -4,6 +4,7 @@
 
 import { describe, it, expect, beforeEach } from 'vitest';
 import { buildBinaryFrame } from '../src/runtime/wire.js';
+import { encodeValue } from '../src/runtime/wire-value.js';
 import {
 	encodeCursor,
 	decodeCursor,
@@ -114,6 +115,31 @@ describe('client inbound binary (0x03) demux', () => {
 
 		expect(seen.length).toBe(before);
 		unsub();
+	});
+
+	it('drops a frame with ill-formed UTF-8 and stays connected, with and without a codec', async () => {
+		const conn = clientModule.connect({ path: '/ws' });
+		await flush();
+		const mock = MockWebSocket._last;
+		const seen = [];
+		const unsubs = ['__cursor:board', 'arena'].map((topic) => conn.on(topic).subscribe((v) => { if (v) seen.push(v); }));
+		mock.deliver(JSON.stringify({ type: 'wire-id', topic: '__cursor:board', id: 1 }));
+		mock.deliver(JSON.stringify({ type: 'wire-id', topic: 'arena', id: 3 }));
+
+		for (const [id, payload] of [
+			[1, encodeCursor('join', { key: '7', user: { name: 'caf\u00e9' } })],
+			[3, encodeValue(['move', 'caf\u00e9'])]
+		]) {
+			const bad = payload.slice();
+			bad[bad.indexOf(0xc3) + 1] = 0x28;
+			mock.deliver(buildBinaryFrame(1, id, 0, bad).buffer);
+			expect(seen).toEqual([]);
+			mock.deliver(buildBinaryFrame(1, id, 0, payload).buffer);
+			expect(JSON.stringify(seen.pop())).toContain('caf\u00e9');
+			seen.length = 0;
+		}
+		expect(mock.readyState).toBe(MockWebSocket.OPEN);
+		for (const unsub of unsubs) unsub();
 	});
 
 	it('decodes a binary bulk frame into multiple cursor positions', async () => {

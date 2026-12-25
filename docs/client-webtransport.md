@@ -12,8 +12,9 @@ fresh HTTPS endpoint for each connection attempt. The client declares
 `lantean.reliable:1` in the CONNECT query and opens one bidirectional stream
 after the session is accepted. It sends `hello` on that stream at once, because
 a browser such as Safari announces a stream to the server only with its first
-data; everything else waits for `welcome`. Reconnects open a fresh session on the same
-carriage. Close an existing WebSocket connection before calling
+data; everything else waits for `welcome`. If that does not come within ten seconds,
+the client closes the stream with code `1002` and connects again. Reconnects open a
+fresh session on the same carriage. Close an existing WebSocket connection before calling
 `connectWebTransport()`. The call throws while the WebSocket connection is active.
 `send()` and `sendSerialized()` report whether the local stream accepted the
 record. A successful call does not confirm delivery to the server.

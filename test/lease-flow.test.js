@@ -22,6 +22,8 @@ import {
 	leaseWorkerSaturation,
 	samplePressureValue,
 	requestNFrame,
+	leaseGrantFrame,
+	helloOkFrame,
 	parseBinaryFrame
 } from '../src/runtime/wire.js';
 
@@ -229,6 +231,20 @@ describe('replenish frame and reported saturation', () => {
 
 	it('carries the backlog as the additive queued field', () => {
 		expect(requestNFrame(256, 12)).toBe('{"type":"request-n","n":256,"queued":12}');
+	});
+
+	it.each([
+		[2 ** 31, 2 ** 31], [2 ** 40, 2 ** 40], [2 ** 60, Number.MAX_SAFE_INTEGER], [12.9, 12],
+		[-1, 0], [-0.5, 0], [NaN, 0], [Infinity, 0], [undefined, 0]
+	])('writes the count %s as %s in every lease frame', (given, sent) => {
+		expect(leaseGrantFrame(given, given)).toBe('{"type":"lease","count":' + sent + ',"ttlMs":' + sent + '}');
+		expect(JSON.parse(helloOkFrame({ t: 5, lease: { count: given, ttlMs: given } })).lease).toEqual({ count: sent, ttlMs: sent });
+		expect(JSON.parse(requestNFrame(given, given))).toEqual({ type: 'request-n', n: sent || 1, ...(sent && { queued: sent }) });
+		expect(leasePressureValue({ granted: given, available: 0 })).toBe(sent > 0 ? 1 : 0);
+	});
+
+	it('keeps hello-ok readable without a finite clock reading', () => {
+		for (const t of [NaN, Infinity, undefined]) expect(JSON.parse(helloOkFrame({ t })).t).toBe(0);
 	});
 
 	it('normalizes a reported backlog into 0..1 against the reference queue bound', () => {
