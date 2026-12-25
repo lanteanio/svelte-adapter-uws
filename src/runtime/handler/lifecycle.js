@@ -58,7 +58,9 @@ export function requestDone() {
 
 function resolveDrain() {
 	if (drainResolvers.length > 0 && drained()) {
-		for (const resolve of drainResolvers) resolve();
+		// A turn later: an answer written while its request was being read leaves only
+		// when that callback returns, and the caller closes the sockets.
+		for (const resolve of drainResolvers) setImmediateTimer(resolve);
 		drainResolvers = [];
 	}
 }

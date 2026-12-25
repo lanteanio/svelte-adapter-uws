@@ -9,7 +9,7 @@ import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { variantOut } from './fixture/variants.js';
 import { buildFixtureOnce } from './helpers/fixture-build.js';
 import { takeWaitingConnections } from '../src/runtime/utils/accept-queue.js';
-import { EVAL_TIME_ENV, hasUWS, REAL_BOOT_BUDGET_MS, startRealRuntime } from './helpers/real-runtime.js';
+import { EVAL_TIME_ENV, freePort, hasUWS, REAL_BOOT_BUDGET_MS, startRealRuntime } from './helpers/real-runtime.js';
 
 const fixtureDir = fileURLToPath(new URL('./fixture', import.meta.url));
 
@@ -19,6 +19,7 @@ function dial(port) {
 	socket.on('data', (chunk) => { text += chunk; });
 	socket.on('error', (error) => { text += error.code; });
 	return {
+		socket,
 		connected: once(socket, 'connect'),
 		answer: new Promise((resolve) => socket.on('close', () => resolve(text))),
 		post: () => socket.write('POST /ssr-echo HTTP/1.1\r\nHost: x\r\nContent-Type: application/octet-stream\r\nContent-Length: 4\r\n\r\nform')
@@ -45,7 +46,7 @@ function hold(turn, turns) {
 	if (turn === 1) process.emit('SIGTERM');
 	if (turn < turns) setImmediate(hold, turn + 1, turns);
 }
-if (isMainThread) process.on('message', (turns) => hold(1, turns));
+if (isMainThread) process.on('message', (turns) => turns > 0 ? hold(1, turns) : process.emit('SIGTERM'));
 if (process.env.CLEANUP_MS) process.on('sveltekit:shutdown', async () => {
 	await new Promise((resolve) => setTimeout(resolve, process.env.CLEANUP_MS));
 	console.log('cleanup finished');
@@ -115,6 +116,31 @@ describe.skipIf(!hasUWS)('a stop of the built server', () => {
 		expect(output()).toContain('cleanup finished');
 		// A quarter of the budget for the connections, then the cleanup.
 		expect(Number(/Shutdown complete in (\d+)ms/.exec(output())?.[1]), output()).toBeGreaterThan(950);
+	}, REAL_BOOT_BUDGET_MS * 2);
+
+	it.each([
+		['one process', '/ssr-echo', {}, /form$/],
+		['one process', '/upload-digest', {}, /"bytes":4,"sha256":"[0-9a-f]{64}"}$/],
+		...process.platform === 'linux' ? [['workers sharing the port', '/ssr-echo', { CLUSTER_WORKERS: '1' }, /form$/]] : [],
+		['workers behind an acceptor', '/ssr-echo', { CLUSTER_WORKERS: '1', CLUSTER_MODE: 'acceptor' }, /form$/]
+	])('answers a request whose body ends while the stop waits for it, %s, %s', async (_name, route, settings, body) => {
+		const { port, exited, output } = await startBuilt({ PORT: String(await freePort()), ...settings },
+			settings.CLUSTER_MODE ? 'Acceptor listening' : 'Ready for traffic');
+		const { socket, answer } = dial(port);
+		// One write, so the first answer says that the server has seen the second request.
+		socket.write('GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n' +
+			`POST ${route} HTTP/1.1\r\nHost: x\r\nContent-Type: application/octet-stream\r\nContent-Length: 4\r\n\r\nfo`);
+		await once(socket, 'data');
+
+		child.send(0);
+		while (await dial(port).connected.then(() => true, () => false)) await new Promise(setImmediate);
+		// The server does not show when nothing but this request keeps it. If it is
+		// slower than this, the test proves less, but it does not fail.
+		await new Promise((resolve) => setTimeout(resolve, 200));
+		socket.write('rm');
+
+		expect(await answer, output()).toMatch(body);
+		expect(await exited, output()).toEqual([0, null]);
 	}, REAL_BOOT_BUDGET_MS * 2);
 
 	it('waits for the request of a connection it has just accepted', async () => {
