@@ -229,7 +229,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it, which runs after `init` has returned.
   Update `svelte-adapter-uws-extensions` in the same step. Handing a platform
   from an older `bus.wrap()` to `bridge.activate()` fails at startup, because
-  it does not carry the new member.
+  it does not carry the new member. The error names this update.
 - `createCrdtAuthority` takes `maxUpdateStructs`, a limit for the items in a
   single client update. A larger one is refused with `UPDATE_TOO_COMPLEX`. Off
   by default.
@@ -522,6 +522,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `CMD_SHOOT_FLAG_ID`, `_XY`, `_ANGLE` and `_DATA` with `CMD_ACTION_FLAG_*`
   - the types `SmoothCommandV2ShootMessage` and `SmoothCommandV2ShootOptions`
     with `SmoothCommandV2ActionMessage` and `SmoothCommandV2ActionOptions`
+- A smooth channel sends commands only after the first sync of an open
+  connection. Until then it keeps the newest 256, and `resync()` does nothing.
 - Smooth push consumers own frame advancement while attached. Use pull mode
   to drive sampling from your own frame loop. The authority's opt-in
   `drain({ reuse: true })` lends a read-only view until the next drain.
@@ -533,6 +535,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Presence shares field updates across subscribers using opcode 4 in
   schema 1. Use `PRESENCE_CAPABILITY` and `PRESENCE_SCHEMA_VERSION` in
   place of the earlier prerelease's version 2 constants.
+  `createPresenceWireCodec()` has no `state` any more.
 - Logical subscriptions are indexed by topic. The server groups eligible
   writes to one socket and reuses the connection data read on ingress.
   Cluster relays copy pending data in blocks and drain contiguous frames.
@@ -592,9 +595,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   adapter need no opt-out. The adapter and generated server report missing
   or incompatible binaries at build time and startup with recovery steps.
 - The adapter now installs uWebSockets.js from GitHub (v20.72.0 by default).
-  Applications can select their own compatible version. Unlike next.98 and
-  next.99, a fresh server install needs GitHub access. Use svelte-adapter-ws
-  if your network blocks GitHub.
+  Applications can select their own compatible version. An entry for it that
+  is left in your `package.json` counts, which next.98 and next.99 ignored:
+  remove it or use v20.69.0 or newer. The start and the preflight warn about an
+  older one, which can stall large downloads. Unlike next.98 and next.99, a
+  fresh server install needs GitHub access. Use svelte-adapter-ws if your
+  network blocks GitHub.
 - Moving to uWebSockets.js 20.72 changes how the native HTTP parser handles
   malformed requests and streaming:
   - **Malformed `Host` headers**: an empty `Host` or one containing a space,
@@ -1130,8 +1136,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `allowNonAsciiTopics`, `authPathRequireOrigin`,
   `compressCredentialedResponses`, `unsafeSameOriginWithoutHostPin`, and
   `adminAuthAcknowledged` across the build, the `uws()` Vite plugin, and
-  `createTestServer`. A string such as `'true'` was ignored without a message;
-  convert environment variables to booleans first.
+  `createTestServer`. A string such as `'true'`, a number or `null` was ignored
+  without a message and is refused now. Convert environment variables to
+  booleans first, and leave an option out for its default.
 - Contributor and Svelte 4 setup checks accept equivalent npm command spellings.
   The fixture check distinguishes executable steps from comments and prose.
 - The transport guide points to the built Bun adapter checks for repeated
@@ -1338,7 +1345,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   send buffers stay private to native delivery.
 - The ecosystem upgrade guide links directly to the 0.6 migration instructions
   for extensions and svelte-realtime.
-- Coalesced relay refusals now increment the `coalesced` metric series.
+- Coalesced relay refusals now count under `lane="coalesced"` of
+  `relay_frame_refused_total`, no longer under `lane="publish"`.
   A refused frame does not establish local subscriber delivery.
 - A cluster worker that exits before it can be asked for its metrics keeps
   its last counter and histogram totals in the scrape. Its counters used to

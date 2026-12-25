@@ -75,7 +75,8 @@ prerequisite fails, the command exits non-zero and explains how to fix it.
 npm exec -- svelte-adapter-uws-preflight
 ```
 
-Continue only after the command prints `preflight OK`.
+Continue only after the command prints `preflight OK`. A `WARN` line above it names a
+uWebSockets.js version that loads but is older than the adapter supports.
 
 ## Version compatibility
 

@@ -264,6 +264,7 @@ once per connection:
   processes capabilities. It also closes a `hello` without a revision that
   comes from an earlier bundled client: one with `seq.epoch:1`, or with `lease`
   and one of `presence.protocol:1`, `smooth.protocol:1` or `cellsnap.protocol:1`.
+  See [custom clients](./docs/wire-compatibility.md#custom-clients-and-servers).
 - Any other client may omit `hello` or its `wireRevision`. Everything a server
   sends before `hello` is base JSON. A client that decodes binary codecs SHOULD
   check the revision in `welcome` and send its own.
