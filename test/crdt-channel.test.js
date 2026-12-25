@@ -425,7 +425,8 @@ describe('sync lifecycle', () => {
 		ch.destroy();
 	});
 
-	it('heals pending and degraded state on refocus but skips a healthy exchange', async () => {
+	/** A page that a test hides with `emit(true)` and shows with `emit(false)`. */
+	function mockPage() {
 		const listeners = new Map();
 		let hidden = false;
 		const previousDocument = globalThis.document;
@@ -437,10 +438,51 @@ describe('sync lifecycle', () => {
 			},
 			removeEventListener(type, fn) { listeners.get(type)?.delete(fn); }
 		});
-		const emit = next => {
-			hidden = next;
-			for (const fn of [...(listeners.get('visibilitychange') || [])]) fn();
+		return {
+			emit(next) {
+				hidden = next;
+				for (const fn of [...(listeners.get('visibilitychange') || [])]) fn();
+			},
+			restore() {
+				if (previousDocument === undefined) delete globalThis.document;
+				else globalThis.document = previousDocument;
+			}
 		};
+	}
+
+	it('sends the parts of a large upload while the page is hidden', async () => {
+		const page = mockPage();
+		clientModule.connect().close();
+		await flush(2);
+		clientModule.connect();
+		const s = makeServer();
+		const { sync } = s.transport, synced = [];
+		s.transport.sync = async (sv) => {
+			// Hidden from the second part on.
+			if (s.uploads.length === 2) page.emit(true);
+			synced.push(ch.synced);
+			return { ...await sync(sv), maxUpdateBytes: 1000 };
+		};
+		const ch = createCrdtChannel({ transport: s.transport, reconcileIntervalMs: 0 });
+		try {
+			for (let i = 0; i < 20; i++) ch.text('t').insert(0, String(i % 10).repeat(500));
+			await vi.waitFor(() => expect(ch.synced).toBe(true));
+			expect(synced).not.toContain(true);
+			expect(s.uploads).toHaveLength(20);
+			expect(s.doc.getText('t').toString()).toBe(ch.text('t').toString());
+			ch.text('t').insert(0, 'hidden');
+			expect(s.uploads).toHaveLength(21);
+			page.emit(false);
+			await flush();
+			expect(s.syncs).toHaveLength(20);
+		} finally {
+			ch.destroy();
+			page.restore();
+		}
+	});
+
+	it('heals pending and degraded state on refocus but skips a healthy exchange', async () => {
+		const { emit, restore } = mockPage();
 		clientModule.connect().close();
 		await flush(2);
 		clientModule.connect();
@@ -507,8 +549,7 @@ describe('sync lifecycle', () => {
 			}
 		} finally {
 			ch.destroy();
-			if (previousDocument === undefined) delete globalThis.document;
-			else globalThis.document = previousDocument;
+			restore();
 		}
 	});
 

@@ -94,9 +94,14 @@ const HEALTHY_RECONCILE_MS = 30000;
 /** Pre-sync frame buffer bound; overflow drops oldest (pending-structs heals). */
 const PRESYNC_BUFFER_CAP = 256;
 
-/** After so many local edits without a sync, neighbours become one, up to so many bytes. */
+/**
+ * What a channel keeps of its local edits until a sync confirms them. After
+ * so many, neighbours become one of up to so many bytes. Past the total it
+ * forgets them, and the parts of a large upload are cut from the document.
+ */
 const KEPT_EDITS = 1024;
 const KEPT_EDIT_BYTES = 4096;
+const KEPT_BYTES = 8 * 1024 * 1024;
 
 const EMPTY_UPDATE = /* @__PURE__ */ Uint8Array.of(0, 0);
 
@@ -241,6 +246,7 @@ export function createCrdtChannel(options) {
 	 * @type {Uint8Array[]}
 	 */
 	let edits = [];
+	let editBytes = 0;
 	/** What the server takes, as its last answer said. */
 	let maxUpdateBytes = Infinity, maxFrameBytes = Infinity, maxDocumentBytes = Infinity;
 	/** The size of a part. It fits into a JSON frame too, where a byte takes up to four characters. */
@@ -315,9 +321,15 @@ export function createCrdtChannel(options) {
 		(u8.length + 16 <= maxFrameBytes && canSendBinary(u8.length)) ||
 		JSON.stringify(Array.from(u8)).length + frameOverhead <= maxFrameBytes));
 
+	/** @param {Uint8Array[]} list the local edits that the server may lack */
+	function keep(list) {
+		edits = list;
+		editBytes = list.reduce((sum, edit) => sum + edit.length, 0);
+	}
+
 	/** Make one of small edits that follow each other. */
 	function packEdits() {
-		edits = pack(edits, Math.min(KEPT_EDIT_BYTES, partBytes));
+		keep(pack(edits, Math.min(KEPT_EDIT_BYTES, partBytes)));
 	}
 
 	/**
@@ -356,7 +368,9 @@ export function createCrdtChannel(options) {
 		localWrites = true;
 		if (!everSynced || partBytes < Infinity) {
 			edits.push(update);
-			if (edits.length % KEPT_EDITS === 0) packEdits();
+			editBytes += update.length;
+			if (editBytes > KEPT_BYTES) keep([]);
+			else if (edits.length % KEPT_EDITS === 0) packEdits();
 		}
 		if (!synced || uploading) return;
 		if (fits(update)) return sendUpstream(update);
@@ -546,7 +560,7 @@ export function createCrdtChannel(options) {
 			edits = parts.reverse();
 		}
 		packEdits();
-		edits = pack(edits, partBytes);
+		keep(pack(edits, partBytes));
 	}
 
 	/**
@@ -560,7 +574,7 @@ export function createCrdtChannel(options) {
 	 */
 	function upload(mine, vector, known, asked) {
 		const clocks = Y.decodeStateVector(vector);
-		edits = edits.filter((edit) => lacks(edit, clocks, known));
+		keep(edits.filter((edit) => lacks(edit, clocks, known)));
 		if (fits(mine)) {
 			sendUpstream(mine);
 			return true;
@@ -570,7 +584,7 @@ export function createCrdtChannel(options) {
 		for (const edit of edits) for (const [client, clock] of Y.parseUpdateMeta(edit).from) if (!kept.has(client)) kept.set(client, clock);
 		// A server that was restarted can lack more than the last edits.
 		if (edits.length === 0 || ![...Y.parseUpdateMeta(mine).from].every(([client, clock]) => clock >= /** @type {number} */ (kept.get(client)))) {
-			edits = cut(mine, partBytes, known()) ?? [mine];
+			keep(cut(mine, partBytes, known()) ?? [mine]);
 			if (edits.length === 0) return true;
 		}
 		divideEdits();
@@ -736,7 +750,7 @@ export function createCrdtChannel(options) {
 						return;
 					}
 					localWrites = rejected = uploading = false;
-					edits = [];
+					keep([]);
 					restoring = true;
 					for (const emit of notify) {
 						try { emit(); } catch { /* isolate consumers */ }
@@ -805,8 +819,8 @@ export function createCrdtChannel(options) {
 							if (accessChanged) notifyState();
 							return;
 						}
-					} else if (mine !== null) edits = [];
-					if (partBytes === Infinity) edits = [];
+					} else if (mine !== null) keep([]);
+					if (partBytes === Infinity) keep([]);
 				}
 				if (lastStatus !== 'open' && !(lastStatus === 'suspended' && (synced || uploading))) {
 					// Settled while disconnected (or pre-sync hidden): the data applied
@@ -1138,11 +1152,13 @@ export function createCrdtChannel(options) {
 			// The rest of an upload in parts goes out now. Nobody asks for the
 			// server's state after each of them any more.
 			if (uploading && (lastStatus === 'open' || lastStatus === 'suspended')) {
-				divideEdits();
-				for (const edit of edits) {
-					if (!fits(edit)) break;
-					sendUpstream(edit);
-				}
+				try {
+					divideEdits();
+					for (const edit of edits) {
+						if (!fits(edit)) break;
+						sendUpstream(edit);
+					}
+				} catch { /* never throw out of destroy */ }
 			}
 			destroyed = true;
 			// Tell the server this mount is gone so its reference releases

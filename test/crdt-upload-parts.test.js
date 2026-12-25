@@ -321,6 +321,15 @@ function editBoard({ channel, cards, order, text, mine }, steps, seed = 7) {
 		expect(test.view.text.startsWith('offline')).toBe(true);
 	});
 
+	it('arrives when it is more than the channel keeps of its edits', async () => {
+		const test = await open({ limits: { maxUpdateBytes: 2 ** 20, maxDocumentBytes: 2 ** 24 }, maxPayloadLength: 2 ** 23 });
+		for (let i = 0; i < 100; i++) test.text.insert(test.text.length, String(i % 10).repeat(100_000));
+		test.cards.set('last', {});
+		await test.done(15_000);
+		expect(test.refused).toEqual([]);
+		expect(Math.max(...test.updates)).toBeLessThanOrEqual(2 ** 20);
+	}, 20_000);
+
 	it('fits into the frames of the server as JSON', async () => {
 		// The server closes the connection for a larger frame.
 		const test = await open({ limits: { maxFrameBytes: 16_384 }, maxPayloadLength: 16_384 });
