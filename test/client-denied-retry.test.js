@@ -150,6 +150,34 @@ describe('subscription retry policy', () => {
 		expect(socket.requests.slice(2).map(r => r.topics)).toEqual([['feed']]);
 	});
 
+	it('reports no refusal of a subscribe that the page released before its answer', async () => {
+		await start(['room', 'other'], {});
+		const denials = [];
+		const stop = connection.denials.subscribe(value => { if (value) denials.push(value); });
+		const [{ ref: first }] = socket.requests;
+		for (let i = 0; i < 2; i++) {
+			connection.unsubscribe('room');
+			connection.subscribe('room');
+			await vi.advanceTimersByTimeAsync(0);
+		}
+		const [, { ref: second }, { ref: third }] = socket.requests;
+		// The server answers each one when its hook is done, in any order.
+		socket.receive({ type: 'subscribed', topic: 'room', ref: third });
+		socket.deny('room', 'FORBIDDEN', second);
+		socket.deny('room', 'RATE_LIMITED', first);
+		await vi.advanceTimersByTimeAsync(60000);
+		expect([denials, socket.requests.length, console.warn.mock.calls]).toEqual([[], 3, []]);
+		// Everything else is reported: another topic of that frame, a frame of the
+		// application's own, and a later refusal of the same topic.
+		socket.deny('other', 'FORBIDDEN', first);
+		socket.deny('room', 'UNAUTHENTICATED', 'own');
+		socket.deny('room', 'FORBIDDEN', first);
+		expect(denials.map(({ topic, reason, ref }) => [topic, reason, ref])).toEqual([
+			['other', 'FORBIDDEN', first], ['room', 'UNAUTHENTICATED', 'own'], ['room', 'FORBIDDEN', first]
+		]);
+		stop();
+	});
+
 	it('preserves rate-limit retries for legacy replies without a ref by default', async () => {
 		await start(['feed'], {});
 		socket.receive({ type: 'subscribe-denied', topic: 'feed', reason: 'RATE_LIMITED' });
@@ -265,6 +293,34 @@ it.runIf(hasUWS).each(['subscribe', 'subscribeBatch'])('recovers a temporary %s 
 		await expect.poll(() => received.map(e => e.topic)).toEqual(topics);
 		for (const off of release) off();
 		stop();
+	} finally {
+		connection?.close();
+		await server.close();
+	}
+});
+
+it.runIf(hasUWS)('is subscribed without a refusal when the page leaves and comes back twice while the hook runs', async () => {
+	const gate = Promise.withResolvers();
+	let calls = 0;
+	const server = await createTestServer({ handler: { async subscribe() { calls++; await gate.promise; } } });
+	try {
+		connection = client.connect({ url: server.wsUrl });
+		await client.ready();
+		const denied = [], received = [];
+		connection.denials.subscribe(d => { if (d) denied.push(d); });
+		for (let visit = 1; visit <= 3; visit++) {
+			const leave = connection.on('room').subscribe(event => { if (event) received.push(event.data); });
+			await expect.poll(() => calls).toBe(visit);
+			if (visit === 3) break;
+			leave();
+			// Coming back in the same step would keep the first subscribe.
+			await new Promise(resolve => setTimeout(resolve, 10));
+		}
+		gate.resolve();
+		await expect.poll(() => server.platform.subscribers('room')).toBe(1);
+		server.platform.publish('room', 'put', 'in');
+		await expect.poll(() => received).toEqual(['in']);
+		expect(denied).toEqual([]);
 	} finally {
 		connection?.close();
 		await server.close();

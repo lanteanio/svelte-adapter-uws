@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import { createServer } from 'node:http';
 import { request as httpRequest } from 'node:http';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import {
 	isSafeUrl,
 	checkUrl,
@@ -992,9 +994,8 @@ describe('NAT64 reading coverage', () => {
 			expect(classifyAddress(nat64Embed(len, '8.8.8.8'), opts)).toBeNull();
 		}
 
-		// A declaration a deployment gets wrong must not weaken the guard: an
-		// unusable value is ignored and every length is read, which is the
-		// fail-closed direction.
+		// A declaration a deployment gets wrong must not weaken the guard: with a
+		// value that cannot be read, or an empty one, every length is read here.
 		for (const bad of ['', 'not-a-prefix', '64:ff9b::', '64:ff9b::/97', '64:ff9b::/0', 'zz::/96']) {
 			expect(classifyAddress('64:ff9b::a9fe:a9fe', { nat64Prefix: bad })).toBe('metadata');
 		}
@@ -1234,6 +1235,60 @@ describe('nat64Prefix reaches every entry point that documents it', () => {
 				'metadata'
 			);
 		}
+	});
+});
+
+describe('a nat64Prefix that cannot be read', () => {
+	// A prefix of the network's own, outside 64:ff9b::/32. Without the
+	// declaration nothing marks an address behind it as translated.
+	const metadata = 'http://[2a01:4f8:1::a9fe:a9fe]:8080/latest/meta-data/';
+	const priv = 'http://[2a01:4f8:1::c0a8:101]/';
+	const unreadable = [
+		'2a01:4f8:1::', '"2a01:4f8:1::/96"', '2a01:4f8:1::/95', '2a01:4f8:1:/96', '2a01:4f8:1:: /96',
+		'2a01:4f8:1::/096', 'not-a-prefix', { prefix: '2a01:4f8:1::', length: 96 }, 96, true
+	];
+
+	it('reads the right value in brackets, in upper case and with white space around it', () => {
+		for (const nat64Prefix of ['2a01:4f8:1::/96', '[2a01:4f8:1::]/96', '2A01:4F8:1::/96', ' 2a01:4f8:1::/96', '2a01:4f8:1::/96\n', '\t2a01:4f8:1::/96 \r\n']) {
+			expect(checkUrl(metadata, { nat64Prefix })).toEqual({ safe: false, reason: 'metadata' });
+			expect(checkUrl(priv, { nat64Prefix })).toEqual({ safe: false, reason: 'rfc1918' });
+			expect(checkUrl('https://example.com/', { nat64Prefix })).toEqual({ safe: true });
+		}
+	});
+
+	it('treats undefined, null and a blank string as not set', () => {
+		for (const nat64Prefix of [undefined, null, '', '   ', '\n']) {
+			const options = /** @type {any} */ ({ nat64Prefix });
+			expect(checkUrl('https://example.com/', options)).toEqual({ safe: true });
+			expect(checkUrl(metadata, options)).toEqual({ safe: true });
+			expect(classifyAddress('8.8.8.8', options)).toBeNull();
+		}
+	});
+
+	it('refuses every destination that would have passed, and never throws', async () => {
+		for (const value of unreadable) {
+			const options = /** @type {any} */ ({ nat64Prefix: value });
+			const refused = { safe: false, reason: 'invalid-nat64-prefix' };
+			expect(checkUrl(metadata, options)).toEqual(refused);
+			expect(checkUrl(priv, options)).toEqual(refused);
+			expect(checkUrl('https://example.com/', options)).toEqual(refused);
+			expect(isSafeUrl('https://example.com/', options)).toBe(false);
+			expect(classifyAddress('8.8.8.8', options)).toBe('invalid-nat64-prefix');
+			expect(isAddressSafe('2a01:4f8:1::a9fe:a9fe', options)).toBe(false);
+			expect(await checkUrlResolved('https://example.com/', { ...options, resolve: async () => ['93.184.216.34'] })).toEqual(refused);
+			expect(await validateRedirectHop('https://example.com/', '/next', options)).toEqual(refused);
+			expect(() => createPinnedLookup(['93.184.216.34'], options)).toThrow(/invalid-nat64-prefix/);
+		}
+	});
+
+	it('keeps the reason of what is refused anyway, and leaves mode off alone', () => {
+		const options = { nat64Prefix: '64:ff9b::96' };
+		expect(checkUrl('http://[64:ff9b::a9fe:a9fe]/', options)).toEqual({ safe: false, reason: 'metadata' });
+		expect(checkUrl('http://127.0.0.1/', options)).toEqual({ safe: false, reason: 'loopback' });
+		expect(checkUrl('ftp://example.com/', options)).toEqual({ safe: false, reason: 'bad-scheme' });
+		expect(classifyAddress('10.0.0.1', options)).toBe('rfc1918');
+		expect(classifyAddress('example.com', options)).toBe('not-an-ip');
+		expect(checkUrl('https://example.com/', { ...options, mode: 'off' })).toEqual({ safe: true });
 	});
 });
 
@@ -1569,6 +1624,11 @@ describe('safe-url: RFC 6666 discard-only and RFC 5737 / RFC 3849 documentation 
 });
 
 describe('safe-url: TOCTOU pinning (checkUrlResolved + createPinnedLookup + validateRedirectHop)', () => {
+	/** Call a pinned lookup and wait for its answer. */
+	const answerOf = (lookup, ...args) => new Promise((resolve) => {
+		lookup(...args, (err, addr, fam) => resolve({ err, addr, fam }));
+	});
+
 	it('canonicalises obfuscated IPv4, expanded/bracketed IPv6, and { address } records in checkUrlResolved', async () => {
 		const r = await checkUrlResolved('https://dual.example./hook', {
 			resolve: async () => [
@@ -1585,28 +1645,27 @@ describe('safe-url: TOCTOU pinning (checkUrlResolved + createPinnedLookup + vali
 		expect(Object.isFrozen(r.addresses)).toBe(true);
 	});
 
-	it('createPinnedLookup supports (host, cb), (host, family, cb), (host, options, cb), and { all: true }', () => {
+	it('createPinnedLookup supports (host, cb), (host, family, cb), (host, options, cb), and { all: true }', async () => {
 		const input = ['93.184.216.34', '2606:4700:4700::1111', '1.1.1.1'];
 		const lookup = createPinnedLookup(input);
 		// Mutating caller input after creation must have no effect.
 		input[0] = '127.0.0.1';
 
 		// 2-arg form (hostname, cb) -> first address in resolution order
-		let res = null;
-		lookup('dual.example', (err, addr, fam) => { res = { err, addr, fam }; });
-		expect(res).toEqual({ err: null, addr: '93.184.216.34', fam: 4 });
+		expect(await answerOf(lookup, 'dual.example')).toEqual({ err: null, addr: '93.184.216.34', fam: 4 });
 
 		// 3-arg numeric family form
-		lookup('dual.example', 6, (err, addr, fam) => { res = { err, addr, fam }; });
-		expect(res).toEqual({ err: null, addr: '2606:4700:4700::1111', fam: 6 });
+		expect(await answerOf(lookup, 'dual.example', 6)).toEqual({ err: null, addr: '2606:4700:4700::1111', fam: 6 });
 
 		// 3-arg options form with family string
-		lookup('dual.example', { family: 'IPv6' }, (err, addr, fam) => { res = { err, addr, fam }; });
-		expect(res).toEqual({ err: null, addr: '2606:4700:4700::1111', fam: 6 });
+		expect(await answerOf(lookup, 'dual.example', { family: 'IPv6' }))
+			.toEqual({ err: null, addr: '2606:4700:4700::1111', fam: 6 });
 
 		// { all: true } returns fresh copies of all pinned records in order
-		let allRes = null;
-		lookup('dual.example', { all: true }, (err, addrs) => { allRes = { err, addrs }; });
+		const allOf = (options) => new Promise((resolve) => {
+			lookup('dual.example', options, (err, addrs) => resolve({ err, addrs }));
+		});
+		let allRes = await allOf({ all: true });
 		expect(allRes).toEqual({
 			err: null,
 			addrs: [
@@ -1618,7 +1677,7 @@ describe('safe-url: TOCTOU pinning (checkUrlResolved + createPinnedLookup + vali
 		// Mutating returned array/records must not taint subsequent calls.
 		allRes.addrs[0].address = '127.0.0.1';
 		allRes.addrs.pop();
-		lookup('dual.example', { all: true, family: 4 }, (err, addrs) => { allRes = { err, addrs }; });
+		allRes = await allOf({ all: true, family: 4 });
 		expect(allRes).toEqual({
 			err: null,
 			addrs: [
@@ -1628,37 +1687,33 @@ describe('safe-url: TOCTOU pinning (checkUrlResolved + createPinnedLookup + vali
 		});
 	});
 
-	it('createPinnedLookup returns ENOTFOUND when requested family is absent or invalid', () => {
+	it('createPinnedLookup returns ENOTFOUND when requested family is absent or invalid', async () => {
 		const lookup = createPinnedLookup(['93.184.216.34']);
-		let err6 = null;
-		lookup('v4only.example', { family: 6 }, (err) => { err6 = err; });
+		const err6 = (await answerOf(lookup, 'v4only.example', { family: 6 })).err;
 		expect(err6).toBeInstanceOf(Error);
 		expect(err6.code).toBe('ENOTFOUND');
 
-		let errBad = null;
-		lookup('v4only.example', { family: /** @type {any} */ (5) }, (err) => { errBad = err; });
+		const errBad = (await answerOf(lookup, 'v4only.example', { family: /** @type {any} */ (5) })).err;
 		expect(errBad).toBeInstanceOf(Error);
 		expect(errBad.code).toBe('ENOTFOUND');
 	});
 
-	it('createPinnedLookup with hostname binding rejects mismatched hostnames with ENOTFOUND', () => {
+	it('createPinnedLookup with hostname binding rejects mismatched hostnames with ENOTFOUND', async () => {
 		const lookup = createPinnedLookup(['93.184.216.34'], { hostname: 'Good.Example.' });
 
-		let ok = null;
-		lookup('good.example', (err, addr, fam) => { ok = { err, addr, fam }; });
-		expect(ok).toEqual({ err: null, addr: '93.184.216.34', fam: 4 });
+		expect(await answerOf(lookup, 'good.example')).toEqual({ err: null, addr: '93.184.216.34', fam: 4 });
 
-		let okTrailing = null;
-		lookup('GOOD.EXAMPLE.', { all: true }, (err, addrs) => { okTrailing = { err, addrs }; });
+		const okTrailing = await new Promise((resolve) => {
+			lookup('GOOD.EXAMPLE.', { all: true }, (err, addrs) => resolve({ err, addrs }));
+		});
 		expect(okTrailing).toEqual({ err: null, addrs: [{ address: '93.184.216.34', family: 4 }] });
 
-		let denied = null;
-		lookup('evil.example', (err) => { denied = err; });
+		const denied = (await answerOf(lookup, 'evil.example')).err;
 		expect(denied).toBeInstanceOf(Error);
 		expect(denied.code).toBe('ENOTFOUND');
 	});
 
-	it('createPinnedLookup throws TypeError eagerly on empty, non-IP, or private addresses by default', () => {
+	it('createPinnedLookup throws TypeError eagerly on empty, non-IP, or private addresses by default', async () => {
 		expect(() => createPinnedLookup([])).toThrow(TypeError);
 		expect(() => createPinnedLookup(/** @type {any} */ ('8.8.8.8'))).toThrow(TypeError);
 		expect(() => createPinnedLookup(['example.com'])).toThrow(TypeError);
@@ -1669,10 +1724,61 @@ describe('safe-url: TOCTOU pinning (checkUrlResolved + createPinnedLookup + vali
 		expect(() => createPinnedLookup(['93.184.216.34'], { hostname: '.' })).toThrow(TypeError);
 		// Explicit allowPrivate opt-in permits private IP literals (still rejects hostnames).
 		const privLookup = createPinnedLookup(['127.0.0.1'], { allowPrivate: true });
-		let r = null;
-		privLookup('local.test', (err, addr, fam) => { r = { err, addr, fam }; });
-		expect(r).toEqual({ err: null, addr: '127.0.0.1', fam: 4 });
+		expect(await answerOf(privLookup, 'local.test')).toEqual({ err: null, addr: '127.0.0.1', fam: 4 });
 		expect(() => createPinnedLookup(['localhost'], { allowPrivate: true })).toThrow(TypeError);
+	});
+
+	it('createPinnedLookup never calls back before it has returned', async () => {
+		const lookup = createPinnedLookup(['93.184.216.34'], { hostname: 'good.example' });
+		const calls = [
+			['good.example'],
+			['good.example', { all: true }],
+			['good.example', { family: 6 }],
+			['good.example', { family: 5 }],
+			['evil.example']
+		];
+		for (const args of calls) {
+			let answered = false;
+			const answer = new Promise((resolve) => {
+				lookup(...args, () => { answered = true; resolve(undefined); });
+			});
+			expect(answered).toBe(false);
+			await answer;
+		}
+		// A missing callback is a caller error and still throws at the call.
+		expect(() => lookup('good.example', {}, /** @type {any} */ (undefined))).toThrow(TypeError);
+	});
+
+	it('a connect the host refuses at once fails the request and leaves the process running', () => {
+		// The kernel refuses a TCP connect to the broadcast address inside
+		// connect() and sends nothing. With a lookup that called back at once the
+		// 'error' event of that socket had no listener.
+		const probe = `
+			import { request as httpRequest } from 'node:http';
+			import { request as httpsRequest } from 'node:https';
+			import { createPinnedLookup } from './src/safe-url.js';
+			import { deliverWebhook } from './src/plugins/webhooks/server.js';
+			const lookup = createPinnedLookup(['255.255.255.255'], { hostname: 'hook.example', allowPrivate: true });
+			const codes = [];
+			for (const [request, url] of [[httpRequest, 'http://hook.example/'], [httpsRequest, 'https://hook.example/']]) {
+				codes.push(await new Promise((resolve) => {
+					const req = request(url, { lookup, agent: false, method: 'POST' });
+					req.on('error', (err) => resolve(typeof err.code));
+					req.end();
+				}));
+				await new Promise((resolve) => setTimeout(resolve, 20));
+			}
+			const delivery = await deliverWebhook({
+				url: 'https://hook.example/', urlMode: 'off', resolve: async () => ['255.255.255.255'], retry: { attempts: 1 }
+			}, 'topic', 'event', {});
+			codes.push(delivery.ok, typeof delivery.err.code);
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			console.log(codes.join(' '));
+		`;
+		const out = execFileSync(process.execPath, ['--input-type=module', '-e', probe], {
+			cwd: fileURLToPath(new URL('..', import.meta.url)), encoding: 'utf8', stdio: 'pipe', timeout: 20000
+		});
+		expect(out.trim()).toBe('string string false string');
 	});
 
 	it('createPinnedLookup works end-to-end with node:http while preserving the Host header', async () => {

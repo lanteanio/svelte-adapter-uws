@@ -13,12 +13,13 @@
  * @module svelte-adapter-uws/plugins/session
  */
 
+import { workerData } from 'node:worker_threads';
 import { now } from '../../runtime/runtime.js';
 import { detachName } from '../../runtime/utils/topic.js';
 
 import { readPluginOptions } from '../_shared/options.js';
 
-const OPTION_KEYS = new Set(['ttl', 'maxEntries']);
+const OPTION_KEYS = new Set(['ttl', 'maxEntries', 'perWorker']);
 
 /**
  * @typedef {Object} SessionOptions
@@ -29,6 +30,10 @@ const OPTION_KEYS = new Set(['ttl', 'maxEntries']);
  *   pruned in a single pass; if the map is still over cap after
  *   pruning, the oldest entries are evicted regardless. Set higher if
  *   you genuinely have more than 10K concurrent sessions.
+ * @property {boolean} [perWorker=false] - Keep one store in each worker of a
+ *   multi-worker runtime instead of throwing there. A sign-in and a
+ *   `delete` then reach only the worker that runs them, so use it only as a
+ *   cache in front of a store that all workers share.
  */
 
 /**
@@ -78,6 +83,11 @@ const OPTION_KEYS = new Set(['ttl', 'maxEntries']);
  *   return { token, userId: session.userId };
  * }
  *
+ * // Behind an upgrade hook, clients get only the topics that something allows.
+ * export function subscribe(ws, topic) {
+ *   return topic === `user:${ws.getUserData().userId}`;
+ * }
+ *
  * export function message(ws) {
  *   sessions.touch(ws.getUserData().token);
  * }
@@ -91,7 +101,24 @@ export function createSession(options) {
 	options = readPluginOptions(options ?? {}, {
 		factory: 'createSession', types: 'SessionOptions in svelte-adapter-uws/plugins/session', known: OPTION_KEYS
 	});
-	const { ttl, maxEntries = 10000 } = options;
+	const { ttl, maxEntries = 10000, perWorker = false } = options;
+	if (typeof perWorker !== 'boolean') {
+		throw new Error('session: perWorker must be a boolean');
+	}
+	// The entries live in this worker's memory. When several workers serve
+	// requests, a sign-in is unknown to the other ones, and delete() leaves the
+	// session alive on every worker that has seen it, where each get() extends
+	// it. Refusing at creation turns a sign-out that does not hold into an
+	// error with the fix in hand. Compute workers serve no requests.
+	if (!perWorker && Number.isInteger(workerData?.ioWorkers) && workerData.ioWorkers > 1) {
+		throw new Error(
+			'session: the in-memory session store is per-worker, so in a multi-worker ' +
+			'runtime a sign-in is unknown to the other workers and delete() leaves the ' +
+			'session alive on them. Use createDistributedSession from ' +
+			'svelte-adapter-uws-extensions, or run a single worker. To keep one store in ' +
+			'each worker as a cache in front of a store they share, pass perWorker: true.'
+		);
+	}
 	if (typeof ttl !== 'number' || !Number.isFinite(ttl) || ttl <= 0) {
 		throw new Error('session: ttl must be a positive finite number');
 	}

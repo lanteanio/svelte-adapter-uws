@@ -16,8 +16,11 @@ Create `src/hooks.ws.js` (or `.ts`, `.mjs`) and it will be automatically discove
 
 ```js
 // Called during the HTTP -> WebSocket upgrade handshake.
-// Return an object to accept (becomes ws.getUserData()).
+// Return an object to accept (becomes ws.getUserData()), {} for a visitor
+// without user data.
 // Return false to reject with 401, or a Response to reject with that answer.
+// null, undefined, 0 and '' reject with 401 too: a lookup that found nobody
+// must not open the connection.
 // Omit this export to accept all connections.
 export async function upgrade({ headers, cookies, url, remoteAddress }) {
   const sessionId = cookies.session_id;
@@ -71,8 +74,8 @@ export function subscribe(ws, topic, { platform }) {
 // Called when a client unsubscribes from a topic (optional). Clean up per-topic
 // state here. It also runs for a topic your subscribe hook admitted when the
 // connection has no subscription left and the adapter answers RATE_LIMITED, and
-// a second time when the client unsubscribed before an async subscribe hook
-// had finished. It is fire-and-forget, a returned promise is not awaited. A throw
+// a second time when the topic was unsubscribed before an async subscribe hook
+// had finished, whatever that hook answered. It is fire-and-forget, a returned promise is not awaited. A throw
 // or a rejection is reported as ADAPTER-ERR-UNSUBSCRIBE-HOOK and the connection survives.
 export function unsubscribe(ws, topic, { platform }) {
   console.log(`Unsubscribed from ${topic}`);
@@ -253,6 +256,10 @@ The denial is surfaced on the client through the `denials` store. Show it as a b
 {/if}
 ```
 
+A page can release a topic before the server has answered its subscribe, for example
+when somebody leaves a room and comes back at once. The denial of a released subscribe
+does not appear in `denials`, because the page no longer asks for it.
+
 The server's `subscribe` hook controls denial reasons:
 
 ```js run
@@ -271,6 +278,13 @@ Any other answer, such as `403`, `{ allowed: false }`, a `Response` or an
 [reports its type](./errors.md#adapter-err-subscribe-hook), at most once a
 minute for each hook.
 
+Decide in the hook itself. `platform.subscribe` and `platform.checkSubscribe`
+ask the hook, so calling one for the topic the hook is deciding runs the hook
+again, thousands of times for one request. Once 4096 of these calls wait on one
+connection, its further ones answer `RATE_LIMITED` until all have answered, and
+the server [says so once](./errors.md#adapter-err-subscribe-hook-loop). Calling
+them for another topic is fine unless the rule for that topic asks back.
+
 The client automatically retries only `RATE_LIMITED` by default (see
 [Capacity model](./adapter-options.md#capacity-model)). If a temporary database or session-store
 failure can make `subscribe` or `subscribeBatch` throw, opt into retries
@@ -284,8 +298,8 @@ its first six. The two reasons share a counter. The first retry group waits
 250 to 500 ms, then the delay range doubles at each step. Topics at the same
 step retry together, including their recovery offsets after reconnect.
 If the lease queue is full, a dropped retry consumes one attempt. The
-client schedules the next step if the topic has attempts left. Every
-denial still reaches `denials`, even if a later attempt succeeds.
+client schedules the next step if the topic has attempts left. Every one
+of these denials still reaches `denials`, even if a later attempt succeeds.
 
 `FORBIDDEN`, `UNAUTHENTICATED`, `INVALID_TOPIC` and custom reasons are final.
 Reserve `INTERNAL_ERROR` for failures you want to retry if you enable this

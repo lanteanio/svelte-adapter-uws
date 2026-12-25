@@ -60,6 +60,7 @@ generate and ship their own runtime-owned references on the same release channel
 | [ADAPTER-ERR-SUBSCRIBE-OPEN](#adapter-err-subscribe-open) | `runtime.subscription.open` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.subscription event=runtime.subscription.open severity=warn] Any client can subscribe to any topic. Check access in subscribeBatch if present, or in subscribe. To require a server grant for each topic, set websocket.authorizeWireSubscribe to "strict". Set it to false to declare public access.` |
 | [ADAPTER-ERR-SUBSCRIBE-UNGRANTED](#adapter-err-subscribe-ungranted) | `runtime.subscription.ungranted` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.subscription event=runtime.subscription.ungranted severity=warn] A client subscription was refused because the handler exports upgrade and nothing granted the topic. Grant it with platform.subscribe(ws, topic), or check access in subscribeBatch if present or in subscribe. Only if every topic is public, set websocket.authorizeWireSubscribe to false.` |
 | [ADAPTER-ERR-SNAPSHOT-UNHELD](#adapter-err-snapshot-unheld) | `runtime.subscription.snapshot-unheld` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.subscription event=runtime.subscription.snapshot-unheld severity=warn] A client asked for the snapshot of a topic its connection does not hold, such as the people or the cursors of a room, and was refused. Its page stays empty. Read the topic on that page with on(topic), or grant it on the server with platform.subscribe(ws, topic).` |
+| [ADAPTER-ERR-SUBSCRIBE-HOOK-LOOP](#adapter-err-subscribe-hook-loop) | `runtime.subscription.hook-loop` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.subscription event=runtime.subscription.hook-loop severity=warn] A connection has 4096 subscribe checks running at once, so further ones are refused with RATE_LIMITED until all of them have answered. A subscribe or subscribeBatch hook that calls platform.subscribe or platform.checkSubscribe for the topic it is deciding runs itself again. Return the decision from the hook instead.` |
 | [ADAPTER-ERR-CONNECTION-UNBOUNDED](#adapter-err-connection-unbounded) | `runtime.connection.unbounded` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.connection event=runtime.connection.unbounded severity=warn] WebSocket connections have no per-worker limit. Set websocket.upgradeAdmission.maxConnections to bound open sockets and pending upgrades.` |
 | [ADAPTER-ERR-DELIVERY-AUTHORIZATION-DENIED](#adapter-err-delivery-authorization-denied) | `delivery-authorization.denied` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.delivery-authorization event=delivery-authorization.denied severity=warn] The delivery policy refused a frame and its connection is closed; closeCode is 1013, or null when it was already closed.` |
 | [ADAPTER-ERR-DELIVERY-AUTHORIZATION-FAILED](#adapter-err-delivery-authorization-failed) | `delivery-authorization.failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.delivery-authorization event=delivery-authorization.failed severity=error] The delivery policy could not decide a frame and its connection is closed; closeCode is 1011, or null when it was already closed.` |
@@ -176,6 +177,7 @@ Indexed events:
 - `runtime.subscription.open` - [ADAPTER-ERR-SUBSCRIBE-OPEN](#adapter-err-subscribe-open)
 - `runtime.subscription.ungranted` - [ADAPTER-ERR-SUBSCRIBE-UNGRANTED](#adapter-err-subscribe-ungranted)
 - `runtime.subscription.snapshot-unheld` - [ADAPTER-ERR-SNAPSHOT-UNHELD](#adapter-err-snapshot-unheld)
+- `runtime.subscription.hook-loop` - [ADAPTER-ERR-SUBSCRIBE-HOOK-LOOP](#adapter-err-subscribe-hook-loop)
 - `runtime.connection.unbounded` - [ADAPTER-ERR-CONNECTION-UNBOUNDED](#adapter-err-connection-unbounded)
 - `delivery-authorization.denied` - [ADAPTER-ERR-DELIVERY-AUTHORIZATION-DENIED](#adapter-err-delivery-authorization-denied)
 - `delivery-authorization.failed` - [ADAPTER-ERR-DELIVERY-AUTHORIZATION-FAILED](#adapter-err-delivery-authorization-failed)
@@ -717,12 +719,12 @@ searchable log prefix is:
 
 - **Code/event:** `runtime.websocket-upgrade.failed`
 - **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket-upgrade event=runtime.websocket-upgrade.failed severity=error] The WebSocket upgrade hook failed.`
-- **Cause:** The application upgrade hook threw while a client was being upgraded.
-- **Consequence:** That upgrade does not complete and the client cannot open its WebSocket.
+- **Cause:** The application upgrade hook threw while a client was being upgraded, or it answered null, undefined, 0, NaN or an empty string, bare or as the user data of upgradeResponse(). Those are the answers of a lookup that found nobody.
+- **Consequence:** That upgrade does not complete and the client cannot open its WebSocket. A throw answers 500, an empty answer 401 as false does.
 - **Automatic recovery:** None. The client retries by reconnecting, which runs the hook again.
-- **Next action:** Read the attached error and fix the hook. Persistent failure presents to users as a connection that never establishes, while HTTP continues to work.
+- **Next action:** Read the attached error and fix the hook. Persistent failure presents to users as a connection that never establishes, while HTTP continues to work. If the message names the type of an answer instead, return an object to accept, {} for a visitor without user data, and false to refuse; it is printed at most once a minute for each hook.
 - **Runtime help:** `docs/errors.md#adapter-err-upgrade-hook`
-- **Runtime sources:** [src/runtime/handler.js](../src/runtime/handler.js), [src/vite.js](../src/vite.js), [src/testing.js](../src/testing.js)
+- **Runtime sources:** [src/runtime/handler.js](../src/runtime/handler.js), [src/vite.js](../src/vite.js), [src/testing.js](../src/testing.js), [src/runtime/utils/hook-failure-diagnostic.js](../src/runtime/utils/hook-failure-diagnostic.js)
 
 <a id="adapter-err-connection-setup"></a>
 ## `ADAPTER-ERR-CONNECTION-SETUP`
@@ -795,6 +797,18 @@ searchable log prefix is:
 - **Next action:** Read the topic on the page with on(topic), or grant it with platform.subscribe(ws, topic). To watch without appearing in the list, call trackedSubscribe(ws, topic) from svelte-adapter-uws/subscriptions on the server. If every room is public and the subscribe hook only records, export it through markSideEffectHooks(hooks, names, { observerCheck: true }); behind an upgrade hook, also set websocket.authorizeWireSubscribe to false.
 - **Runtime help:** `docs/errors.md#adapter-err-snapshot-unheld`
 - **Runtime sources:** [src/runtime/utils/open-subscribe-notice.js](../src/runtime/utils/open-subscribe-notice.js)
+
+<a id="adapter-err-subscribe-hook-loop"></a>
+## `ADAPTER-ERR-SUBSCRIBE-HOOK-LOOP`
+
+- **Code/event:** `runtime.subscription.hook-loop`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.subscription event=runtime.subscription.hook-loop severity=warn] A connection has 4096 subscribe checks running at once, so further ones are refused with RATE_LIMITED until all of them have answered. A subscribe or subscribeBatch hook that calls platform.subscribe or platform.checkSubscribe for the topic it is deciding runs itself again. Return the decision from the hook instead.`
+- **Cause:** Both calls ask the application's hook, so a hook that makes one for its own topic, or for a topic whose rule asks back, starts another run of itself before it answers. A server that starts thousands of such calls on one connection against a slow hook reaches the same limit.
+- **Consequence:** One request of a client runs the hook thousands of times. Once 4096 calls of a connection wait for their hook, its further ones return RATE_LIMITED until all of them have answered, which refuses the topic if the hook passes that answer on.
+- **Automatic recovery:** The runs end by themselves and other connections keep their own count. The line is printed once per worker; the loop runs again with the next request for the topic.
+- **Next action:** Decide in the hook itself: return false or a reason to refuse, and nothing to allow, which also subscribes the connection. Share a rule between topics as a plain function that the hook calls. Calling platform.subscribe for another topic is fine as long as that topic's rule does not ask back.
+- **Runtime help:** `docs/errors.md#adapter-err-subscribe-hook-loop`
+- **Runtime sources:** [src/runtime/utils/subscribe-loop-notice.js](../src/runtime/utils/subscribe-loop-notice.js)
 
 <a id="adapter-err-connection-unbounded"></a>
 ## `ADAPTER-ERR-CONNECTION-UNBOUNDED`

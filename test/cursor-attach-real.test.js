@@ -161,6 +161,40 @@ for (const surface of surfaces) {
 			expect(await moved(bob, 'room', 22, 0), 'a detached socket writes nothing').toBeNull();
 		});
 
+		it('shows the only move of a visitor who came back while the request for the cursors still waited', async () => {
+			server = await surface.start(cursorHandler());
+			const watcher = await connect();
+			const visitor = await connect();
+			expect((await rpc(watcher, 'join', 'room')).event).toBe('attached');
+			const enter = async () => {
+				expect((await subscribe(visitor, 'room')).type).toBe('subscribed');
+				visitor.send({ type: 'cursor-snapshot', topic: 'room' });
+			};
+			const leave = () => visitor.send({ type: 'unsubscribe', topic: 'room' });
+			const move = (client, x) => client.send({ type: 'cursor', topic: 'room', data: { x, y: 0 } });
+			await enter();
+			expect(await visitor.waitFor(frame => frame?.topic === '__cursor:room' && frame.event === 'bulk', 3000)).not.toBeNull();
+			move(visitor, 71);
+			expect(await moved(watcher, 'room', 71)).not.toBeNull();
+
+			leave();
+			await enter();
+			move(visitor, 72);
+			move(visitor, 73);
+			expect(await moved(watcher, 'room', 73), 'the last move counts once the request is served').not.toBeNull();
+			expect(await moved(watcher, 'room', 72, 0), 'only the last one is kept').toBeNull();
+
+			// Whoever leaves before that is not seen, nor is a connection that never asked.
+			leave();
+			await enter();
+			move(visitor, 74);
+			leave();
+			move(await connect(), 75);
+			await new Promise(resolve => setTimeout(resolve, 400));
+			expect(await moved(watcher, 'room', 74, 0)).toBeNull();
+			expect(await moved(watcher, 'room', 75, 0)).toBeNull();
+		});
+
 		it('refuses an unauthorized or invalid attach before subscribing anything', async () => {
 			server = await surface.start(cursorHandler());
 			const member = await connect('?vip=1');

@@ -352,7 +352,7 @@ describe('grant-model wiring - source guards', () => {
 			'passed = limited;',
 			'reason = await platform.checkSubscribe(ws, topic, { requireGrant: true });',
 			'return reason;',
-			'}, presenceTopic, () => {'
+			'}, { tap: presenceTopic, inHook: !limited, install: () => {'
 		];
 		expectStatement(presenceSrc, 'if (!allowed && passed) snapshots?.unserved(ws, topic);', 'a refused request starts no cooldown');
 		expectStatement(presenceSrc, "if (!allowed) return typeof reason === 'string' ? reason : 'FORBIDDEN';", 'presence acts on the answer');
@@ -361,25 +361,25 @@ describe('grant-model wiring - source guards', () => {
 		// attach, so the grant requirement is the argument: only the observer
 		// passes it.
 		const cursorTap = [
-			'const { allowed, live } = await pendingSubscribe(ws, tap, async ({ cancelled, install }) => {',
+			'const { allowed, live, withdrawn } = await pendingSubscribe(ws, tap, async ({ cancelled, install }) => {',
 			'const authorized = await authorizeDerivedSubscribe(ws, topic, async () => {',
 			"if (limited && snapshots && (reason = await snapshots.request(ws, request)) !== null) return reason;",
 			'passed = limited;',
 			'reason = await platform.checkSubscribe(ws, topic, check);',
 			'return reason;',
-			'});',
+			'}, { runsHook: check === undefined });',
 			'if (!authorized || cancelled()) return false;',
 			'if (install()) {'
 		];
 		expectStatementBlock(cursorSrc, cursorTap, 'cursor installs only after authorization while the pending tap is live');
-		expectStatement(cursorSrc, 'if (allowed && live) return null;', 'only a live allowed enrollment succeeds');
+		expectStatement(cursorSrc, 'if ((allowed && live) || withdrawn) return null;', 'only a live allowed enrollment succeeds, or one that nobody waits for');
 		expectStatement(cursorSrc, 'const request = tap.slice(TOPIC_PREFIX.length);', 'the two kinds of cursor request have their own limit');
 		expectStatement(cursorSrc, 'if (passed) snapshots?.unserved(ws, request);', 'a refused request starts no cooldown');
 		expectStatement(cursorSrc, "if (!allowed && typeof reason === 'string') return reason;", 'cursor preserves the refusal');
 		expectStatement(cursorSrc, "return closed() ? 'WS_CLOSED' : 'FORBIDDEN';", 'cancelled enrollment refuses the tap');
 		expectStatement(cursorSrc, 'const OBSERVER_CHECK = Object.freeze({ requireGrant: true });', 'the observer check asks for the stricter gate');
 		expectStatement(cursorSrc, 'const refused = await admitTap(ws, room, platform, OBSERVER_CHECK, limited, feed ? TOPIC_PREFIX : MOVE_PREFIX);', 'the observer lane passes it');
-		expectStatement(cursorSrc, 'const refused = await admitTap(ws, topic, platform, undefined);', 'attach runs the ordinary server check');
+		expectStatement(cursorSrc, 'refused = await attachChecks.run(attach, () => admitTap(ws, topic, platform, undefined));', 'attach runs the ordinary server check');
 		expect(platformSrc).toContain('const requireGrant = Boolean(options && options.requireGrant)');
 	});
 

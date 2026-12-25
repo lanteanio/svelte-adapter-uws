@@ -141,7 +141,8 @@ describe('held-at-landing provenance', () => {
 		expect(await server.platform.subscribe(captured, '__group:lobby'), 'the re-grant must succeed').toBeNull();
 
 		releasePark();
-		await settle(150);
+		// The group answers a second join of a connection after 250 ms.
+		await settle(500);
 
 		const answer = answerFor(client, '__group:lobby', 1);
 		expect(answer, 'the client must be answered').toBeTruthy();

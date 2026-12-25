@@ -1,6 +1,6 @@
 import { registerAdmissionMetrics, createMetricRegistry, isBuiltInMetricsRegistry, hasBuiltInUserMetrics, withAdapterMetricsRegistration, readBuiltInCustomSamples, replayBuiltInAdapterMetrics, assertMetricsReady, replaceBuiltInMetrics } from './runtime/utils/metrics.js';
 import { runClosingHook, whenAborted } from './runtime/utils/closing-hook.js';
-import { reportSubscribeHookError, reportResumeHookError, reportResumeHookReadError } from './runtime/utils/hook-failure-diagnostic.js';
+import { reportEmptyUpgradeAnswer, reportSubscribeHookError, reportResumeHookError, reportResumeHookReadError } from './runtime/utils/hook-failure-diagnostic.js';
 import { runSubscribeHook, runSubscribeBatchHook } from './runtime/utils/subscribe-hook-runner.js';
 import { reportRecoverHookError } from './runtime/utils/recover-hook-diagnostic.js';
 import { requestSendFailureDetail, requestTimeoutMs } from './runtime/utils/request-outcome.js';
@@ -42,7 +42,8 @@ import { isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce }
 import { readSubscribeHooks, hasAuthorizingSubscribeHook, wireSubscribeArmed, carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, canSubscribeImmediately, exceedsSubscriptionCap, exceedsPendingSubscribeCap, exceedsPendingResumeCap, deniesUngrantedObserve } from './runtime/utils/subscribe-policy.js';
 import { containFilterRejection } from './runtime/utils/callback-result.js';
 import { noteRefusedSubscribe, noticeOpenSubscribe, noticeUngrantedSubscribe, noticeUnheldSnapshot } from './runtime/utils/open-subscribe-notice.js';
-import { openSharedRecords, reportsClosed, beginPendingSubscribe, runningServerGrants, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, joinedByServer, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, landPendingSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, leaveDirect, leaveAsPage, askHookAlone, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, requiresObserverMembership, isSubscriptionSettled, observableSubscriptions, subscribedTopics, isSettledSubscriptionRegistry, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
+import { noticeSubscribeLoop } from './runtime/utils/subscribe-loop-notice.js';
+import { openSharedRecords, reportsClosed, beginPendingSubscribe, runningServerGrants, pendingSubscribeTotal, beginSubscribeCheck, endSubscribeCheck, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, joinedByServer, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, landPendingSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, leaveDirect, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, requiresObserverMembership, isSubscriptionSettled, observableSubscriptions, subscribedTopics, isSettledSubscriptionRegistry, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP, leaveAsPage, askHookAlone } from './runtime/utils/ws-symbols.js';
 import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, ingressRefusedFrame, WIRE_INGRESS_CAP } from './runtime/handler/ingress.js';
 import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe } from './runtime/handler/liveness.js';
 import { registerGameIngress, relayClientGame, GAME_FANOUT_CAP, GAME_FANOUT_SCHEMA_VERSION, gameRoomUsesJson, markGameRoomJson, gameAnnouncementReceipt, gameDeliveryReceipt, hasGameFanoutRecipient, encodeGameCompact, prepareGamePublish } from './runtime/handler/game-ingress.js';
@@ -3446,10 +3447,16 @@ export async function createTestServer(input = {}) {
 			// bound production applies: pending attempts are live hook work the
 			// landed cap cannot see.
 			const pending = pendingSubscribeTotal(ud);
-			if (exceedsPendingSubscribeCap({ pending, max: MAX_PENDING_SUBSCRIBES_PER_CONNECTION })) return 'RATE_LIMITED';
 			if (!canSubscribeImmediately(topic, handler, held, pending)) {
+				const counted = beginSubscribeCheck(ws, pending);
+				if (counted === null) {
+					if (!options.__app) noticeSubscribeLoop();
+					return 'RATE_LIMITED';
+				}
 				const token = beginPendingSubscribe(ud, topic, held, true);
-				const denial = await runUserSubscribeGateT(ws, topic, 'platform');
+				let denial;
+				try { denial = await runUserSubscribeGateT(ws, topic, 'platform'); }
+				finally { endSubscribeCheck(counted); }
 				// A closed socket is a counted abort on the programmatic path.
 				if (isSettledSubscriptionRegistry(subs) || (denial !== null && isSubscriptionSettled(ws))) {
 					settlePendingSubscribe(ud, topic, token);
@@ -3531,7 +3538,14 @@ export async function createTestServer(input = {}) {
 					return 'FORBIDDEN';
 				}
 			}
-			const denial = await askHookAlone(ws, topic, () => runUserSubscribeGateT(ws, topic, requireGrant ? 'observer' : 'check'));
+			const counted = beginSubscribeCheck(ws);
+			if (counted === null) {
+				if (!options.__app) noticeSubscribeLoop();
+				return 'RATE_LIMITED';
+			}
+			let denial;
+			try { denial = await askHookAlone(ws, topic, () => runUserSubscribeGateT(ws, topic, requireGrant ? 'observer' : 'check')); }
+			finally { endSubscribeCheck(counted); }
 			if (denial !== null) return denial;
 			if (requireGrant) {
 				// Re-read after the async hook: a grant revoked inside that await must
@@ -4399,7 +4413,11 @@ export async function createTestServer(input = {}) {
 							releaseInFlight();
 						});
 					}
-					if (result === false) {
+					const wrapped = isUpgradeResponse(result);
+					let userData = wrapped ? result.userData : result;
+					// Only an object accepts, as in production; see handler.js.
+					if (!userData) {
+						if (userData !== false) reportEmptyUpgradeAnswer(upgrade, userData);
 						mUpgradeRejectedT?.inc({ reason: 'auth_rejected' });
 						responseStarted = true;
 						res.cork(() => {
@@ -4410,10 +4428,8 @@ export async function createTestServer(input = {}) {
 						releaseInFlight();
 						return;
 					}
-					let userData;
 					let responseHeaders = null;
-					if (isUpgradeResponse(result)) {
-						userData = result.userData || {};
+					if (wrapped) {
 						responseHeaders = result.headers;
 						// The app can edit a helper result after constructing it.
 						// Validate the snapshot that admission will write. A failure
@@ -4422,8 +4438,6 @@ export async function createTestServer(input = {}) {
 						// Same one-shot Cloudflare advisory production gives, so an app
 						// developing against this server is not told a different story.
 						if (responseHeaders) warnSetCookieOnUpgradeOnce(responseHeaders);
-					} else {
-						userData = result || {};
 					}
 					userData = copyUpgradeUserData(userData);
 					if (!userData.remoteAddress) userData.remoteAddress = clientIp;
@@ -5230,10 +5244,10 @@ export async function createTestServer(input = {}) {
 												// standing: the held branch below defers to a sibling attempt still in
 												// flight, so when that sibling's hook denies too, every attempt leaves
 												// through this exit and nothing remains to judge the membership.
-												// Refused for capacity after the hook admitted it, or unsubscribed while
-												// the hook ran: no membership, but state the hook may have set up.
+												// Refused for capacity after the hook admitted it: no membership,
+												// but state the hook may have set up.
 												const capped = !held && _capDenied !== null && _capDenied[topic] === denial;
-												if (settleDeniedSubscribe(batchUd, topic, batchTokens[i], held || capped || isPendingSubscribeCancelled(batchUd, topic, batchTokens[i])) === 'deny-unwind') {
+												if (settleDeniedSubscribe(batchUd, topic, batchTokens[i], held || capped) === 'deny-unwind') {
 													unwindRevokedMembership(ws, topic);
 													runUnsubscribeHook(handler.unsubscribe, ws, topic, { platform: batchUd[WS_PLATFORM] });
 												}

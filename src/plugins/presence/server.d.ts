@@ -6,6 +6,10 @@ export interface PresenceOptions<UserData = unknown, Selected extends Record<str
 	 * Client snapshot requests share a token bucket per socket. Defaults to
 	 * 240 requests, refilling at 40 per second, with a 250 ms cooldown per
 	 * topic. Repeated requests share one pending refresh. Set false to disable.
+	 *
+	 * Joins through `hooks.subscribe` have a second bucket with the same settings,
+	 * whose burst is at least `maxTopicsPerConnection`. A client that leaves a
+	 * topic and joins it again within the cooldown joins when the cooldown ends.
 	 */
 	snapshotRateLimit?: boolean | { cooldownMs?: number; burst?: number; refillPerSec?: number };
 
@@ -352,9 +356,9 @@ export interface PresenceTracker<Selected extends Record<string, any> = Record<s
 	 * broadcast in the next `diff` under `updates[key]` - so a typing toggle
 	 * sends `{ typing: true }`, not the whole user object. The update applies to
 	 * the user (per dedup key), so any of a multi-tab user's connections may call
-	 * it and every observer sees one change. A connection that is not present on
-	 * the topic is a silent no-op, and an update where no field changed is a
-	 * no-op.
+	 * it and every observer sees one change. An update where no field changed is a
+	 * no-op, and so is one for a connection that is not present on the topic. While
+	 * a repeated join of the subscribe hook waits, its fields wait with it.
 	 *
 	 * Fields listed in the `transient` option are broadcast live and in the
 	 * heartbeat, stay out of the `state` snapshot, and end with the connection
@@ -431,7 +435,8 @@ export interface PresenceTracker<Selected extends Record<string, any> = Record<s
 	/**
 	 * Ready-made WebSocket hooks for zero-config presence.
 	 *
-	 * `subscribe` handles both regular topics (calls `join`) and `__presence:*`
+	 * `subscribe` handles both regular topics (calls `join`, later when the client
+	 * joined the topic within the cooldown of `snapshotRateLimit`) and `__presence:*`
 	 * topics (installs the same observer tap as `sync` and sends the current
 	 * snapshot, under `snapshotRateLimit`). For a `__presence:*` topic it resolves to
 	 * `null` once the tap is installed, `'INVALID_TOPIC'` for a name that cannot

@@ -125,6 +125,31 @@ describeUWS('attribution against the built runtime', () => {
 		}
 	});
 
+	it('the rate limit plugin counts IPv6 visitors by network inside their tenant', async () => {
+		const consume = async (address, tenant) => {
+			const client = await connectRecordingClose(server.wsUrl, {
+				'x-client-address': address,
+				...(tenant ? { 'x-attr-mode': 'ok', 'x-attr-tenant': tenant } : {})
+			});
+			try {
+				const nonce = randomUUID();
+				client.send({ type: 'limit-probe', nonce });
+				const probe = await client.waitFor((f) => f.event === 'limit-probe' && f.data?.nonce === nonce);
+				expect(probe, 'the limiter must answer').toBeTruthy();
+				return probe.data.remaining;
+			} finally {
+				client.close();
+			}
+		};
+		expect(await consume('2001:db8:1:2::1')).toBe(4);
+		expect(await consume('2001:db8:1:2:aaaa::9')).toBe(3);
+		expect(await consume('2001:db8:1:3::1')).toBe(4);
+		expect(await consume('2001:db8:1:2::1', 'acme')).toBe(4);
+		expect(await consume('2001:db8:1:2:bbbb::1', 'acme')).toBe(3);
+		expect(await consume('203.0.113.1')).toBe(4);
+		expect(await consume('203.0.113.2')).toBe(4);
+	});
+
 	it('an invalid id closes 1008 before welcome, with the indexed diagnostic', async () => {
 		const events = [];
 		diagnostic.setOperationalEventSink((record) => { events.push(record); });

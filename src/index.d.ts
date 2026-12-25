@@ -2677,6 +2677,7 @@ export interface WebSocketHandler<UserData = unknown> {
 	 * - Return an object to accept - it becomes `ws.getUserData()`. Top-level `__proto__` and native WebSocket method names are dropped.
 	 * - Return the result of `upgradeResponse()` directly to set handshake headers. A plain object's `__upgradeResponse` key is ordinary user data.
 	 * - Return `false` to reject with 401.
+	 * - `null`, `undefined`, `0`, `NaN` and `''` reject with 401 as well, bare or as the user data of `upgradeResponse()`. They are what a lookup that found nobody answers. Return `{}` to accept a visitor without user data.
 	 * - Return a `Response` to reject with its status, headers and body. The connection is never opened, whatever the status.
 	 * - Throw, or return an `Error`, to reject with 500.
 	 * - Omit this export to accept all connections with `{}` as user data.
@@ -4686,7 +4687,9 @@ export interface Platform {
 	 * hook may be async (the framework awaits the hook before inspecting
 	 * its return). Callers must `await` the result. Fail-closed: a
 	 * throwing user hook denies with `'INTERNAL_ERROR'` rather than
-	 * crashing the caller.
+	 * crashing the caller. Past 4096 unanswered calls on one connection it
+	 * resolves to `'RATE_LIMITED'` until all of them are answered. Do not call it in a subscribe hook for the
+	 * topic that hook is deciding, because it runs the hook again.
 	 *
 	 * Pass `{ requireGrant: true }` for a client-named observer such as a
 	 * presence or cursor snapshot. Confirmed membership is required when wire
