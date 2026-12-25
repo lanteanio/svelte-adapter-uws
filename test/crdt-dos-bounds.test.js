@@ -1587,12 +1587,12 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 			auth.destroy();
 			return stored;
 		};
-		const LIMIT = 64 * 64 * 256;
+		const LIMIT = 128 * 64 * 256;
 
-		it('refuses a stored document that Yjs would build with more comparisons than 64 client updates get', async () => {
+		it('refuses a stored document that Yjs would build with more comparisons than 128 client updates get', async () => {
 			// In the order of arrival the chain is compared with the fan once. A load
-			// builds the chain first, and each of the 800 fan items passes all of it.
-			const stored = await storedAfter([fan(800), chain(1500)]);
+			// builds the chain first, and each of the 1,200 fan items passes all of it.
+			const stored = await storedAfter([fan(1200), chain(2000)]);
 			const errors = [];
 			const auth = createCrdtAuthority({ persist: { load: () => stored }, onError: (err, info) => errors.push([err.code, info.op]) });
 			const refusal = await auth.acquire('t').catch((err) => err);
@@ -1607,13 +1607,13 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 		it('opens the same items when they are cheap to build, and with a larger limit', async () => {
 			// The other order of arrival: the fan is compared with the chain, takes
 			// more than an update gets, and is stored with its neighbours as anchors.
-			const cheap = await storedAfter([chain(1500), fan(800)]);
+			const cheap = await storedAfter([chain(2000), fan(1200)]);
 			const plain = createCrdtAuthority({ persist: { load: () => cheap } });
 			await plain.acquire('t');
 			expect(Buffer.compare(plain.diff('t'), cheap)).toBe(0);
 			plain.destroy();
 
-			const stored = await storedAfter([fan(800), chain(1500)]);
+			const stored = await storedAfter([fan(1200), chain(2000)]);
 			const raised = createCrdtAuthority({ persist: { load: () => stored }, maxSamePositionInserts: 4096 });
 			await raised.acquire('t');
 			expect(Buffer.compare(raised.diff('t'), stored)).toBe(0);
@@ -1625,7 +1625,7 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 		});
 
 		it('counts the document of another instance when a replica without content builds it', async () => {
-			const stored = await storedAfter([fan(800), chain(1500)]);
+			const stored = await storedAfter([fan(1200), chain(2000)]);
 			const auth = createCrdtAuthority();
 			await auth.acquire('blank');
 			expect(auth.admitUpdate('blank', stored, { source: 'cluster' })).toMatchObject({

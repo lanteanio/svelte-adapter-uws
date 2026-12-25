@@ -104,7 +104,7 @@ const MAX_SENT_WAITING_STRUCTS = 4 * MAX_WAITING_STRUCTS;
  * in the order its updates arrived in, so it can compare far more items for a
  * load than it did for all the updates together.
  */
-const LOAD_COMPARISON_UPDATES = 64;
+const LOAD_COMPARISON_UPDATES = 128;
 /** Canonical byte length of an empty Yjs v1 document update (`[0, 0]`). */
 const EMPTY_DOC_ENCODED_BYTES = 2;
 

@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   opened, although each update in it was cheap when it arrived: Yjs builds a
   document in the order of its client ids and can compare each item of one
   client with every item of another. The authority now counts those
-  comparisons before it builds a stored document. Past 1,048,576, which is 64
+  comparisons before it builds a stored document. Past 2,097,152, which is 128
   times what a client update gets, `persist.load` is rejected with
   `CrdtAuthorityError` `UPDATE_TOO_COMPLEX`, and so is the whole document
   from another instance for a replica that holds nothing. Such a document has
