@@ -115,7 +115,8 @@ export function createTopicEpochs(alone = false) {
 			topicEpoch: (topic) => topicEpochValue(topic, epochs),
 			sync(topic, epoch) { if (topicEpochValue(topic, epochs) !== epoch) overrideTopicEpoch(topic, epoch, epochs); },
 			bump: (topic) => mintTopicEpoch(topic, epochs),
-			forget: (topic) => forgetTopicEpoch(topic, epochs)
+			forget: (topic) => forgetTopicEpoch(topic, epochs),
+			held: (topic) => epochs.authority.deliveries.has(topic) || [...epochs.owners.values()].some((topics) => topics().has(topic))
 		}, false, earlier)
 	};
 	if (!alone) newestEpochs = epochs;
@@ -199,6 +200,8 @@ function spillTopicEpochs(epochs) {
 	const { overrides } = epochs;
 	/** @type {TopicSet[]} */
 	const live = [epochs.authority.deliveries];
+	// Rings that number under a borrowed epoch go on under it.
+	if (replayServers.standalone !== null) live.push(replayServers.standalone.deliveries);
 	for (const topics of epochs.owners.values()) live.push(topics());
 	const dropped = [];
 	const buckets = new Uint8Array(EVICTED_BUCKETS);
@@ -233,14 +236,18 @@ export const WS_REPLAY_AUTHORITY = /* @__PURE__ */ Symbol.for('adapter-uws.platf
  * One record for every copy of this package in the process. `forward` belongs
  * to the first publish that is on its way through a publish-only wrapper: only
  * the server that receives the frame knows that it is the one. `live` lists the
- * authorities of the running servers, the newest last. The others belong to the
+ * authorities of the running servers, the newest last, and `last` stays when it
+ * closes, as the next server goes on with its epochs. The others belong to the
  * replay plugin.
- * @type {{ forward: ((topic: string, event: string, data: unknown, seq: unknown, epoch: number, platform: any) => number | undefined) | undefined, live: any[], inFlight: any, fallback: ReturnType<typeof createReplayAuthority> | null, standalone: ReturnType<typeof createReplayAuthority> | null, droppedReported?: boolean }}
+ * @type {{ last: any, forward: ((topic: string, event: string, data: unknown, seq: unknown, epoch: number, platform: any) => number | undefined) | undefined, live: any[], inFlight: any, fallback: ReturnType<typeof createReplayAuthority> | null, standalone: ReturnType<typeof createReplayAuthority> | null, droppedReported?: boolean }}
  */
-export const replayServers = /* @__PURE__ */ (() => /** @type {any} */ (globalThis)[Symbol.for('adapter-uws.platform.replay-servers')] ??= { forward: undefined, live: [], inFlight: null, fallback: null, standalone: null })();
+export const replayServers = /* @__PURE__ */ (() => /** @type {any} */ (globalThis)[Symbol.for('adapter-uws.platform.replay-servers')] ??= { last: null, forward: undefined, live: [], inFlight: null, fallback: null, standalone: null })();
 
 // Records without a live ring, kept when a custom platform still answers the epoch.
 const MAX_ENDED_DELIVERIES = 4096;
+// Of one topic, for publishers that hide their server: nobody can say there
+// which epoch the server is on.
+const MAX_ENDED_EPOCHS = 8;
 
 /**
  * Which numbers a later ring must not issue again. A ring starts under the
@@ -250,32 +257,43 @@ const MAX_ENDED_DELIVERIES = 4096;
  * map is therefore bounded by the live rings.
  * @typedef {{ epoch: number, seq: number, active: boolean, refs: number, older: ReplayDelivery | null }} ReplayDelivery
  *
- * @param {{ topicEpoch: (topic: string) => number, sync?: (topic: string, epoch: number) => void, bump?: (topic: string) => void, forget: (topic: string) => void } | null} source
+ * @param {{ topicEpoch: (topic: string) => number, sync?: (topic: string, epoch: number) => void, bump?: (topic: string) => void, forget: (topic: string) => void, held?: (topic: string) => boolean } | null} source
  * @param {boolean} [borrowed] A standalone publisher cannot advance the worker's generation.
  * @param {Map<string, ReplayDelivery>} [earlier] What the servers before this one delivered.
  */
 export function createReplayAuthority(source, borrowed = false, earlier = undefined) {
 	/** @type {Map<string, ReplayDelivery>} */
 	const deliveries = new Map();
-	/** @type {Uint8Array | null} */
-	let dropped = null;
 	/** @type {Set<string>} */
 	const ended = new Set();
 	/** @type {Set<string>} */
 	const told = new Set();
 
 	/**
+	 * Before the record of a borrowed epoch goes, every server that still names
+	 * the epoch moves the topic on, so no row can reuse a number under it. While
+	 * a client there holds the topic, the record stays: it was told that epoch.
+	 * @param {string} topic @param {number} epoch
+	 */
+	function leaveEpoch(topic, epoch) {
+		const naming = [...new Set([...replayServers.live, replayServers.last])].filter((server) => server?.topicEpoch(topic) === epoch);
+		if (naming.some((server) => server.held(topic))) return false;
+		for (const server of naming) server.bump(topic);
+		return true;
+	}
+
+	/**
 	 * Prune ended records for `topic` unless they still match `answered`
 	 * (or `keepEnded` is set when the caller could not query the platform).
-	 * @param {string} topic @param {number | undefined} answered @param {boolean} [keepEnded]
+	 * @param {string} topic @param {number | undefined} answered @param {boolean} [keepEnded] @param {number} [spare] how many others stay
 	 */
-	function prune(topic, answered, keepEnded = false) {
+	function prune(topic, answered, keepEnded = false, spare = borrowed ? MAX_ENDED_EPOCHS : 0) {
 		let head = null;
 		let tail = null;
 		let hasLive = false;
 		for (let entry = deliveries.get(topic) ?? null; entry !== null; ) {
 			const next = entry.older;
-			if (entry.refs > 0 || keepEnded || (answered !== undefined && entry.epoch === answered)) {
+			if (entry.refs > 0 || keepEnded || (answered !== undefined && entry.epoch === answered) || spare-- > 0 || (borrowed && !leaveEpoch(topic, entry.epoch))) {
 				if (entry.refs > 0) hasLive = true;
 				entry.older = null;
 				if (tail === null) head = tail = entry;
@@ -303,22 +321,21 @@ export function createReplayAuthority(source, borrowed = false, earlier = undefi
 		ended.delete(topic);
 		detachName(topic);
 		ended.add(topic);
-		if (ended.size <= MAX_ENDED_DELIVERIES) return;
-		const oldest = /** @type {string} */ (ended.values().next().value);
-		ended.delete(oldest);
-		// Once the exact record expires, fall back to a private generation
-		// for this bucket. A collision can only cause a cold replay.
-		if (borrowed) {
-			const bucket = evictedBucket(oldest);
-			(dropped ??= new Uint8Array(EVICTED_BUCKETS / 8))[bucket >> 3] |= 1 << (bucket & 7);
+		// Two a time, so the list shrinks again after topics that had to stay.
+		for (let i = 0; i < 2 && ended.size > MAX_ENDED_DELIVERIES; i++) {
+			const oldest = /** @type {string} */ (ended.values().next().value);
+			ended.delete(oldest);
+			if (prune(oldest, undefined, false, 0).head !== null) ended.add(oldest);
 		}
-		prune(oldest, undefined);
 	}
 
 	return {
 		topicEpoch: source?.topicEpoch,
 		/** Set the epoch for a ring whose publisher has only `publish`. */
 		sync: source?.sync,
+		bump: source?.bump,
+		/** Whether a ring or a connection of the server has the topic. */
+		held: source?.held,
 		deliveries,
 		/** Its server has closed, so another one may answer for the topic. */
 		closed: false,
@@ -335,9 +352,7 @@ export function createReplayAuthority(source, borrowed = false, earlier = undefi
 			for (let entry = head; entry !== null; entry = entry.older) {
 				if (entry.epoch === epoch) return entry.seq >= seq;
 			}
-			if (dropped === null) return false;
-			const bucket = evictedBucket(topic);
-			return (dropped[bucket >> 3] & (1 << (bucket & 7))) !== 0;
+			return false;
 		},
 
 		/**
@@ -417,7 +432,6 @@ export function createReplayAuthority(source, borrowed = false, earlier = undefi
 			}
 			deliveries.clear();
 			ended.clear();
-			dropped = null;
 		}
 	};
 }
@@ -497,7 +511,7 @@ export function releaseAdvertisedReplayAuthority(owner) {
  */
 function announceNewest(authority, running) {
 	replayServers.live = replayServers.live.filter((other) => other !== authority);
-	if (running) replayServers.live.push(authority);
+	if (running) replayServers.live.push(replayServers.last = authority);
 	if (replayServers.live.length > 0) /** @type {any} */ (globalThis)[WS_REPLAY_AUTHORITY] = replayServers.live.at(-1);
 	else delete /** @type {any} */ (globalThis)[WS_REPLAY_AUTHORITY];
 }
@@ -506,6 +520,7 @@ function announceNewest(authority, running) {
 export function clearAdvertisedReplayAuthority() {
 	serverEpochs.owners.clear();
 	replayServers.live = [];
+	replayServers.last = null;
 	delete /** @type {any} */ (globalThis)[startupEpochs];
 	delete /** @type {any} */ (globalThis)[WS_REPLAY_AUTHORITY];
 }

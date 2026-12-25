@@ -261,10 +261,13 @@ function platformTopicEpoch(platform, topic) {
  * @param {number} epoch
  * @param {number} firstSeq
  * @param {Authority | null} authority
+ * @param {any} [platform]
+ * @param {TopicState} [forwarded] A ring whose own row in flight does not count.
  */
-function namesDeliveredSequence(topic, epoch, firstSeq, authority, platform = null) {
+function namesDeliveredSequence(topic, epoch, firstSeq, authority, platform = null, forwarded = undefined) {
 	for (let pending = replayServers.inFlight; pending !== null; pending = pending.previous) {
-		if (pending.topic === topic && pending.epoch === epoch && pending.seq >= firstSeq && sameReservationScope(pending, authority, platform)) return true;
+		if (pending.topic === topic && pending.epoch === epoch && pending.seq >= firstSeq && sameReservationScope(pending, authority, platform) &&
+			(forwarded === undefined || (pending !== forwarded && pending.ring !== forwarded))) return true;
 	}
 	return authority !== null && authority.delivered(topic, epoch, firstSeq);
 }
@@ -810,6 +813,8 @@ export function createReplay(options = {}) {
 		const source = platform ?? (authorityFor(lastPlatform)?.closed && globalAuthority() !== null ? null : lastPlatform);
 		if (source != null) {
 			authority = authorityFor(source);
+			// A later publisher that hides its server numbers under the epoch of this one.
+			if (typeof authority?.topicEpoch === 'function') observedAuthority = authority;
 			if (!resolvingEpochs.includes(topic)) {
 				resolvingEpochs.push(topic);
 				try {
@@ -839,9 +844,11 @@ export function createReplay(options = {}) {
 		if (epoch !== undefined && namesDeliveredSequence(topic, epoch, firstSeq, authority ?? observed, source)) {
 			epoch = undefined;
 		}
-		if (epoch !== undefined && (source == null || observed !== null)) {
-			if (namesDeliveredSequence(topic, epoch, firstSeq, standaloneAuthority, source)) epoch = undefined;
-			else if (authority === null) authority = standaloneAuthority;
+		// A publisher that hides its server may have numbered rows under the epoch
+		// it borrowed, so every first row asks for those as well.
+		if (epoch !== undefined) {
+			if (namesDeliveredSequence(topic, epoch, firstSeq, standaloneAuthority, null, forwarded)) epoch = undefined;
+			else if (authority === null && (source == null || observed !== null)) authority = standaloneAuthority;
 		}
 		// A standalone publisher can take our token implicitly or return
 		// it from topicEpoch(). Neither permits a later server to reuse it.
@@ -939,9 +946,6 @@ export function createReplay(options = {}) {
 
 	// A bump callback can itself publish the first row of the next generation.
 	function resetPlatformEpoch(platform, topic, state) {
-		// Different empty topics may have advertised different worker epochs.
-		// Keep them until a standalone reset advances our own vacant generation.
-		if (state.authority === null) observedAuthority = null;
 		if (!topics.has(topic)) {
 			const current = platformTopicEpoch(platform, topic);
 			if (current === undefined || current === state.epoch) {
@@ -1344,8 +1348,6 @@ export function createReplay(options = {}) {
 		if (vacant) {
 			rememberDelivery(state, state.seq, platform);
 			if (!reservation.superseded) {
-				// A standalone retry must not pick up the same worker stamp again.
-				if (state.authority === null) observedAuthority = null;
 				state.epoch = freshEpoch(previous);
 				syncPlatformEpoch(platform, state.topic, state.epoch, undefined, reservation);
 			}
@@ -1363,6 +1365,9 @@ export function createReplay(options = {}) {
 		if (capturedOld !== null && capturedAuthority !== null) {
 			capturedAuthority.release(state.topic, capturedOld, answeredFor(capturedAuthority, state.topic, platform, capturedOld.epoch));
 		}
+		// The new epoch is our own, not borrowed from a server. A record of it
+		// would only take the place of one that keeps a borrowed epoch from being reused.
+		if (state.authority === standaloneAuthority) state.authority = null;
 	}
 
 	/**
@@ -1402,6 +1407,8 @@ export function createReplay(options = {}) {
 					const { epoch, authority } = resolveVacant(topic, source, seq, state);
 					if (state.retired || reservation.superseded || authority === null) return;
 					observedAuthority = state.authority = reservation.authority = authority;
+					// The first row may be out under our own vacant epoch already.
+					if (state.epoch === vacantEpoch && epoch !== vacantEpoch) nextVacantEpoch(vacantEpoch);
 					state.epoch = reservation.epoch = epoch;
 					if (nested !== null) {
 						nested.authority = authority;

@@ -20,6 +20,13 @@ const wrappers = {
 	'a wrapper with publish and topicEpoch': (platform) => ({ publish: platform.publish.bind(platform), topicEpoch: platform.topicEpoch.bind(platform) })
 };
 
+// Wrappers whose frames the buffer cannot follow to a server.
+const hiding = {
+	'a wrapper that copies the data': (platform) => ({ publish: (topic, event, data, options) => platform.publish(topic, event, { ...data }, options) }),
+	'a wrapper that renames the topic': (platform) => ({ publish: (topic, event, data, options) => platform.publish('app:' + topic, event, data, options) }),
+	'a publisher without a server': () => ({ publish: () => true })
+};
+
 describe.skipIf(!hasUWS)('replay with two servers in one process', () => {
 	const servers = {};
 	const clients = [];
@@ -80,6 +87,119 @@ describe.skipIf(!hasUWS)('replay with two servers in one process', () => {
 		});
 		const names = order === 'the test server first' ? ['test server', 'built server', 'vite dev'] : ['test server', 'built server'];
 		it.each(names.flatMap((name) => Object.keys(wrappers).map((wrapper) => [name, wrapper])))('gives a client of the %s the epoch of its server through %s', (name, wrapper) => expectOneEpoch(name, wrappers[wrapper]));
+		it.each(names.flatMap((name) => Object.keys(hiding).map((wrapper) => [name, wrapper])))('gives the number of a row on the %s out once through %s, after a page load read the epoch', (name, wrapper) => {
+			const { platform } = servers[name];
+			const inner = hiding[wrapper](platform);
+			const sent = {};
+			let during = () => {};
+			const target = { publish(topic, event, data, options) {
+				sent[data.id] = { seq: options.seq, epoch: options.epoch };
+				const result = inner.publish(topic, event, data, options);
+				during(data.id);
+				return result;
+			} };
+			const publish = (replay, topic, id, through = target) => replay.publish(through, topic, 'row', { id });
+
+			// Both the first row and one published during its call throw after they were sent.
+			const thrown = 'hidden-' + ++topics, own = createReplay();
+			own.currentEpoch(thrown);
+			during = (id) => {
+				if (id === 'first') publish(own, thrown, 'inner');
+				if (id !== 'second') throw new Error('after sending');
+			};
+			expect(publish(own, thrown, 'first').outcome).toBe('indeterminate');
+			expect(publish(own, thrown, 'second').outcome).toBe('committed');
+			expect(sent.second).not.toEqual(sent.first);
+			// A client that has the first row is told that the second one is missing.
+			expect(own.read(thrown, sent.first.seq, sent.first.epoch)).toMatchObject({ complete: false });
+
+			// Another buffer that publishes straight to the server.
+			during = () => {};
+			const shared = 'hidden-' + ++topics;
+			const [hidden, direct] = [createReplay(), createReplay()];
+			hidden.currentEpoch(shared);
+			publish(hidden, shared, 'hidden');
+			publish(direct, shared, 'direct', platform);
+			expect(direct.read(shared, sent.hidden.seq, sent.hidden.epoch)).toMatchObject({ complete: false });
+			expect(direct.read(shared, 1, platform.topicEpoch(shared))).toMatchObject({ complete: true, seq: 1 });
+		});
+		it.each(names.flatMap((name) => Object.keys(hiding).map((wrapper) => [name, wrapper])))('remembers on the %s what went out through %s after the topic was cleared', (name, wrapper) => {
+			const { platform } = servers[name];
+			const inner = hiding[wrapper](platform);
+			const topic = 'cleared-' + ++topics;
+			const sent = [];
+			const target = { publish(name, event, data, options) { sent.push([options.epoch, options.seq]); return inner.publish(name, event, data, options); } };
+			/** A page reads the topic, then its first row goes out and the topic is cleared. */
+			const visit = (clear = true) => {
+				const replay = createReplay();
+				replay.publish(platform, 'other-' + topic, 'row', {});
+				const epoch = replay.currentEpoch(topic);
+				replay.publish(target, topic, 'row', {});
+				if (clear) replay.clearTopic(topic);
+				replay.publish(platform, 'other-' + topic, 'row', {});
+				return { replay, epoch };
+			};
+
+			// The page comes back with what it read, and the row it missed is gone.
+			const { replay, epoch } = visit();
+			expect(replay.read(topic, 0, epoch)).toMatchObject({ complete: false });
+
+			// Two buffers used one epoch each. Clearing the first keeps the record of the second.
+			platform.bumpTopicEpoch(topic);
+			const { replay: earlier } = visit(false);
+			platform.bumpTopicEpoch(topic);
+			visit();
+			earlier.clearTopic(topic);
+			const direct = createReplay();
+			direct.publish({ publish(...args) { sent.push([args[3].epoch, args[3].seq]); return platform.publish(...args); }, __proto__: platform }, topic, 'row', {});
+			expect(new Set(sent.map(String)).size).toBe(4);
+		});
+		it.each(names)('gives a row on the %s no epoch and number twice when a row during the first one reaches the server and all throw', (name) => {
+			const { platform } = servers[name];
+			const topic = 'nested-' + ++topics;
+			const own = createReplay();
+			const sent = {};
+			const through = (send) => (topic, event, data, options) => {
+				sent[data.id] = { seq: options.seq, epoch: options.epoch };
+				send(topic, event, data, options);
+				if (data.id === 1) own.publish({ publish: through(platform.publish.bind(platform)) }, topic, 'row', { id: 2 });
+				if (data.id < 4) throw new Error('after sending');
+			};
+			const copies = { publish: through((topic, event, data, options) => platform.publish(topic, event, { ...data }, options)) };
+			for (const id of [1, 3, 4]) own.publish(copies, topic, 'row', { id });
+			expect(own.read(topic, sent[1].seq, sent[1].epoch)).toMatchObject({ complete: false });
+			expect(new Set([1, 3, 4].map((id) => sent[id].epoch + ':' + sent[id].seq)).size).toBe(3);
+		});
+		it.each(names)('keeps the epochs of other topics on the %s after thousands of topics went through a wrapper that hides it', async (name) => {
+			const { platform } = servers[name];
+			const copies = hiding['a wrapper that copies the data'](platform);
+			const replay = createReplay();
+			let sent;
+			const direct = Object.create(platform);
+			direct.publish = (topic, event, data, options) => { sent = options; return platform.publish(topic, event, data, options); };
+			const run = ++topics;
+			replay.publish(platform, 'warm-' + run, 'row', {});
+			const use = (from, to) => {
+				for (let i = from; i < to; i++) {
+					replay.publish(copies, 'wrapped-' + run + '-' + i, 'row', {});
+					replay.clearTopic('wrapped-' + run + '-' + i);
+				}
+			};
+			// The client holds a topic whose row went out under the epoch it was told.
+			const held = 'wrapped-' + run + '-0';
+			const { client, epoch } = await subscriber(name, held);
+			use(0, 6000);
+			for (let i = 0; i < 2000; i++) {
+				const named = platform.topicEpoch('other-' + run + '-' + i);
+				replay.publish(direct, 'other-' + run + '-' + i, 'row', {});
+				expect(sent.epoch).toBe(named);
+			}
+			expect(platform.topicEpoch(held)).toBe(epoch);
+			expect(platform.topicEpoch('wrapped-' + run + '-1')).not.toBe(epoch);
+			createReplay().publish(direct, held, 'row', {});
+			expect(sent).not.toMatchObject({ seq: 1, epoch });
+			client.close();
+		}, 30000);
 		it.each(names.flatMap((name) => Object.keys(wrappers).map((wrapper) => [name, wrapper])))('names one epoch on the %s through %s after the app bumped the topic', async (name, wrapper) => {
 			const { topic, platform } = await subscriber(name);
 			const replay = createReplay();
