@@ -67,9 +67,12 @@ export function createSnapshotRateLimit(label, option, second, minBurst = 1) {
 		queue.schedule(bucket, ms, null);
 	}
 
-	function drain(bucket) {
+	// A request that comes before the timer passes on its own reading of the clock.
+	// After a later one here it would look like a clock that was set back, and that
+	// fills the budget.
+	function drain(bucket, reading) {
 		// The timers of a test do not always bring a clock.
-		const now = Math.max(deadlineNow(), scheduled.get(bucket));
+		const now = Math.max(reading ?? deadlineNow(), scheduled.get(bucket));
 		scheduled.delete(bucket);
 		for (const [topic, { resolve }] of bucket.waiting) {
 			const wait = delay(bucket, topic, now);
@@ -120,7 +123,7 @@ export function createSnapshotRateLimit(label, option, second, minBurst = 1) {
 			const due = scheduled.get(bucket);
 			if (due < now || (due !== undefined && now < bucket.at)) {
 				queue.cancel(bucket);
-				drain(bucket);
+				drain(bucket, now);
 			}
 			// A store can unsubscribe and subscribe again while waiting.
 			// Keep the newest subscription check at the original deadline.

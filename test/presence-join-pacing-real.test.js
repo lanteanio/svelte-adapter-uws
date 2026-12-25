@@ -76,6 +76,23 @@ for (const [name, start] of Object.entries(surfaces)) {
 			expect(Object.keys(rosters(late)[0].data).sort()).toEqual(['late', 'peer']);
 		}, 30000);
 
+		it('sends one client that floods snapshot requests no more than its budget', async () => {
+			server = await start();
+			const client = await connect('flood');
+			const started = performance.now();
+			// More rooms than the budget, so that no room waits for its own cooldown.
+			for (let i = 0; i < 12_000; i++) {
+				client.send({ type: 'presence-snapshot', topic: 'flood-' + i % 1000 });
+				if (i % 200 === 199) await new Promise((resolve) => setImmediate(resolve));
+			}
+			client.send({ type: 'subscribe', topic: 'flood-end', ref: 1 });
+			expect(await client.waitFor((frame) => frame?.type === 'subscribed', 20_000)).not.toBeNull();
+			const allowed = 240 + (performance.now() - started) / 1000 * 40;
+			const served = rosters(client).length;
+			expect(served).toBeGreaterThanOrEqual(240);
+			expect(served).toBeLessThanOrEqual(Math.ceil(allowed) + 1);
+		}, 40000);
+
 		it.each(['the client', 'server code'])('shows what %s said about a visitor whose join was still waiting', async (who) => {
 			server = await start();
 			const topic = 'said-' + name + '-' + who.replace(' ', '-');
