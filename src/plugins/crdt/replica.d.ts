@@ -416,12 +416,13 @@ export interface CrdtAuthority {
 	/**
 	 * The whole document as several updates for a client that holds nothing
 	 * (state vector `[0]`), when Yjs would take long to build it from one
-	 * update and less long from these. Send them to that client in this order
-	 * as ordinary v1 updates, before any update that comes later, and tell it
-	 * that it is in sync only after the last one: that one holds the deletes
-	 * and what arrived since the others were cut. Null for every other sync
-	 * and for a document that one update builds as well: answer with
-	 * `answerSync` then. Detect with `features.syncPieces`.
+	 * update and less long from these. Put them into the sync answer as
+	 * `pieces`, in place of `diff`, for a connection that
+	 * `connectionAcceptsCrdtPieces`: a channel applies them in this order. All
+	 * are v1. The last one holds the deletes and what arrived since the
+	 * others were cut. Null for every other sync and for a document that one
+	 * update builds as well: answer with `answerSync` then. Detect with
+	 * `features.syncPieces`.
 	 */
 	syncPieces(topic: string, stateVector: Uint8Array | number[] | null | undefined): Uint8Array[] | null;
 	/**

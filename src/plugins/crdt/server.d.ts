@@ -78,6 +78,13 @@ export function connectionAcceptsCrdtBinary(ws: unknown): boolean;
  */
 export function connectionAcceptsCrdtV2(ws: unknown): boolean;
 
+/**
+ * Whether a connection advertised `crdt.protocol:3`, which `createCrdtChannel`
+ * does: it reads a sync answer that comes as several updates in `pieces`, as
+ * `authority.syncPieces` returns them, and applies them in that order.
+ */
+export function connectionAcceptsCrdtPieces(ws: unknown): boolean;
+
 /** Negotiated capability for the CRDT binary wire. */
 export const CRDT_CAPABILITY: string;
 

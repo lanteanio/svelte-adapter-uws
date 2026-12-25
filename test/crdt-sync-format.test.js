@@ -6,7 +6,7 @@ import * as Y from 'yjs';
 import { connectRealClient, REAL_BOOT_BUDGET_MS } from './helpers/real-runtime.js';
 import { serverSurfaces } from './helpers/server-surfaces.js';
 import { createCrdtAuthority } from '../src/plugins/crdt/replica.js';
-import { connectionAcceptsCrdtV2, createCrdtWireCodec, CRDT_TOPIC_PREFIX } from '../src/plugins/crdt/server.js';
+import { connectionAcceptsCrdtPieces, connectionAcceptsCrdtV2, createCrdtWireCodec, CRDT_TOPIC_PREFIX } from '../src/plugins/crdt/server.js';
 
 /** A replica of `bytes`, with the waiting structs and deletes of its store. */
 function read(bytes, apply, start = undefined) {
@@ -228,3 +228,89 @@ it('answers in v1 while something waits, and for a document it does not hold', a
 	authority.destroy();
 	for (const ws of [undefined, null, {}, { getUserData: () => ({}) }]) expect(connectionAcceptsCrdtV2(ws)).toBe(false);
 });
+
+it.each(serverSurfaces)('gives a channel a document that takes Yjs long in pieces on %s', async (_surface, boot) => {
+	const server = await boot({ subscribe() {} });
+	const { platform } = server;
+	// A guestbook: 3,000 visitors, each with an entry in front of the first one it
+	// sees, and four in ten do not see the last one or two. As one update Yjs
+	// compares more than a million items for it.
+	const book = new Y.Doc();
+	let seed = 4242;
+	const rnd = (k) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % k; };
+	const heads = [null];
+	book.transact(() => {
+		for (let visitor = 0; visitor < 3000; visitor++) {
+			const head = heads[Math.max(0, heads.length - 1 - (rnd(100) < 43 ? 1 + rnd(2) : 0))];
+			const out = [];
+			const v = (n) => { for (; n > 127; n = Math.floor(n / 128)) out.push(128 | n % 128); out.push(n); };
+			[1, 1, 1000 + visitor * 7919 % 100003, 0].forEach(v);
+			if (head === null) out.push(8, 1, 1, 97);
+			else { out.push(8 | 64); v(head.client); v(head.clock); }
+			out.push(1, 125, 7, 0);
+			Y.applyUpdate(book, Uint8Array.from(out));
+			heads.push(book.getArray('a')._start.id);
+		}
+	});
+	const authority = await authorityWith(Y.encodeStateAsUpdate(book));
+	const topic = CRDT_TOPIC_PREFIX + 'doc';
+	/** What Yjs compares while this is counting: it puts every item it passes into two sets. */
+	const add = Set.prototype.add;
+	let compared = 0;
+	const count = (on) => { Set.prototype.add = on ? function (value) { if (value instanceof Y.Item) compared++; return add.call(this, value); } : add; };
+	count(true);
+	Y.applyUpdate(new Y.Doc(), authority.diff('doc', [0]));
+	count(false);
+	const asOne = compared / 2;
+	expect(asOne).toBeGreaterThan(1_000_000);
+	let connection, channel;
+	try {
+		vi.resetModules();
+		const client = await import('../src/client.js');
+		const { createCrdtChannel } = await import('../src/plugins/crdt/channel.js');
+		const Yc = await import('yjs');
+		connection = client.connect({ url: server.wsUrl });
+		client.on('rpc').subscribe(() => {});
+		let socket;
+		await vi.waitFor(() => { platform.forEachSubscriber('rpc', ws => { socket = ws; }); expect(socket).toBeDefined(); }, 4000);
+		const replies = new Map(), sent = [];
+		client.on('answer').subscribe(event => { if (event) replies.get(event.data.id)?.(event.data.reply); });
+		let id = 0;
+		const answer = (ws, sv) => {
+			const pieces = connectionAcceptsCrdtPieces(ws) ? authority.syncPieces('doc', sv) : null;
+			sent.push(pieces ? pieces.length : 0);
+			const { format, diff } = pieces ? {} : authority.answerSync('doc', sv, connectionAcceptsCrdtV2(ws));
+			return { topic: 'doc', access: { read: true, write: true }, ...(pieces ? { pieces: pieces.map(piece => [...piece]) } : { format, diff: [...diff] }), sv: [...authority.stateVector('doc')] };
+		};
+		compared = 0;
+		Set.prototype.add = function (value) { if (value instanceof Yc.Item || value instanceof Y.Item) compared++; return add.call(this, value); };
+		channel = createCrdtChannel({ reconcileIntervalMs: 0, transport: {
+			sendUpdate: bytes => authority.applyUpdate('doc', bytes),
+			async sync(sv) {
+				const reply = Promise.withResolvers(), n = ++id;
+				client.on('request-' + n).subscribe(() => {});
+				await vi.waitFor(() => expect(platform.subscribers('request-' + n)).toBe(1), 4000);
+				await platform.subscribe(socket, topic);
+				replies.set(n, reply.resolve);
+				platform.send(socket, 'answer', 'reply', { id: n, reply: answer(socket, sv) });
+				return reply.promise;
+			}
+		} });
+		const list = channel.array('a');
+		await vi.waitFor(() => expect(channel.synced).toBe(true), 8000);
+		count(false);
+		expect(connectionAcceptsCrdtPieces(socket)).toBe(true);
+		expect(sent[0]).toBeGreaterThan(1);
+		expect(list.length).toBe(3000);
+		expect(list.toArray()).toEqual(book.getArray('a').toArray());
+		// The channel built it for less than a tenth of what one update takes.
+		expect(compared / 2).toBeLessThan(asOne / 10);
+	} finally {
+		count(false);
+		channel?.destroy();
+		connection?.close();
+		authority.destroy();
+		await server.stop();
+	}
+	for (const ws of [undefined, null, {}, { getUserData: () => ({}) }]) expect(connectionAcceptsCrdtPieces(ws)).toBe(false);
+}, REAL_BOOT_BUDGET_MS + 20_000);

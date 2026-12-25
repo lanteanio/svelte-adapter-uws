@@ -12,6 +12,7 @@ export const KNOWN_CAPABILITIES = new Set([
 	'cellsnap.protocol:1',
 	'crdt.protocol:1',
 	'crdt.protocol:2',
+	'crdt.protocol:3',
 	'crdt.update:1',
 	'cursor.move:1',
 	'cursor.protocol:2',

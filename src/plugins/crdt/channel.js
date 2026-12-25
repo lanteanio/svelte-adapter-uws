@@ -54,7 +54,7 @@ import { on, status, bindIngress, registerWireCodec } from '../../client.js';
 import { formatDiagnostic } from '../../client-diagnostic.js';
 import { randomU32, setTimer, clearTimer } from '../../client-runtime.js';
 import { onCrdtFrame, CRDT_TOPIC_PREFIX } from './client.js';
-import { CRDT_INGRESS_KIND, CRDT_INGRESS_SCHEMA_VERSION, CRDT_SYNC_V2_CAPABILITY, deletionsId, encodeCrdtIngressUpdate } from './decode.js';
+import { CRDT_INGRESS_KIND, CRDT_INGRESS_SCHEMA_VERSION, CRDT_SYNC_V2_CAPABILITY, CRDT_SYNC_PIECES_CAPABILITY, deletionsId, encodeCrdtIngressUpdate } from './decode.js';
 
 import { readPluginOptions, assertBooleanOption, assertTimerCeiling } from '../_shared/options.js';
 
@@ -180,6 +180,7 @@ export function createCrdtChannel(options) {
 		// Only a channel reads such an answer. It comes over the transport of the
 		// application: no topic has this prefix.
 		registerWireCodec('__crdt.sync:', { capability: CRDT_SYNC_V2_CAPABILITY, decode: () => null });
+		registerWireCodec('__crdt.pieces:', { capability: CRDT_SYNC_PIECES_CAPABILITY, decode: () => null });
 	}
 
 	/** Takes over nested types deleted here: a snapshot can bring them back, and a kept handle must not write into it. @type {Y.Doc | null} */
@@ -543,12 +544,24 @@ export function createCrdtChannel(options) {
 				const record = reply?.access;
 				const invalid = record != null && (typeof record !== 'object' || Array.isArray(record)
 					|| [record.read, record.write, record.comment].some(v => v !== undefined && typeof v !== 'boolean'));
-				const diff = toBytes(reply?.diff);
+				// A document that Yjs takes long to build from one update comes as
+				// several, to apply in this order. Where the replica is replaced
+				// they are one update again: that takes Yjs's time, and is rare.
+				const pieces = Array.isArray(reply?.pieces) && reply.pieces.length > 0 ? reply.pieces.map(toBytes) : null;
+				const whole = pieces !== null && !pieces.includes(null);
+				let diff = toBytes(reply?.diff);
+				if (whole) {
+					try {
+						diff = replacing() ? Y.mergeUpdates(/** @type {Uint8Array[]} */ (pieces)) : null;
+					} catch {
+						diff = null;
+					}
+				}
 				const vector = toBytes(reply?.sv);
 				// v1 starts with the number of clients, v2 with a zero. An answer
 				// with the wrong format would else read as an empty document.
 				const misread = sv.length === 1 && vector?.[0] && diff?.length > 2 && (diff[0] === 0) !== (reply.format === 2);
-				if (!hasReply || invalid || misread || !topic || (wireTopic && topic !== wireTopic)) {
+				if (!hasReply || invalid || misread || (pieces !== null && (!whole || reply.format === 2)) || !topic || (wireTopic && topic !== wireTopic)) {
 					setDegraded(true);
 					scheduleRetry();
 					return;
@@ -616,12 +629,18 @@ export function createCrdtChannel(options) {
 					}
 					if (destroyed || gen !== syncGen) return;
 					checkPending();
+				} else if (whole) {
+					before = gaps();
+					for (const piece of /** @type {Uint8Array[]} */ (pieces)) {
+						applyRemote(piece);
+						if (destroyed) return;
+					}
 				} else if (diff !== null) {
 					before = gaps();
 					applyRemote(diff, apply);
 					if (destroyed) return;
 				}
-				if (diff !== null) {
+				if (diff !== null || whole) {
 					// The server lacks what it was asked for and did not send, and
 					// what its own answer waits for. A frame that got lost since
 					// the question is neither.

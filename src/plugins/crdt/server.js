@@ -31,6 +31,7 @@ export {
 	decodeCrdtIngressUpdate,
 	connectionAcceptsCrdtBinary,
 	connectionAcceptsCrdtV2,
+	connectionAcceptsCrdtPieces,
 	CRDT_CAPABILITY,
 	CRDT_SCHEMA_VERSION,
 	CRDT_TOPIC_PREFIX,

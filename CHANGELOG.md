@@ -207,7 +207,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `authority.syncPieces(topic, stateVector)` returns a CRDT document as several updates
   for a client that holds nothing, when Yjs would take long to build it from one update
   and less long from these, and null otherwise. An application with its own transport
-  sends them in order and says "in sync" after the last one. See
+  puts them into the sync answer as `pieces` for a connection that
+  `connectionAcceptsCrdtPieces(ws)`, which a channel says with `crdt.protocol:3`. See
   [CRDT documents](./docs/plugins.md#crdt-documents-replicas-sync-persistence).
 - `authority.answerSync(topic, stateVector, connectionAcceptsCrdtV2(ws))` answers a first
   CRDT sync in the Yjs v2 format when that is shorter, for apps with their own transport.
