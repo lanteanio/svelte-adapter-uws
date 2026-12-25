@@ -1,0 +1,379 @@
+// An upload that is too large for one update goes up in parts. A real client on
+// a real socket, a real server and the document authority that decides what it
+// takes.
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as Y from 'yjs';
+import { hasUWS } from './helpers/real-runtime.js';
+import { createCrdtAuthority } from '../src/plugins/crdt/replica.js';
+import { CRDT_TOPIC_PREFIX } from '../src/plugins/crdt/server.js';
+import { firstPart, pack } from '../src/plugins/crdt/parts.js';
+
+const cleanups = [];
+afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
+
+/** What a document holds, read from a replica of its own. */
+function read(bytes) {
+	const doc = new Y.Doc();
+	Y.applyUpdate(doc, bytes);
+	const { pendingStructs, pendingDs } = doc.store;
+	const view = { cards: doc.getMap('cards').toJSON(), order: doc.getArray('order').toArray(), text: doc.getText('text').toString() };
+	doc.destroy();
+	expect(pendingStructs ?? pendingDs).toBeNull();
+	return view;
+}
+
+/**
+ * A server with one document, and a client that has it open.
+ * @param {{ limits?: { maxUpdateBytes?: number, maxFrameBytes?: number, maxDocumentBytes?: number }, maxPayloadLength?: number, stored?: Uint8Array }} [options]
+ */
+async function open({ limits = {}, maxPayloadLength, stored } = {}) {
+	const { createTestServer } = await import('../src/testing.js');
+	const create = async (bytes) => {
+		const authority = createCrdtAuthority({
+			maxUpdateBytes: limits.maxUpdateBytes, maxDocumentBytes: limits.maxDocumentBytes ?? 2 ** 23,
+			persist: { load: () => bytes }
+		});
+		await authority.acquire('doc');
+		return authority;
+	};
+	const test = {
+		authority: await create(stored),
+		/** What arrived, in order: 'sync', or the size of an update. */
+		arrived: [],
+		/** The document after each update the server took. */
+		states: [],
+		refused: [],
+		/** Decides whether an update that arrived is looked at. */
+		take: (_bytes) => true,
+		onSync: () => {},
+		get view() { return read(test.authority.diff('doc')); },
+		get updates() { return test.arrived.filter((entry) => entry !== 'sync'); },
+		async restart() { test.authority.destroy(); test.authority = await create(null); },
+		drop() { for (const ws of sockets) ws.close(); },
+		/** Close the connection and edit while it is gone. */
+		async offline(edit) {
+			const gone = new Promise((resolve) => { test.channel.onState(({ synced }) => { if (!synced) resolve(edit()); }); });
+			test.drop();
+			await gone;
+		}
+	};
+	const sockets = new Set();
+	const server = await createTestServer({
+		maxPayloadLength: maxPayloadLength ?? 2 ** 23,
+		handler: {
+			open(ws) { sockets.add(ws); },
+			close(ws) { sockets.delete(ws); },
+			async message(ws, { data, platform }) {
+				const { call, id, sv, bytes } = JSON.parse(Buffer.from(data).toString());
+				if (call === 'update') {
+					test.arrived.push(bytes.length);
+					if (!test.take(bytes)) return;
+					const result = test.authority.admitUpdate('doc', bytes);
+					if (result.applied) test.states.push(JSON.stringify(test.view));
+					else if (!result.ok) test.refused.push(result.code);
+				} else if (call === 'sync') {
+					test.arrived.push('sync');
+					test.onSync(ws);
+					platform.send(ws, 'answer', 'reply', {
+						id, topic: 'doc', access: { read: true, write: true }, ...limits,
+						diff: [...test.authority.diff('doc', sv)], sv: [...test.authority.stateVector('doc')]
+					});
+				}
+			}
+		}
+	});
+	cleanups.push(async () => { await server.close(); test.authority.destroy(); });
+
+	vi.resetModules();
+	const client = await import('../src/client.js');
+	const { createCrdtChannel } = await import('../src/plugins/crdt/channel.js');
+	client.setTopicManaged(CRDT_TOPIC_PREFIX + 'doc');
+	const connection = client.connect({ url: server.wsUrl, reconnectInterval: 20, maxReconnectInterval: 40 });
+	/** @type {Map<number, PromiseWithResolvers<any>>} */
+	const waiting = new Map();
+	connection.events.subscribe((event) => {
+		if (event?.topic === 'answer') waiting.get(event.data.id)?.resolve(event.data);
+	});
+	client.status.subscribe((status) => {
+		if (status !== 'open') for (const { reject } of waiting.values()) reject(new Error('connection lost'));
+	});
+	let requests = 0;
+	test.sent = [];
+	test.channel = createCrdtChannel({
+		reconcileIntervalMs: 0,
+		transport: {
+			sendUpdate(bytes) {
+				test.sent.push(bytes);
+				connection.send({ call: 'update', bytes });
+			},
+			sync(sv) {
+				const reply = Promise.withResolvers();
+				waiting.set(++requests, reply);
+				connection.send({ call: 'sync', id: requests, sv });
+				return reply.promise;
+			}
+		}
+	});
+	cleanups.push(() => { test.channel.destroy(); connection.close(); });
+	const cards = test.channel.map('cards'), order = test.channel.array('order'), text = test.channel.text('text');
+	Object.assign(test, { cards, order, text });
+	test.mine = () => ({ cards: cards.toJSON(), order: order.toArray(), text: text.toString() });
+	test.done = async (timeout = 4000) => {
+		await vi.waitFor(() => {
+			expect(test.channel.synced && !test.channel.degraded).toBe(true);
+			expect(test.view).toEqual(test.mine());
+		}, timeout);
+	};
+	return test;
+}
+
+/** A board edited at random. Its order names exactly the cards it has, and every card has a title. */
+function editBoard({ channel, cards, order, text, mine }, steps, seed = 7) {
+	const random = (n) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (seed >>> 8) % n; };
+	const states = [];
+	for (let i = 0; i < steps; i++) {
+		const at = random(order.length + 1), id = order.at(at);
+		if (id === undefined || random(3) === 0) channel.transact(() => { cards.set('c' + i, { title: 'card ' + i, note: 'n'.repeat(random(200)) }); order.insert(at, 'c' + i); });
+		else switch (random(4)) {
+			case 0: channel.transact(() => { cards.delete(id); order.delete(at); }); break;
+			case 1: channel.transact(() => { order.delete(at); order.insert(random(order.length + 1), id); }); break;
+			case 2: text.insert(random(text.length + 1), 'typed ' + i); break;
+			default: cards.set(id, { title: 'changed ' + i, note: 'm'.repeat(random(300)) });
+		}
+		states.push(JSON.stringify(mine()));
+	}
+	return states;
+}
+
+(hasUWS ? describe : describe.skip)('an upload that is too large for one update', () => {
+	it('goes up in parts that each leave the document as the user had it', async () => {
+		const test = await open({ limits: { maxUpdateBytes: 4096 } });
+		const states = editBoard(test, 600);
+		await test.done();
+		expect(test.refused).toEqual([]);
+		expect(test.updates.length).toBeGreaterThan(10);
+		expect(Math.max(...test.updates)).toBeLessThanOrEqual(4096);
+		// None of the parts mixes two states, and they come in order.
+		const found = test.states.map((state) => states.indexOf(state));
+		expect(found).not.toContain(-1);
+		expect(found).toEqual([...found].sort((a, b) => a - b));
+	});
+
+	it('has one part on the way at a time, and edits made meanwhile go along in order', async () => {
+		const test = await open({ limits: { maxUpdateBytes: 4096 } });
+		for (let i = 0; i < 40; i++) test.text.insert(test.text.length, String(i % 10).repeat(1000));
+		let typed = 0;
+		test.onSync = () => { if (typed < 5) test.text.insert(test.text.length, ' more ' + typed++); };
+		await test.done();
+		expect(typed).toBe(5);
+		expect(test.refused).toEqual([]);
+		expect(test.arrived.length).toBeGreaterThan(15);
+		expect(test.arrived.map((entry) => entry === 'sync')).toEqual(test.arrived.map((_, i) => i % 2 === 0));
+		test.states.reduce((before, state) => {
+			expect(JSON.parse(state).text.startsWith(JSON.parse(before).text)).toBe(true);
+			return state;
+		});
+		// Then every edit goes up by itself again.
+		const { length } = test.arrived;
+		test.text.insert(0, 'a');
+		test.text.insert(0, 'b');
+		await test.done();
+		expect(test.arrived.slice(length).every((entry) => entry < 100)).toBe(true);
+		expect(test.arrived).toHaveLength(length + 2);
+	});
+
+	it('stays one update while the server takes it, and without a limit', async () => {
+		for (const limits of [{ maxUpdateBytes: 20_000 }, {}]) {
+			const test = await open({ limits });
+			for (let i = 0; i < 10; i++) test.text.insert(test.text.length, String(i).repeat(1000));
+			await test.done();
+			expect(test.arrived).toEqual(['sync', expect.any(Number)]);
+		}
+	});
+
+	it('is cut inside a long text and a long row of values, never inside a character', async () => {
+		const test = await open({ limits: { maxUpdateBytes: 4000 } });
+		await test.done();
+		const paste = 'a' + '\u{1f600}'.repeat(5000) + '\u{e4}\u{20ac}'.repeat(2000);
+		test.text.insert(0, paste);
+		expect(test.channel.synced).toBe(true);
+		expect(test.channel.degraded).toBe(true);
+		test.order.push(...Array.from({ length: 3000 }, (_, i) => 'value ' + i));
+		test.text.insert(3, 'later');
+		await test.done();
+		expect(test.refused).toEqual([]);
+		expect(Math.max(...test.updates)).toBeLessThanOrEqual(4000);
+		expect(test.view.text).toBe('a\u{1f600}later' + paste.slice(3));
+		for (const state of test.states) expect(state).not.toContain('\ufffd');
+	});
+
+	it('is cut between the values of one large transaction', async () => {
+		const test = await open({ limits: { maxUpdateBytes: 4000 } });
+		test.channel.transact(() => { for (let i = 0; i < 500; i++) test.cards.set('c' + i, { title: 'card ' + i }); });
+		await test.done();
+		expect(test.refused).toEqual([]);
+		expect(Object.keys(test.view.cards)).toHaveLength(500);
+	});
+
+	it('hands a value that cannot be cut to the transport, after all edits before it', async () => {
+		const test = await open({ limits: { maxUpdateBytes: 4000 } });
+		for (let i = 0; i < 20; i++) test.cards.set('c' + i, 'n'.repeat(1000));
+		test.cards.set('large', 'x'.repeat(5000));
+		await vi.waitFor(() => expect(test.refused).toEqual(['UPDATE_TOO_LARGE']), 4000);
+		expect(Object.keys(test.view.cards)).toHaveLength(20);
+		expect(test.sent.at(-1).length).toBeLessThan(5100);
+	});
+
+	it('leaves out an edit that the document has no room for, and keeps those before it', async () => {
+		const test = await open({ limits: { maxUpdateBytes: 4000, maxDocumentBytes: 30_000 } });
+		for (let i = 0; i < 10; i++) test.cards.set('c' + i, 'n'.repeat(1000));
+		test.text.insert(0, 'x'.repeat(25_000));
+		await vi.waitFor(() => expect(test.refused).toEqual(['UPDATE_TOO_LARGE']), 4000);
+		expect(Object.keys(test.view.cards)).toHaveLength(10);
+		expect(test.view.text).toBe('');
+	});
+
+	it('goes on when the connection breaks between two parts', async () => {
+		const test = await open({ limits: { maxUpdateBytes: 4096 } });
+		const states = editBoard(test, 400);
+		let updates = 0;
+		test.take = () => {
+			// The first time after a part arrived, the second time before.
+			if (++updates === 3 || updates === 6) test.drop();
+			return updates !== 6;
+		};
+		await test.done();
+		expect(test.refused).toEqual([]);
+		expect(updates).toBeGreaterThan(8);
+		expect(test.states.map((state) => states.indexOf(state))).not.toContain(-1);
+	});
+
+	it('asks again after a second when the server did not take a part', async () => {
+		const test = await open({ limits: { maxUpdateBytes: 4096 } });
+		const states = editBoard(test, 200);
+		const times = [];
+		test.take = () => times.push(performance.now()) !== 2;
+		await test.done();
+		expect(times[1] - times[0]).toBeLessThan(500);
+		expect(times[2] - times[1]).toBeGreaterThan(900);
+		expect(test.refused).toEqual([]);
+		expect(test.arrived.slice(0, 7)).toEqual(['sync', expect.any(Number), 'sync', expect.any(Number), 'sync', 'sync', expect.any(Number)]);
+		expect(test.states.map((state) => states.indexOf(state))).not.toContain(-1);
+	});
+
+	it('leaves the deletes out that the server has', async () => {
+		const old = new Y.Doc();
+		old.getText('text').insert(0, 'ab'.repeat(3000));
+		old.transact(() => { for (let i = 3000; i > 0; i--) old.getText('text').delete(i * 2 - 1, 1); });
+		const test = await open({ limits: { maxUpdateBytes: 4096 }, stored: Y.encodeStateAsUpdate(old) });
+		await test.done();
+		await test.offline(() => {
+			test.text.insert(0, 'offline');
+			test.text.delete(100, 1);
+		});
+		await test.done();
+		expect(test.refused).toEqual([]);
+		expect(test.updates).toHaveLength(1);
+		expect(test.updates[0]).toBeLessThan(100);
+	});
+
+	it('gives a document back to a server that has lost it', async () => {
+		const old = new Y.Doc();
+		for (let i = 0; i < 300; i++) {
+			// Three writers, each beside what the others wrote.
+			old.clientID = 1 + i % 3;
+			old.getText('text').insert(i * 7 % (old.getText('text').length + 1), 'words of writer ' + i % 3 + ' ');
+			old.getMap('cards').set('c' + i % 40, { title: 'x'.repeat(i) });
+			if (i % 5 === 0) old.getText('text').delete(i, 3);
+		}
+		const test = await open({ limits: { maxUpdateBytes: 4096 }, stored: Y.encodeStateAsUpdate(old) });
+		await test.done();
+		await test.restart();
+		await test.offline(() => test.text.insert(0, 'offline'));
+		await test.done();
+		expect(test.refused).toEqual([]);
+		expect(Math.max(...test.updates)).toBeLessThanOrEqual(4096);
+		expect(test.view.text.startsWith('offline')).toBe(true);
+	});
+
+	it('fits into the frames of the server as JSON', async () => {
+		// The server closes the connection for a larger frame.
+		const test = await open({ limits: { maxFrameBytes: 16_384 }, maxPayloadLength: 16_384 });
+		test.text.insert(0, 'z'.repeat(20_000));
+		for (let i = 0; i < 30; i++) test.text.insert(0, 'y'.repeat(3000));
+		await test.done();
+		expect(test.refused).toEqual([]);
+		expect(test.updates.length).toBeGreaterThan(20);
+		// It uses the room there is: four characters for each of these bytes.
+		expect(Math.max(...test.updates)).toBeGreaterThan(3500);
+	});
+});
+
+describe('cutting an update', () => {
+	/** A document of random edits by several clients. */
+	function randomDocument(seed, steps) {
+		const random = (n) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (seed >>> 8) % n; };
+		const doc = new Y.Doc(), text = doc.getText('text'), map = doc.getMap('cards'), list = doc.getArray('order'), page = doc.getXmlFragment('page');
+		for (let i = 0; i < steps; i++) {
+			doc.clientID = 1 + random(4) * 1_000_000_007;
+			// Yjs replaces a character that an edit cuts in the middle, and only where the edit is made.
+			const whole = (n) => (/[\ud800-\udbff]$/.test(text.toString().slice(0, n)) ? n + 1 : n);
+			const at = whole(random(text.length + 1)), span = whole(Math.min(at + 1 + random(9), text.length)) - at;
+			switch (random(9)) {
+				case 0: case 1: text.insert(at, ['x', '\u{1f600}', 'word '.repeat(random(40))][random(3)] || 'y'); break;
+				case 2: if (span > 0) text.delete(at, span); break;
+				case 3: if (span > 0) text.format(at, span, { b: random(2) ? true : null }); break;
+				case 4: map.set('k' + random(5), random(2) ? new Y.Map([['n', 'n'.repeat(random(30))]]) : 'v'.repeat(random(60))); break;
+				case 5: map.set('d' + random(5), new Y.Doc({ guid: 'sub' + i })); break;
+				case 6: list.insert(random(list.length + 1), Array.from({ length: 1 + random(30) }, () => random(1000))); break;
+				case 7: if (list.length) list.delete(random(list.length), 1); break;
+				default: { const node = new Y.XmlElement('p'); node.insert(0, [new Y.XmlText('text')]); page.insert(random(page.length + 1), [node]); }
+			}
+		}
+		return doc;
+	}
+
+	it('gives any document in parts that fit, wait for nothing and add up to it', () => {
+		let parts = 0;
+		for (let seed = 1; seed <= 150; seed++) {
+			const source = randomDocument(seed, 80), copy = new Y.Doc();
+			// Half of the copies hold the beginning of the document already.
+			if (seed % 2) Y.applyUpdate(copy, Y.encodeStateAsUpdate(randomDocument(seed, 30)));
+			const limit = 150 + seed * 3;
+			for (let round = 0; ; round++) {
+				expect(round).toBeLessThan(400);
+				const missing = Y.encodeStateAsUpdate(source, Y.encodeStateVector(copy));
+				const part = firstPart(missing, limit, Y.createDeleteSetFromStructStore(copy.store).clients);
+				if (part === null) break;
+				expect(part.length).toBeLessThanOrEqual(limit);
+				Y.applyUpdate(copy, part);
+				expect(copy.store.pendingStructs ?? copy.store.pendingDs).toBeNull();
+				parts++;
+			}
+			// Which neighbours Yjs has merged into one item is the only difference.
+			const [mine, theirs] = [copy, source].map((doc) => {
+				const fresh = new Y.Doc();
+				Y.applyUpdate(fresh, Y.encodeStateAsUpdate(doc));
+				return Buffer.from(Y.encodeStateAsUpdate(fresh)).toString('hex');
+			});
+			expect(mine, 'seed ' + seed).toBe(theirs);
+		}
+		expect(parts).toBeGreaterThan(1000);
+	});
+
+	it('merges neighbours up to a size and keeps their order', () => {
+		const doc = new Y.Doc(), updates = [];
+		doc.on('update', (update) => updates.push(update));
+		for (let i = 0; i < 1000; i++) doc.getText('text').insert(doc.getText('text').length, String(i % 10).repeat(1 + i % 90));
+		const packed = pack(updates, 2000);
+		expect(packed.length).toBeLessThan(60);
+		expect(Math.max(...packed.map(({ length }) => length))).toBeLessThanOrEqual(2000);
+		const copy = new Y.Doc();
+		for (const update of packed) {
+			Y.applyUpdate(copy, update);
+			expect(doc.getText('text').toString().startsWith(copy.getText('text').toString())).toBe(true);
+		}
+		expect(copy.getText('text').toString()).toBe(doc.getText('text').toString());
+	});
+});
