@@ -1203,14 +1203,15 @@ export interface WebSocketOptions {
 	 *   to damp brief spikes. `normal -> elevated` on sustained
 	 *   `pressure.active`; `elevated -> siege` when over-capacity upgrade
 	 *   rejects run at twice the ceiling's admit rate. Siege steps down to
-	 *   `elevated` after ten consecutive samples with no base pressure and a
-	 *   rolling admission-capacity rejection rate below that threshold.
+	 *   `elevated` after ten consecutive samples with a rolling
+	 *   admission-capacity rejection rate below that threshold, whatever
+	 *   `platform.pressure` reports. `elevated -> normal` takes ten samples
+	 *   with no base pressure and no such rejection.
 	 *   Refusals made solely by siege contribute only to the `siege` refusal
 	 *   metric without counting as fresh admission-capacity rejects, so under a
-	 *   continuing upgrade flood with quiet base pressure, `'auto'` probes
-	 *   `elevated` after each recovery dwell (where configured admission
-	 *   ceilings still enforce bounds) and re-escalates to `siege` if the flood
-	 *   continues.
+	 *   continuing upgrade flood, `'auto'` probes `elevated` after each
+	 *   recovery dwell (where configured admission ceilings still enforce
+	 *   bounds) and re-escalates to `siege` if the flood continues.
 	 * - `'elevated'` / `'siege'`: pin a level for incident response or testing.
 	 *
 	 * At `'elevated'` every refusal widens its `Retry-After` jitter. At

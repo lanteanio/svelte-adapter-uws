@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- With `protection: 'auto'`, a worker takes new WebSockets again about ten
+  seconds after a rush of refused ones has ended. While a pressure signal stayed
+  on, such as one connection with many topics, it went on answering `503` to
+  everybody with places free. See
+  [protection](./docs/adapter-options.md#backpressure-and-connection-limits).
 - A `nat64Prefix` that cannot be read, such as one without its length or with
   quotes around it, now refuses every URL and address with `invalid-nat64-prefix`
   in `svelte-adapter-uws/safe-url` and in webhook delivery. It was ignored, so

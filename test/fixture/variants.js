@@ -1178,6 +1178,20 @@ export const FIXTURE_VARIANTS = {
 		}
 	},
 
+	// Every limit in front of a new connection at once, sampled fast enough to
+	// watch the protection posture move.
+	upgradedoor: {
+		out: 'build-upgrade-door',
+		handler: null,
+		websocket: {
+			allowedOrigins: 'same-origin',
+			authorizeWireSubscribe: false,
+			protection: 'auto',
+			pressure: { sampleIntervalMs: 200 },
+			upgradeAdmission: { maxConcurrent: 2, maxConnections: 4, maxConnectionsPerIp: 3 }
+		}
+	},
+
 	// Deliberately omits `websocket.metrics`: the app registers its single
 	// shared metrics registry at runtime inside `init({ platform })` via
 	// `platform.setMetrics(registry)`, avoiding any standalone metrics chunk
