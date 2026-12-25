@@ -1,6 +1,8 @@
 // The bundled group() client against every server surface: it joins a group whose
 // hook decides on the subscribe frame, and it leaves alone a group that server
 // code joined.
+import { once } from 'node:events';
+import { WebSocket } from 'ws';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as handler from './fixture/src/hooks.ws.group-client.js';
 import * as batchHandler from './fixture/src/hooks.ws.group-client-batch.js';
@@ -182,6 +184,24 @@ describe.each(surfaces('groupclient', handler))('group() on %s', (_name, boot) =
 		expect([state.opened.count(), state.platform.subscribers('__group:opened')]).toEqual([1, 1]);
 		await delivers('opened', mount('opened'), 'later');
 		expect(denials).toEqual([]);
+	});
+
+	it('does not list a visitor who left while the hook waited', async () => {
+		const page = mount('asked');
+		await expect.poll(() => page.members.value).toEqual([{ role: 'member' }]);
+		const gate = Promise.withResolvers();
+		state.gate = gate.promise;
+		state.waiting = 0;
+		const visitor = new WebSocket(server.wsUrl);
+		await once(visitor, 'open');
+		visitor.send(JSON.stringify({ type: 'subscribe', topic: '__group:asked', ref: 1 }));
+		await expect.poll(() => state.waiting).toBe(1);
+		visitor.terminate();
+		await expect.poll(() => state.opened.count()).toBe(1);
+		gate.resolve();
+		await settled();
+		await delivers('asked', page, 'after');
+		expect(page.members.value).toEqual([{ role: 'member' }]);
 	});
 
 	it('keeps a join server code makes while the hook still refuses the page', async () => {

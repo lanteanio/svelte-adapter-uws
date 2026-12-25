@@ -90,6 +90,19 @@ it('keeps a refusal and the retry after it immediate', () => {
 	expect(lists(ws)).toBe(1);
 });
 
+it('takes back the join of a connection that may hold no further topic', () => {
+	const { group, platform, enter } = setup({ onJoin: () => 'viewer' });
+	enter(mockWs());
+	platform.reset();
+	const full = mockWs();
+	full.subscribe = () => false;
+	expect(enter(full)).toBe(false);
+	expect(platform.published.map(({ event, data }) => [event, data])).toEqual([
+		['join', { role: 'viewer', count: 2 }], ['leave', { role: 'viewer', count: 1 }]
+	]);
+	expect([group.count(), platform.sent]).toEqual([1, []]);
+});
+
 it('does not hold back other topics, other groups or a direct join', () => {
 	const { group, platform, enter, exit, lists } = setup();
 	const other = createGroup('other');

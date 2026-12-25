@@ -665,6 +665,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The members of a group no longer keep an entry for a visitor who left while the
+  `subscribe` hook still waited, or whose connection may hold no further topic.
 - A replay buffer whose first row was sent before the publish threw no longer gives a later
   row the same epoch and number, when another row was published during that call. A client
   with the first row was told that it had everything.

@@ -23,7 +23,7 @@
  * @module svelte-adapter-uws/plugins/groups
  */
 
-import { trackedSubscribe, trackedUnsubscribe, joinsForPage, subscribeHookPlatform, markSideEffectHooks, registerPluginOwnedPrefix, esc, envelopeData } from '../../runtime/utils.js';
+import { trackedSubscribe, trackedUnsubscribe, isSubscriptionSettled, joinsForPage, subscribeHookPlatform, markSideEffectHooks, registerPluginOwnedPrefix, esc, envelopeData } from '../../runtime/utils.js';
 import { emitOperationalEvent, diagnosticError } from '../../runtime/diagnostic.js';
 import { containRejection } from '../../runtime/utils/callback-result.js';
 import { ADAPTER_ERROR_IDS } from '../../runtime/error-registry.js';
@@ -230,6 +230,9 @@ export function createGroup(name, options = {}) {
 			if (!VALID_ROLES.has(role)) {
 				throw new Error(`group: invalid role (${describeKind(role)})`);
 			}
+			// Callers often wait before they join. Whoever left meanwhile never came:
+			// no policy decides about them and nobody hears of them.
+			if (isSubscriptionSettled(ws)) return false;
 
 			if (!held && members.size >= maxMembers) {
 				if (onFull) containRejection(onFull(ws, role), 'group onFull');
@@ -316,13 +319,15 @@ export function createGroup(name, options = {}) {
 
 			if (closed || members.get(ws) !== memberEntry) return false;
 
-			// Callers reach `join` after their own async auth chain; the
-			// socket may have closed in the meantime. Roll back the
-			// member entry instead of letting uWS's "Invalid access"
-			// crash the worker. Tracked: membership joins the subscription
-			// registry so a future binary wire path delivers to members.
+			// Tracked: membership joins the subscription registry so a future
+			// binary wire path delivers to members. It is refused at the topic
+			// limit of a connection, or when the socket closed during the
+			// publish. The others heard of the join, so they hear of its end.
 			if (!trackedSubscribe(ws, internalTopic, platform)) {
-				if (members.get(ws) === memberEntry) members.delete(ws);
+				if (members.get(ws) === memberEntry) {
+					members.delete(ws);
+					platform.publish(internalTopic, 'leave', { role, count: members.size }, { seq: false });
+				}
 				return false;
 			}
 
