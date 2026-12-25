@@ -271,6 +271,12 @@ Any other answer, such as `403`, `{ allowed: false }`, a `Response` or an
 [reports its type](./errors.md#adapter-err-subscribe-hook), at most once a
 minute for each hook.
 
+Decide in the hook itself. `platform.subscribe` and `platform.checkSubscribe`
+ask the hook, so calling one for the topic the hook is deciding runs the hook
+again, 4096 times for one request. The last call then answers `RATE_LIMITED`,
+and the server [says so once](./errors.md#adapter-err-subscribe-hook-loop).
+Calling them for another topic is fine unless the rule for that topic asks back.
+
 The client automatically retries only `RATE_LIMITED` by default (see
 [Capacity model](./adapter-options.md#capacity-model)). If a temporary database or session-store
 failure can make `subscribe` or `subscribeBatch` throw, opt into retries

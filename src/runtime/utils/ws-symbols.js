@@ -80,6 +80,12 @@ export const WS_PENDING_SUBSCRIBES = Symbol.for('adapter-uws.ws.pending-subscrib
  */
 export const WS_PENDING_SUBSCRIBES_TOTAL = Symbol.for('adapter-uws.ws.pending-subscribes-total');
 
+/** Per-connection count of `platform.checkSubscribe` calls whose hook has not answered yet. */
+const WS_PENDING_CHECKS = Symbol.for('adapter-uws.ws.pending-checks');
+
+// A closed socket has no user data. Checks for all of them share one count.
+const CLOSED_CHECKS = { [WS_PENDING_CHECKS]: 0 };
+
 /** Per-connection listeners of {@link onPendingSubscribeRevoked}: owner -> listener. */
 const WS_REVOKED_PENDING = Symbol.for('adapter-uws.ws.revoked-pending');
 
@@ -112,6 +118,27 @@ export const WS_RESUME_OFFSETS = Symbol.for('adapter-uws.ws.resume-offsets');
  */
 export function pendingSubscribeTotal(ud) {
 	return ud[WS_PENDING_SUBSCRIBES_TOTAL] ?? 0;
+}
+
+/**
+ * Count a `platform.checkSubscribe` in before it runs the application's hook.
+ * A hook that asks about its own topic runs itself, and nothing else ends that.
+ *
+ * @param {any} ws
+ * @returns {any} what to hand to {@link endSubscribeCheck}, or null past the limit
+ */
+export function beginSubscribeCheck(ws) {
+	let ud;
+	try { ud = ws.getUserData(); } catch { ud = CLOSED_CHECKS; }
+	const running = ud[WS_PENDING_CHECKS] ?? 0;
+	if (exceedsPendingSubscribeCap({ pending: running, max: MAX_PENDING_SUBSCRIBES_PER_CONNECTION })) return null;
+	ud[WS_PENDING_CHECKS] = running + 1;
+	return ud;
+}
+
+/** @param {any} counted - what {@link beginSubscribeCheck} returned */
+export function endSubscribeCheck(counted) {
+	counted[WS_PENDING_CHECKS]--;
 }
 
 /**
@@ -2236,6 +2263,7 @@ export const CONNECTION_SLOTS = Object.freeze([
 	WS_UPGRADE_STARTED,
 	WS_PENDING_SUBSCRIBES,
 	WS_PENDING_SUBSCRIBES_TOTAL,
+	WS_PENDING_CHECKS,
 	WS_REVOKED_PENDING,
 	WS_PENDING_RESUMES,
 	WS_RESUME_OFFSETS,

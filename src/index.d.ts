@@ -4686,7 +4686,9 @@ export interface Platform {
 	 * hook may be async (the framework awaits the hook before inspecting
 	 * its return). Callers must `await` the result. Fail-closed: a
 	 * throwing user hook denies with `'INTERNAL_ERROR'` rather than
-	 * crashing the caller.
+	 * crashing the caller. Past 4096 unanswered calls on one connection it
+	 * resolves to `'RATE_LIMITED'`. Do not call it in a subscribe hook for the
+	 * topic that hook is deciding, because it runs the hook again.
 	 *
 	 * Pass `{ requireGrant: true }` for a client-named observer such as a
 	 * presence or cursor snapshot. Confirmed membership is required when wire
