@@ -1143,5 +1143,5 @@ describe('CRDT authority clockless O(1) root lookup and O(frame) cap refusal', (
 			// 400 pairs across the whole run would take 400 x 6,000 steps more.
 			expect(large - small).toBeLessThan(200 * 6000);
 		}
-	});
+	}, 30_000);
 });

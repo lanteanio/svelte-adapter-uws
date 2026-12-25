@@ -1546,6 +1546,117 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 		});
 	});
 
+	describe('what a stored document costs to build', () => {
+		/** @param {(varUint: (n: number) => void, out: number[]) => void} write */
+		const rawUpdate = (write) => {
+			const out = [];
+			write((n) => { for (; n > 127; n = Math.floor(n / 128)) out.push(128 | n % 128); out.push(n); }, out);
+			return Uint8Array.from(out);
+		};
+		// (5,0): one character in the root text "a".
+		const first = rawUpdate((v, o) => { [1, 1, 5, 0].forEach(v); o.push(4, 1, 1, 97, 1, 120); v(0); });
+		/** `m` characters of client 6, each directly in front of the one before, all behind (5,0). */
+		const fan = (m) => rawUpdate((v, o) => {
+			[1, m, 6, 0].forEach(v);
+			for (let i = 0; i < m; i++) {
+				o.push(4 | 128 | (i ? 64 : 0));
+				v(5); v(0);
+				if (i) { v(6); v(i - 1); }
+				o.push(1, 121);
+			}
+			v(0);
+		});
+		/** One item of client 5 behind (5,0), and under it `n` items of client 9 that Yjs cannot merge. */
+		const chain = (n) => rawUpdate((v, o) => {
+			v(2); [n, 9, 0].forEach(v);
+			for (let i = 0; i < n; i++) {
+				const kind = i % 2 ? 4 : 8;
+				o.push(kind | 128);
+				if (i === 0) { v(5); v(1); } else { v(9); v(i - 1); }
+				o.push(1, kind === 4 ? 120 : 126);
+			}
+			[1, 5, 1].forEach(v); o.push(8 | 128); v(5); v(0); o.push(1, 126);
+			v(0);
+		});
+		/** The stored document after these client updates, each of them cheap when it arrives. */
+		const storedAfter = async (updates) => {
+			const auth = createCrdtAuthority();
+			await auth.acquire('t');
+			for (const update of [first, ...updates]) expect(auth.admitUpdate('t', update).applied).toBe(true);
+			const stored = auth.diff('t');
+			auth.destroy();
+			return stored;
+		};
+		const LIMIT = 64 * 64 * 256;
+
+		it('refuses a stored document that Yjs would build with more comparisons than 64 client updates get', async () => {
+			// In the order of arrival the chain is compared with the fan once. A load
+			// builds the chain first, and each of the 800 fan items passes all of it.
+			const stored = await storedAfter([fan(800), chain(1500)]);
+			const errors = [];
+			const auth = createCrdtAuthority({ persist: { load: () => stored }, onError: (err, info) => errors.push([err.code, info.op]) });
+			const refusal = await auth.acquire('t').catch((err) => err);
+			expect(refusal).toBeInstanceOf(CrdtAuthorityError);
+			expect(refusal).toMatchObject({ code: 'UPDATE_TOO_COMPLEX', limit: LIMIT });
+			expect(refusal.actual).toBeGreaterThan(LIMIT);
+			expect(errors).toEqual([['UPDATE_TOO_COMPLEX', 'load']]);
+			expect(auth.has('t')).toBe(false);
+			auth.destroy();
+		});
+
+		it('opens the same items when they are cheap to build, and with a larger limit', async () => {
+			// The other order of arrival: the fan is compared with the chain, takes
+			// more than an update gets, and is stored with its neighbours as anchors.
+			const cheap = await storedAfter([chain(1500), fan(800)]);
+			const plain = createCrdtAuthority({ persist: { load: () => cheap } });
+			await plain.acquire('t');
+			expect(Buffer.compare(plain.diff('t'), cheap)).toBe(0);
+			plain.destroy();
+
+			const stored = await storedAfter([fan(800), chain(1500)]);
+			const raised = createCrdtAuthority({ persist: { load: () => stored }, maxSamePositionInserts: 4096 });
+			await raised.acquire('t');
+			expect(Buffer.compare(raised.diff('t'), stored)).toBe(0);
+			raised.destroy();
+			const unlimited = createCrdtAuthority({ persist: { load: () => stored }, maxSamePositionInserts: Infinity });
+			await unlimited.acquire('t');
+			expect(Buffer.compare(unlimited.diff('t'), stored)).toBe(0);
+			unlimited.destroy();
+		});
+
+		it('counts the document of another instance when a replica without content builds it', async () => {
+			const stored = await storedAfter([fan(800), chain(1500)]);
+			const auth = createCrdtAuthority();
+			await auth.acquire('blank');
+			expect(auth.admitUpdate('blank', stored, { source: 'cluster' })).toMatchObject({
+				ok: false, applied: false, code: 'UPDATE_TOO_COMPLEX', limit: LIMIT
+			});
+			expect(auth.diff('blank')).toEqual(new Uint8Array([0, 0]));
+			// A replica that holds the document's start takes the rest as before.
+			await auth.acquire('held');
+			expect(auth.admitUpdate('held', first, { source: 'cluster' }).applied).toBe(true);
+			expect(auth.admitUpdate('held', stored, { source: 'cluster' }).applied).toBe(true);
+			expect(Buffer.compare(auth.diff('held'), stored)).toBe(0);
+			auth.destroy();
+		});
+
+		it('builds a document of many structs that needs no comparison as before', async () => {
+			// 6,000 items one behind the other: every one goes directly between its anchors.
+			const long = await storedAfter([chain(3000), rawUpdate((v, o) => {
+				[1, 3000, 9, 3000].forEach(v);
+				for (let i = 3000; i < 6000; i++) { const kind = i % 2 ? 4 : 8; o.push(kind | 128); v(9); v(i - 1); o.push(1, kind === 4 ? 120 : 126); }
+				v(0);
+			})]);
+			const auth = createCrdtAuthority({ persist: { load: () => long } });
+			await auth.acquire('t');
+			expect(Buffer.compare(auth.diff('t'), long)).toBe(0);
+			const reference = new Y.Doc();
+			Y.applyUpdate(reference, long);
+			expect(Buffer.compare(Y.encodeStateAsUpdate(reference), long)).toBe(0);
+			auth.destroy();
+		});
+	});
+
 	describe('JSON values nested too deep to be written again', () => {
 		/** An array nested that deep, with a flat one behind it. @param {number} levels */
 		const nested = (levels) => '['.repeat(levels) + ']'.repeat(levels - 1) + ',[]]';

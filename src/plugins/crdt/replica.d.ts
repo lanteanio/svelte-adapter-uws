@@ -229,9 +229,12 @@ export interface CrdtAuthorityOptions {
 	 * Yjs compares an item with the concurrent inserts at its place. A client
 	 * update gets 64 times this many comparisons. Past that, its items get the
 	 * neighbours at their place as anchors.
-	 * Nothing is refused for it. Positive safe integer, or `Infinity` for no
-	 * limit. Default 256. Does not apply to `source: 'cluster'` or
-	 * `persist.load`.
+	 * No client update is refused for it. Positive safe integer, or `Infinity`
+	 * for no limit. Default 256. An update with `source: 'cluster'` and a stored
+	 * document keep their anchors. A document that would take more than 64
+	 * times the comparisons of a client update to build from nothing is
+	 * refused with `UPDATE_TOO_COMPLEX`: by `persist.load`, and from another
+	 * instance when the replica holds nothing.
 	 */
 	maxSamePositionInserts?: number;
 	/**
@@ -312,16 +315,17 @@ export type CrdtApplyResult =
 	};
 
 /**
- * Typed error raised when `persist.load` returns malformed bytes or a document
- * exceeding `maxDocumentBytes` or `maxRootTypes`.
+ * Typed error raised when `persist.load` returns malformed bytes, a document
+ * exceeding `maxDocumentBytes` or `maxRootTypes`, or one that Yjs would compare
+ * too many items to build (`UPDATE_TOO_COMPLEX`).
  */
 export class CrdtAuthorityError extends Error {
 	constructor(
-		code: 'DOCUMENT_TOO_LARGE' | 'ROOT_TYPES_LIMIT_EXCEEDED' | 'MALFORMED_UPDATE',
+		code: 'DOCUMENT_TOO_LARGE' | 'ROOT_TYPES_LIMIT_EXCEEDED' | 'UPDATE_TOO_COMPLEX' | 'MALFORMED_UPDATE',
 		message: string,
 		details?: { limit?: number; actual?: number }
 	);
-	readonly code: 'DOCUMENT_TOO_LARGE' | 'ROOT_TYPES_LIMIT_EXCEEDED' | 'MALFORMED_UPDATE';
+	readonly code: 'DOCUMENT_TOO_LARGE' | 'ROOT_TYPES_LIMIT_EXCEEDED' | 'UPDATE_TOO_COMPLEX' | 'MALFORMED_UPDATE';
 	readonly limit?: number;
 	readonly actual?: number;
 }

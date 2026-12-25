@@ -98,6 +98,13 @@ const FEW_PLACES = 16;
 const MAX_WAITING_STRUCTS = 1024;
 /** With more of them, from several instances or an old stored document, a joiner gets none before they fit. */
 const MAX_SENT_WAITING_STRUCTS = 4 * MAX_WAITING_STRUCTS;
+/**
+ * How many times the comparisons of one client update the build of a stored
+ * document may take. Yjs builds a document in the order of its client ids, not
+ * in the order its updates arrived in, so it can compare far more items for a
+ * load than it did for all the updates together.
+ */
+const LOAD_COMPARISON_UPDATES = 64;
 /** Canonical byte length of an empty Yjs v1 document update (`[0, 0]`). */
 const EMPTY_DOC_ENCODED_BYTES = 2;
 
@@ -114,7 +121,7 @@ export const features = /* @__PURE__ */ Object.freeze({
  */
 export class CrdtAuthorityError extends Error {
 	/**
-	 * @param {'DOCUMENT_TOO_LARGE' | 'ROOT_TYPES_LIMIT_EXCEEDED' | 'MALFORMED_UPDATE'} code
+	 * @param {'DOCUMENT_TOO_LARGE' | 'ROOT_TYPES_LIMIT_EXCEEDED' | 'UPDATE_TOO_COMPLEX' | 'MALFORMED_UPDATE'} code
 	 * @param {string} message
 	 * @param {{ limit?: number, actual?: number }} [details]
 	 */
@@ -694,7 +701,7 @@ function scanContentDocOpts(u8, state) {
 
 /**
  * Per-source admission ceilings, fixed for an authority's lifetime.
- * @typedef {{ maxRootTypes?: number, maxSubdocuments?: number, maxSamePositionInserts?: number, maxUpdateStructs?: number, maxUpdateCopies?: number, maxWaitingStructs?: number, maxDepth?: number }} AdmissionLimits
+ * @typedef {{ maxRootTypes?: number, maxSubdocuments?: number, maxSamePositionInserts?: number, maxUpdateStructs?: number, maxUpdateCopies?: number, maxWaitingStructs?: number, maxDepth?: number, maxBuildComparisons?: number }} AdmissionLimits
  */
 
 /**
@@ -1317,7 +1324,8 @@ function getDocItem(doc, id) {
  * (`docItem`). `isItem` is false for what Yjs holds as a GC struct. `struct` is
  * what the entry was read from, `left` and `right` the units it was placed
  * between; document items have neither. `above` counts the document structs of
- * the same client from this one on.
+ * the same client from this one on. `front` is what a frame put directly behind
+ * the last unit of one of its own structs.
  * @typedef {{
  *   client: number,
  *   clock: number,
@@ -1332,7 +1340,8 @@ function getDocItem(doc, id) {
  *   struct: NormalizedStruct | null,
  *   left: AnchorId | null,
  *   right: AnchorId | null,
- *   above: number
+ *   above: number,
+ *   front?: AnchorId
  * }} StructEntry
  */
 
@@ -2487,6 +2496,25 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 	// proportion to the update, and past it they stand as they are.
 	const pairWalk = accepted ? { steps: 0, limit: decoded.structs.length * 16 + 16384 } : walk;
 	const pairsStand = () => accepted && pairWalk.steps > pairWalk.limit;
+	// A stored document is built from nothing, and its items are compared in
+	// that order. With n structs there are at most 3n items to compare each of
+	// them with, so a small document needs no count.
+	const maxBuild = accepted ? limits?.maxBuildComparisons ?? Infinity : Infinity;
+	const measured = decoded.structs.length ** 2 * 3 > maxBuild;
+	/** Comparisons counted for the build, and whether the count is still running. */
+	let built = 0;
+	let counts = measured;
+	/**
+	 * Whether the lists were asked for the order of two anchors. Without the
+	 * count they are made at that moment, and not before.
+	 */
+	let pairsAsked = !measured;
+	/**
+	 * Items placed only for the count, with the neighbours and the steps that
+	 * placing them took. They show neither before the lists are asked for.
+	 * @type {Array<[StructEntry, AnchorId | null, AnchorId | null, number]>}
+	 */
+	const counted = [];
 	const incomingByClient = normalizeStructsByClient(decoded.structs, false);
 	if (incomingByClient === null) return INVALID_UPDATE_ANALYSIS;
 	let numDeleteRanges = 0;
@@ -2657,6 +2685,13 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 	function liesBeside(entry, left) {
 		const { origin, rightOrigin } = entry;
 		const { parentKey, parentSub } = /** @type {NonNullable<StructEntry['parentInfo']>} */ (entry.parentInfo);
+		// Most items of a frame go behind the last unit of another one of it. That
+		// one keeps what follows it itself, without a map for each of them.
+		if (left !== null && left.docItem === null && origin.clock === left.end - 1) {
+			if (!sameId(left.front !== undefined ? left.front : left.rightOrigin, rightOrigin)) return false;
+			left.front = entry;
+			return true;
+		}
 		const holder = left !== null ? left.docItem ?? left : parentKey;
 		const at = origin !== null ? origin.clock : parentSub;
 		let behind = fronts?.get(holder);
@@ -2687,14 +2722,40 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 		const before = walk.steps;
 		const fits = listOrder().place(entry, covered);
 		if (accepted) pairWalk.steps += walk.steps - before;
+		countBuild(walk.steps - before);
 		return fits;
+	}
+
+	/**
+	 * Put an item of a stored document into its list only to count what Yjs
+	 * compares it with. Everything else goes on as if this had not happened,
+	 * so that the same anchors are looked at and the same repairs made with
+	 * and without the count.
+	 * @param {StructEntry} entry @param {boolean} covered
+	 */
+	function measureItem(entry, covered) {
+		const before = walk.steps;
+		listOrder(true).place(entry, covered);
+		const steps = walk.steps - before;
+		countBuild(steps);
+		if (!pairsAsked) counted.push([entry, entry.left, entry.right, steps]);
+		entry.left = entry.right = null;
+	}
+
+	/** @param {number} steps */
+	function countBuild(steps) {
+		if (!counts) return;
+		// A count that cannot be told is no ground to refuse a document.
+		if (!Number.isFinite(steps)) counts = false;
+		else built += steps;
 	}
 
 	/**
 	 * The lists with the items integrated so far in place, once an item needs
 	 * them.
+	 * @param {boolean} [measuring] only for the count of a stored document
 	 */
-	function listOrder() {
+	function listOrder(measuring = false) {
 		if (order === null) {
 			order = createListOrder(
 				(id) => id.clock < Y.getState(doc.store, id.client) ? getDocItem(doc, id) : frameEntry(id.client, id.clock),
@@ -2704,9 +2765,22 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 				maxSamePos
 			);
 			for (const entry of placed) {
-				if (pairsStand()) break;
-				placeItem(entry, false);
+				if (measuring) measureItem(entry, false);
+				else if (pairsStand()) break;
+				else placeItem(entry, false);
 			}
+		}
+		if (!measuring && !pairsAsked) {
+			// Without the count the lists would be made now, and the items so far
+			// placed at the cost of the pair budget, as long as it lasts.
+			pairsAsked = true;
+			for (const [entry, left, right, steps] of counted) {
+				if (pairsStand()) break;
+				entry.left = left;
+				entry.right = right;
+				pairWalk.steps += steps;
+			}
+			counted.length = 0;
 		}
 		return order;
 	}
@@ -3029,7 +3103,10 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 		};
 		let origin = st.origin;
 		let changed = lastOnly;
-		const beside = checkSamePos && order === null && res.ok && liesBeside(entry, left);
+		// While nothing was placed by a walk, an item whose anchors are neighbours
+		// needs none. Only a client update may skip the check of its anchors for it.
+		const adjacent = (checkSamePos || measured) && order === null && res.ok && liesBeside(entry, left);
+		const beside = checkSamePos && adjacent;
 		if (!res.ok || (!beside && !vCheckYataAnchors(entry.origin, entry.rightOrigin, left, right))) {
 			if (repaired) return null;
 			// A unit and the other anchor of the item holding it are in order
@@ -3044,10 +3121,15 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 			changed = true;
 		}
 		if (changed) addRepair(repairs, st, ownPlaced === Infinity, { origin, rightOrigin: entry.rightOrigin, lastOnly });
-		if (!beside && (checkSamePos || order !== null) && !pairsStand() && !placeItem(entry, offset > 0)) {
-			if (repaired) return null;
-			if (ownPlaced === Infinity) crowded = 'own';
-			else crowded ??= 'parked';
+		if (!beside && (checkSamePos || (order !== null && pairsAsked)) && !pairsStand()) {
+			if (!placeItem(entry, offset > 0)) {
+				if (repaired) return null;
+				if (ownPlaced === Infinity) crowded = 'own';
+				else crowded ??= 'parked';
+			}
+		} else if (measured && !adjacent && built <= maxBuild) {
+			// Past the limit the answer is known, and the rest is not walked.
+			measureItem(entry, offset > 0);
 		}
 		placed.push(entry);
 		if (maxDepth < Infinity && st.content instanceof Y.ContentType) {
@@ -3231,6 +3313,7 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 
 	const pass1 = simulateIntegrate(incomingByClient, accepted);
 	if (!pass1.ok) return INVALID_UPDATE_ANALYSIS;
+	if (built > maxBuild) return { ...INVALID_UPDATE_ANALYSIS, refusalCode: 'UPDATE_TOO_COMPLEX', limit: maxBuild, actual: built };
 	// Yjs deletes a container with a call for each level in it, and runs out of
 	// stack after some thousand, on the server and in every browser.
 	if (tooNested > 0) return { ...INVALID_UPDATE_ANALYSIS, refusalCode: 'UPDATE_TOO_COMPLEX', limit: maxDepth, actual: tooNested };
@@ -3343,6 +3426,7 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 			const before = new Map(virtualState);
 			const retried = simulateIntegrate(retryByClient, true);
 			if (!retried.ok) return INVALID_UPDATE_ANALYSIS;
+			if (built > maxBuild) return { ...INVALID_UPDATE_ANALYSIS, refusalCode: 'UPDATE_TOO_COMPLEX', limit: maxBuild, actual: built };
 			waits = countStructs(retried.restByClient);
 			// When Yjs tries parked structs again depends on what each replica
 			// noted as missing, which differs for one that joined while they were
@@ -3763,6 +3847,9 @@ export function createCrdtAuthority(options = {}) {
 	const clientLimits = Object.freeze({ maxRootTypes, maxSubdocuments, maxSamePositionInserts, maxUpdateStructs, maxUpdateCopies, maxWaitingStructs: MAX_WAITING_STRUCTS, maxDepth: MAX_ANY_DEPTH });
 	/** @type {AdmissionLimits} */
 	const clusterLimits = Object.freeze({ maxRootTypes, maxSamePositionInserts: Infinity, maxUpdateStructs: Infinity, maxUpdateCopies: Infinity });
+	const maxBuildComparisons = maxSamePositionInserts * 64 * LOAD_COMPARISON_UPDATES;
+	// The whole document from another instance, for a replica that holds nothing.
+	const clusterBuildLimits = Object.freeze({ ...clusterLimits, maxBuildComparisons });
 	let destroyed = false;
 
 	// Each document keeps its small repeat. Larger repeats share a few slots
@@ -4213,13 +4300,21 @@ export function createCrdtAuthority(options = {}) {
 							'crdt: persist.load returned malformed CRDT bytes'
 						);
 					}
-					// Whatever was accepted once has to open again.
-					const { bytes, analysis: loadAnalysis } = analyzeAndRepair(norm.bytes, rec.doc, { maxRootTypes }, rec.knownRootTypes, true);
+					// Whatever was accepted once has to open again, unless the build
+					// alone would keep this process from everything else.
+					const { bytes, analysis: loadAnalysis } = analyzeAndRepair(norm.bytes, rec.doc, { maxRootTypes, maxBuildComparisons }, rec.knownRootTypes, true);
 					if (!loadAnalysis.valid) {
 						if (loadAnalysis.refusalCode === 'ROOT_TYPES_LIMIT_EXCEEDED') {
 							throw new CrdtAuthorityError(
 								'ROOT_TYPES_LIMIT_EXCEEDED',
 								'crdt: persist.load document exceeds maxRootTypes',
+								{ limit: loadAnalysis.limit, actual: loadAnalysis.actual }
+							);
+						}
+						if (loadAnalysis.refusalCode === 'UPDATE_TOO_COMPLEX') {
+							throw new CrdtAuthorityError(
+								'UPDATE_TOO_COMPLEX',
+								'crdt: persist.load document takes too many comparisons to build',
 								{ limit: loadAnalysis.limit, actual: loadAnalysis.actual }
 							);
 						}
@@ -4528,9 +4623,12 @@ export function createCrdtAuthority(options = {}) {
 		// rejects count bombs, malformed framing, hostile ContentDoc opts, and
 		// mid-apply integration traps, and detects guaranteed no-ops in
 		// O(u8.length) without cloning or encoding rec.doc.
-		const limits = source === 'client' ? clientLimits : clusterLimits;
 		// Another instance accepted a cluster update before relaying it, parked
-		// structs included, so it is repaired like a stored document.
+		// structs included, so it is repaired like a stored document. One that a
+		// replica without content builds its document from is counted like one.
+		const blank = source === 'cluster' && rec.doc.store.clients.size === 0 &&
+			rec.doc.store.pendingStructs === null && rec.doc.store.pendingDs === null;
+		const limits = source === 'client' ? clientLimits : blank ? clusterBuildLimits : clusterLimits;
 		const minGrowthBytes = isAnchoredTextInsert(u8, rec.doc);
 		let analysis;
 		if (minGrowthBytes > 0) {
