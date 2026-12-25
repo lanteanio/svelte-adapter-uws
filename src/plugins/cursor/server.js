@@ -1540,6 +1540,7 @@ export function createCursor(options = {}) {
 		const topicMap = topics.get(topic);
 		// A host that cannot walk its viewers keeps no notes.
 		const feed = typeof platform.forEachSubscriber === 'function' ? feeds.get(topic) : undefined;
+		const dirty = topicFlush.get(topic)?.dirty;
 		const catalog = [];
 		const positions = [];
 		if (topicMap) {
@@ -1548,7 +1549,9 @@ export function createCursor(options = {}) {
 				// As everybody else has it, so that culling knows where this viewer has
 				// it too. A newer position follows with its flush.
 				const { out } = entry;
-				if (feed === undefined || out?.feed !== feed) positions.push({ key, data: entry.data });
+				// What waits for its flush can be older than the latest move. The other
+				// way round this viewer would see the cursor go back.
+				if (feed === undefined || out?.feed !== feed) positions.push({ key, data: (dirty?.get(key) ?? entry).data });
 				else if (out.seq > 0) positions.push({ key, data: out.data });
 			}
 		}

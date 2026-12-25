@@ -923,6 +923,22 @@ describe('cursor plugin - server', () => {
 			expect(p.sent[3].data[0].data).toEqual({ x: 99 });
 		});
 
+		it.each([['no option', {}], ['more movers than a flush takes', { maxMovers: 1 }]])('is never ahead of the flush that follows (%s)', async (_, options) => {
+			vi.useFakeTimers();
+			const c = createCursor({ throttle: 100, ...options });
+			const p = mockPlatform();
+			const [first, mover] = [mockWs({ id: '1' }), mockWs({ id: '2' })];
+			c.update(first, 'canvas', { x: 0 }, p);
+			c.update(mover, 'canvas', { x: 1 }, p);
+			c.update(mover, 'canvas', { x: 2 }, p); // throttled, the flush has the 1
+			await c.snapshot(mockWs({ id: '3' }), 'canvas', p);
+			const { key } = p.sent.at(-1).data.at(-1);
+			vi.advanceTimersByTime(200);
+			const got = [p.sent.at(-1), ...p.published.filter(({ event }) => event === 'update' || event === 'bulk')]
+				.flatMap(({ data }) => data).filter((e) => e.key === key).map((e) => e.data.x);
+			expect(got).toEqual([1, 1, 2]);
+		});
+
 		it('sends snapshots independently per topic', async () => {
 			const c = createCursor({ throttle: 0, topicThrottle: 0 });
 			const ws = mockWs({ id: '1', name: 'Alice' });
