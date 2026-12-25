@@ -29,7 +29,10 @@ export interface RateLimitOptions<UserData = unknown> {
 	/**
 	 * How to derive the rate-limit key from a WebSocket connection.
 	 *
-	 * - `'ip'` (default): reads `userData.remoteAddress`, `.ip`, or `.address`
+	 * - `'ip'` (default): reads `userData.remoteAddress`, `.ip`, or `.address`.
+	 *   An IPv6 address counts as its /64 network (6to4: /48), as in the adapter's
+	 *   built-in limits. `reset`, `ban` and `unban` apply the same rule to a key
+	 *   that is an address. Keys of a `keyBy` function are used as they are.
 	 * - `'connection'`: each WebSocket object gets its own independent bucket
 	 * - `function`: custom extractor, receives the ws and returns a string key.
 	 *   A number, bigint or boolean is keyed by its string form (`42` and `'42'`

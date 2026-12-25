@@ -1101,6 +1101,15 @@ export function message(ws, { data, platform }) {
 
 With `keyBy: 'ip'` (default), the limiter reads `userData.remoteAddress`, `.ip`, or `.address`. With `keyBy: 'connection'`, each WebSocket gets its own bucket. Pass a function for custom grouping (e.g. by user ID or room).
 
+#### IPv6 visitors
+
+With `keyBy: 'ip'` a visitor with IPv6 is counted by network, as in the adapter's built-in limits: a global address by its /64, a 6to4 address by its /48. One home line, phone or server holds all of those addresses, so a limit per address would hold nobody back. IPv4, IPv4-mapped, NAT64, Teredo and link-local addresses keep a budget each. `reset`, `ban` and `unban` apply the same rule, so `ban(address)` bans the network.
+
+- **Many people in one network.** An office or campus often has one /64 and then shares a budget and a ban, as it does behind one IPv4 address. Count signed-in users by their id, or go back to single addresses on a network you trust with `keyBy: (ws) => ws.getUserData().remoteAddress`.
+- **One person with many networks.** Some providers hand a customer a /56 or a /48, which the address does not show. Give a login a limit per account as well.
+- **Keys you build yourself.** The result of a `keyBy` function is used as it is, and so is text around an address such as `'login:' + address`: an IPv6 visitor gets a new budget with every address. Use a separate limiter with `keyBy: 'ip'` instead.
+- **Explicit keys that are not addresses.** On a limiter with `keyBy: 'ip'`, a key that reads like an IPv6 address is cut as well, for example `feed::42` or `aa:bb:cc:dd:ee:ff:00:11`. Pass a `keyBy` function to a limiter that counts such keys.
+
 Rate limit options follow the [option rules](#option-rules); `blockDuration`, `keyBy`, `tenant` and `budget` take their defaults for `null`.
 
 #### Attribution and tenant fair-share

@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- The rate limit plugin with `keyBy: 'ip'` counts a visitor with IPv6 by the /64
+  network (a 6to4 address by its /48), as the built-in limits do. It counted
+  every address, and one line or server has 2^64 of them. An office behind one
+  /64 now shares a budget. See
+  [IPv6 visitors](./docs/plugins.md#ipv6-visitors) for limits that need another
+  key.
 - Every way to publish now reaches exactly the connections that are on the
   topic, however they joined or left it, on all three servers.
   See [the socket methods](./docs/hooks.md).

@@ -2084,6 +2084,13 @@ export function markSideEffectHooks(hooks, names, options) {
  */
 export const WS_ATTRIBUTION = Symbol.for('adapter-uws.ws.attribution');
 
+/**
+ * The rate limit plugin's bucket name for the connection's address, as
+ * `{ address, key }`. Kept because parsing an IPv6 address costs far more than
+ * the rest of a `consume`. Undefined until a limiter with `keyBy: 'ip'` asks.
+ */
+export const WS_ADDRESS_KEY = Symbol.for('adapter-uws.ws.address-key');
+
 export const WS_COALESCED = Symbol.for('adapter-uws.ws.coalesced');
 export const WS_SESSION_ID = Symbol.for('adapter-uws.ws.session-id');
 export const WS_PENDING_REQUESTS = Symbol.for('adapter-uws.ws.pending-requests');
@@ -2234,6 +2241,7 @@ export const CONNECTION_SLOTS = Object.freeze([
 	WS_RESUME_OFFSETS,
 	WS_PUBLISH_GRANT,
 	WS_ATTRIBUTION,
+	WS_ADDRESS_KEY,
 	WS_COALESCED,
 	WS_SESSION_ID,
 	WS_PENDING_REQUESTS,
