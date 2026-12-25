@@ -415,8 +415,9 @@ adapter({
   // Precompress static assets with brotli and gzip
   precompress: true, // default: true
 
-  // Security headers for static and prerendered files
-  staticHeaders: { 'x-robots-tag': 'noindex, nofollow, noimageindex' },
+  // Extra response headers for static and prerendered files, which never
+  // pass through handle (default: none)
+  staticHeaders: { 'x-frame-options': 'DENY' },
 
   // Prefix for environment variables (e.g. 'MY_APP_' -> MY_APP_PORT)
   envPrefix: '', // default: ''
@@ -585,9 +586,25 @@ Two policy notes:
 
 ### Static file behavior
 
+All static assets (from the `client/` and `prerendered/` output directories) are loaded once at startup and served directly from RAM. Each response automatically includes:
+
+- `Content-Type`: detected from the file extension
+- `Vary: Accept-Encoding`: required for correct CDN/proxy caching when serving precompressed variants
+- `Accept-Ranges: bytes`: enables partial content requests (e.g. for download resume)
+- `X-Content-Type-Options: nosniff`: prevents MIME-type sniffing in browsers
+- `ETag`: derived from the file's modification time and size; enables `304 Not Modified` responses
+- `Cache-Control: public, max-age=31536000, immutable`: for versioned assets under `/_app/immutable/`
+- `Cache-Control: no-cache`: for all other assets (forces ETag revalidation)
+
+**Range requests (HTTP 206):** The server handles `Range: bytes=start-end` requests for static files. Single byte ranges are supported (`bytes=0-499`, `bytes=-500`, `bytes=500-`). Multi-range requests (comma-separated) are served as full `200` responses. An unsatisfiable range returns `416 Range Not Satisfiable`. When a `Range` header is present, the response is always served uncompressed so byte offsets are correct. The `If-Range` header is respected: if it doesn't match the file's ETag, the full file is returned.
+
+Files with extensions that browsers cannot render inline (`.zip`, `.tar`, `.tgz`, `.exe`, `.dmg`, `.pkg`, `.deb`, `.apk`, `.iso`, `.img`, `.bin`, etc.) automatically receive `Content-Disposition: attachment` so browsers prompt a download dialog instead of attempting to display them.
+
+If `precompress: true` is set in the adapter options, brotli (`.br`) and gzip (`.gz`) precompressed variants are loaded at startup and served when the client's `Accept-Encoding` header includes `br` or `gzip`. Precompressed variants are only used when they are smaller than the original file.
+
 #### Security headers on static assets (`staticHeaders`)
 
-**Important** Static assets and prerendered pages are served before SvelteKit's
+**Important:** static assets and prerendered pages are served before SvelteKit's
 `handle` hook runs. Headers set in that hook never reach these files. Configure
 `staticHeaders` to attach application headers to those responses, including
 `304 Not Modified` replies:
@@ -605,7 +622,7 @@ adapter({
 })
 ```
 
-Use an object with case-insensitive keys and string values. Invalid field names
+Use a plain object with case-insensitive keys and string values. Invalid field names
 and values that could split a header fail the build before output is written.
 The adapter manages `content-type`, `content-encoding`, `content-range`,
 `content-length`, `transfer-encoding`, `date`, `etag`, `last-modified`,
@@ -615,22 +632,6 @@ headers, including the default `x-content-type-options`, may be replaced.
 Headers are merged once while indexing each file. A 304 omits the body metadata
 `content-encoding` and `content-disposition`. Keep SSR response headers in
 `handle` as well when the same policy must cover every application response.
-
-All static assets (from the `client/` and `prerendered/` output directories) are loaded once at startup and served directly from RAM. Each response automatically includes:
-
-- `Content-Type`: detected from the file extension
-- `Vary: Accept-Encoding`: required for correct CDN/proxy caching when serving precompressed variants
-- `Accept-Ranges: bytes`: enables partial content requests (e.g. for download resume)
-- `X-Content-Type-Options: nosniff`: prevents MIME-type sniffing in browsers
-- `ETag`: derived from the file's modification time and size; enables `304 Not Modified` responses
-- `Cache-Control: public, max-age=31536000, immutable`: for versioned assets under `/_app/immutable/`
-- `Cache-Control: no-cache`: for all other assets (forces ETag revalidation)
-
-**Range requests (HTTP 206):** The server handles `Range: bytes=start-end` requests for static files. Single byte ranges are supported (`bytes=0-499`, `bytes=-500`, `bytes=500-`). Multi-range requests (comma-separated) are served as full `200` responses. An unsatisfiable range returns `416 Range Not Satisfiable`. When a `Range` header is present, the response is always served uncompressed so byte offsets are correct. The `If-Range` header is respected: if it doesn't match the file's ETag, the full file is returned.
-
-Files with extensions that browsers cannot render inline (`.zip`, `.tar`, `.tgz`, `.exe`, `.dmg`, `.pkg`, `.deb`, `.apk`, `.iso`, `.img`, `.bin`, etc.) automatically receive `Content-Disposition: attachment` so browsers prompt a download dialog instead of attempting to display them.
-
-If `precompress: true` is set in the adapter options, brotli (`.br`) and gzip (`.gz`) precompressed variants are loaded at startup and served when the client's `Accept-Encoding` header includes `br` or `gzip`. Precompressed variants are only used when they are smaller than the original file.
 
 ---
 

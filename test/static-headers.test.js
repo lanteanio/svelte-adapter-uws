@@ -113,10 +113,13 @@ describe('normalizeStaticHeaders (build)', () => {
 	});
 
 	it('rejects inputs that are not header records', () => {
-		expect(() => normalizeStaticHeaders('x-frame-options: DENY')).toThrow(/must be an object/);
-		expect(() => normalizeStaticHeaders([['x', 'y']])).toThrow(/must be an object/);
-		expect(() => normalizeStaticHeaders(new Map([['x', 'y']]))).toThrow(/must be an object/);
-		expect(() => normalizeStaticHeaders(new Headers({ x: 'y' }))).toThrow(/must be an object/);
+		expect(() => normalizeStaticHeaders('x-frame-options: DENY')).toThrow(/must be a plain object/);
+		expect(() => normalizeStaticHeaders([['x', 'y']])).toThrow(/must be a plain object/);
+		expect(() => normalizeStaticHeaders(new Map([['x', 'y']]))).toThrow(/must be a plain object/);
+		expect(() => normalizeStaticHeaders(new Headers({ x: 'y' }))).toThrow(/must be a plain object/);
+		class Policy { constructor() { this['x-frame-options'] = 'DENY'; } }
+		expect(() => normalizeStaticHeaders(new Policy())).toThrow(/must be a plain object/);
+		expect(normalizeStaticHeaders(Object.assign(Object.create(null), { x: 'y' })).headers).toEqual({ x: 'y' });
 	});
 
 	it('throws on a non-string header value', () => {
@@ -150,6 +153,12 @@ describe('normalizeStaticHeaders refuses header-splitting input', () => {
 				JSON.stringify(evil)
 			).toThrow(/byte a header value may not carry/);
 		}
+	});
+
+	it('names a character that no header value can carry', () => {
+		expect(() => normalizeStaticHeaders({ 'x-owner': 'Zo\u00eb' })).not.toThrow();
+		expect(() => normalizeStaticHeaders({ 'x-owner': 'a \u2013 b' }))
+			.toThrow(/contains "\u2013"\. A header value only carries characters up to U\+00FF/);
 	});
 
 	it('refuses a name that is not an RFC 9110 token', () => {

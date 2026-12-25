@@ -7,15 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.5.13] - 2026-12-20
+## [0.5.13] - Unreleased
 
 ### Added
 
-- `staticHeaders` attaches application headers to static assets and prerendered pages, including conditional 304 replies. The build validates field names and values and warns about overrides of reserved fields.
+- `staticHeaders` in the adapter options adds your headers, such as `X-Robots-Tag` or `Strict-Transport-Security`, to static files and prerendered pages, 304 answers included. Headers set in `handle` never reach these. The build fails on a name or value that HTTP does not allow, and warns when an entry belongs to the adapter, such as `cache-control`. The option is the same as in 0.6.
 
 ### Fixed
 
-- Static responses carry a single `Date` field. A 304 repeats the cache validators and omits the body length.
+- Static files are sent with one `Date` header instead of two. A 304 repeats the caching headers of the file and no longer says `Content-Length: 0`.
 
 ## [0.5.12] - 2026-10-23
 

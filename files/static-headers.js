@@ -19,12 +19,26 @@ export const RESERVED_STATIC_HEADER_KEYS = new Set([
 	'accept-ranges'
 ]);
 
+/**
+ * Whether `value` is a plain object of any realm. The entries of a `Map`,
+ * `Headers` or class instance are not reliably own enumerable keys, so reading
+ * one as a record could drop its headers silently.
+ *
+ * @param {unknown} value
+ */
+function isPlainObject(value) {
+	if (typeof value !== 'object' || value === null) return false;
+	const proto = Object.getPrototypeOf(value);
+	return proto === null || Object.getPrototypeOf(proto) === null;
+}
+
 /** @param {unknown} input @returns {{ headers: Record<string,string> | null, dropped: string[] }} */
 export function normalizeStaticHeaders(input) {
 	if (input == null) return { headers: null, dropped: [] };
-	if (typeof input !== 'object' || Object.prototype.toString.call(input) !== '[object Object]') {
+	if (!isPlainObject(input)) {
 		throw new Error(
-			"adapter option `staticHeaders` must be an object of string header values, " +
+			"adapter option `staticHeaders` must be a plain object of string header values " +
+			"(Object.fromEntries() converts a Map or Headers), " +
 			"e.g. { 'x-frame-options': 'DENY', 'referrer-policy': 'strict-origin-when-cross-origin' }."
 		);
 	}
@@ -43,7 +57,15 @@ export function normalizeStaticHeaders(input) {
 				'Names are RFC 9110 tokens: letters, digits and !#$%&\'*+-.^_`|~ only.'
 			);
 		}
-		if (HEADER_VALUE_RE.test(value)) {
+		const refused = HEADER_VALUE_RE.exec(value);
+		if (refused !== null && refused[0] > '\xff') {
+			const character = String.fromCodePoint(/** @type {number} */ (value.codePointAt(refused.index)));
+			throw new Error(
+				`adapter option \`staticHeaders['${rawKey}']\` contains ${JSON.stringify(character)}. ` +
+				'A header value only carries characters up to U+00FF, so remove this one or encode it.'
+			);
+		}
+		if (refused !== null) {
 			throw new Error(
 				`adapter option \`staticHeaders['${rawKey}']\` contains a byte a header value may not carry ` +
 				'(a control character such as CR, LF, NUL, VT, FF or DEL). Those bytes end or truncate a header ' +
@@ -53,7 +75,7 @@ export function normalizeStaticHeaders(input) {
 		}
 		const key = rawKey.toLowerCase();
 		if (RESERVED_STATIC_HEADER_KEYS.has(key)) {
-			dropped.push(key);
+			if (!dropped.includes(key)) dropped.push(key);
 			continue;
 		}
 		headers[key] = value;
