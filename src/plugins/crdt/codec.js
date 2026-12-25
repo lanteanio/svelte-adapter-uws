@@ -50,7 +50,7 @@
 import { ByteWriter } from '../../runtime/wire.js';
 import { WS_CAPS } from '../../runtime/utils/ws-symbols.js';
 import { readPluginOptions, assertBooleanOption } from '../_shared/options.js';
-import { CRDT_CAPABILITY, CRDT_SCHEMA_VERSION, OP_UPDATE, OP_SNAPSHOT, OP_SYNC_REQUEST } from './decode.js';
+import { CRDT_CAPABILITY, CRDT_SYNC_V2_CAPABILITY, CRDT_SCHEMA_VERSION, OP_UPDATE, OP_SNAPSHOT, OP_SYNC_REQUEST } from './decode.js';
 
 export {
 	CRDT_CAPABILITY,
@@ -157,7 +157,22 @@ export function createCrdtWireCodec(options = {}) {
  * @returns {boolean} true when the connection advertised {@link CRDT_CAPABILITY}
  */
 export function connectionAcceptsCrdtBinary(ws) {
+	return advertised(ws, CRDT_CAPABILITY);
+}
+
+/**
+ * Whether the connection reads a sync answer in the Yjs v2 update format, for
+ * the third argument of `authority.answerSync`.
+ * @param {any} ws
+ * @returns {boolean} true when the connection advertised {@link CRDT_SYNC_V2_CAPABILITY}
+ */
+export function connectionAcceptsCrdtV2(ws) {
+	return advertised(ws, CRDT_SYNC_V2_CAPABILITY);
+}
+
+/** @param {any} ws @param {string} capability */
+function advertised(ws, capability) {
 	let caps;
 	try { caps = ws.getUserData()[WS_CAPS]; } catch { return false; }
-	return !!(caps && caps.has(CRDT_CAPABILITY));
+	return !!(caps && caps.has(capability));
 }

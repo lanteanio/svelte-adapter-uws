@@ -177,6 +177,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `svelte-adapter-uws/plugins/smooth/commands` exports `createCommandBundler` alone, to be
   loaded with `import()` by apps that decide at run time whether they send binary commands.
+- `authority.answerSync(topic, stateVector, connectionAcceptsCrdtV2(ws))` answers a first
+  CRDT sync in the Yjs v2 format when that is shorter, for apps with their own transport.
+  A rich text with 5,000 edits went from 659 to 405 KB. See
+  [CRDT documents](./docs/plugins.md#crdt-documents-replicas-sync-persistence).
 - Cursors in 3D scenes: positions with `z`, `yaw` and `pitch` glide and travel in binary
   form, and `cursor(topic, { canvas, project })` draws them where the camera of each page
   sees them. See [pointers in 3D scenes](./docs/plugins.md#pointers-in-3d-scenes-project).

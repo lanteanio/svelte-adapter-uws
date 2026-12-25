@@ -42,12 +42,13 @@ export function detachTypeTree(root, owner) {
 // A merge cannot resurrect a local deletion. Undo would create fresh edits
 // that a later writable sync could upload. Rebuild the store from a complete
 // reply, retaining the mounted document and all existing facet handles.
+// `apply` reads the update format of the reply.
 // Returns the calls that notify their observers, or null for a bad reply.
-export function restoreSnapshot(doc, diff, vector, facets) {
+export function restoreSnapshot(doc, diff, vector, facets, apply = Y.applyUpdate) {
 	if (!diff?.length) return null;
 	const staged = new Y.Doc({ gc: doc.gc });
 	try {
-		Y.applyUpdate(staged, diff);
+		apply(staged, diff);
 		// Incomplete updates can be parked without an error. Accept parked
 		// data only if the server confirms the integrated state too.
 		if (vector) {

@@ -1028,6 +1028,7 @@ token here.
 | `cursor.protocol:6` | yes | 4 | Two more operations in the schema-version-4 cursor wire, for positions with `z`, `yaw` or `pitch`. `UPDATE_SPACE` is `[6][t:varint]{entry}` and `BULK_SPACE` is `[7][t:varint][count:varint]({entry})*`. An entry is `{keyref}[fields:u8][x:f32][y:f32]` and the values that `fields` names, in the order `z` (bit 0), `yaw` (bit 1) and `pitch` (bit 2), each a big-endian float32. A receiver drops a frame with another bit set. The value streams of `cursor.protocol:5` are neither read nor changed. Effective only alongside `cursor.protocol:2` to `:5`. Without it such a position travels as JSON. |
 | `presence.protocol:1` | yes | 1 | Binary presence rosters and field updates (section 6.3.2). |
 | `crdt.protocol:1` | yes | 1 | Binary CRDT update wire (opaque bytes; JSON fallback when absent). |
+| `crdt.protocol:2` | no | n/a | The client reads a sync answer in the Yjs v2 update format, which the answer states as `format: 2`. The application carries that answer, and one without `format` is v1. The server sends v2 only for the state vector `[0]`. Frames, uploads and state vectors are the same as with `crdt.protocol:1`. |
 | `smooth.protocol:1` | yes | 1 | Binary entity updates and owner acknowledgements, including field deltas and optional application state bytes. |
 | `cellsnap.protocol:1` | yes | 1 | Stateless cell updates, removals and batches with string keys or numeric ids. |
 | `wire.ingress:1` | yes | n/a | Client-to-server binary payload frames (sections 3.8, 6.5). |
