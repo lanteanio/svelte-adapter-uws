@@ -2294,17 +2294,18 @@ export const platform = {
 		assert(pending instanceof Map, 'coalesce.userdata-pending-type', null);
 		// At cap with a brand-new key: drop the oldest insertion-order
 		// entry. No later value replaces it, so the client has to be told.
-		if (!pending.has(key)) {
-			detachName(key);
-			if (pending.size >= MAX_COALESCED_KEYS_PER_CONNECTION) {
-				pending.dropOldest();
-				skippedEvents.lost(ws, userData);
-			}
+		if (pending.size >= MAX_COALESCED_KEYS_PER_CONNECTION && !pending.has(key)) {
+			pending.dropOldest();
+			skippedEvents.lost(ws, userData);
 		}
 		const entry = { topic, event, data, prefix };
+		const held = pending.size;
 		pending.set(key, entry);
+		const added = pending.size !== held;
 		// Behind backpressure only the newest value is kept; the drain sends it.
 		if (pending.awaitingDrain !== true) flushCoalescedFor(ws, entry, userData, key);
+		// Only a key that waits is kept. Most values have gone out by now.
+		if (added && pending.size !== 0) detachName(key);
 	},
 
 	/**
