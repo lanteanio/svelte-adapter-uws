@@ -148,7 +148,7 @@ describe('bounded nested removals', () => {
 		}
 	});
 
-	it('stages a larger nested removal and preserves its final state', async () => {
+	it('takes a larger nested removal in the same way', async () => {
 		const editor = new Y.Doc();
 		const root = editor.getMap('root');
 		const folder = new Y.Map();
@@ -162,7 +162,7 @@ describe('bounded nested removals', () => {
 			await auth.acquire('t');
 			const encodesBefore = Y.encodeStateAsUpdate.mock.calls.length;
 			expect(auth.admitUpdate('t', deletion)).toMatchObject({ ok: true, applied: true });
-			expect(Y.encodeStateAsUpdate.mock.calls.length).toBeGreaterThan(encodesBefore);
+			expect(Y.encodeStateAsUpdate.mock.calls).toHaveLength(encodesBefore);
 			expect(auth.diff('t')).toEqual(final);
 		} finally {
 			auth.destroy();
@@ -189,9 +189,9 @@ describe('bounded nested removals', () => {
 		});
 		try {
 			await auth.acquire('t');
-			expect(auth.admitUpdate('t', deletion)).toMatchObject({
-				ok: false, applied: false, code: 'DOCUMENT_TOO_LARGE', actual: final.byteLength
-			});
+			const refusal = auth.admitUpdate('t', deletion);
+			expect(refusal).toMatchObject({ ok: false, applied: false, code: 'DOCUMENT_TOO_LARGE' });
+			expect(refusal.actual).toBeGreaterThanOrEqual(final.byteLength);
 			expect(auth.diff('t')).toEqual(initial);
 		} finally {
 			auth.destroy();
@@ -2316,8 +2316,8 @@ describe('document and update byte budgets', () => {
 			}
 			const beforeFill = Y.encodeStateAsUpdate.mock.calls.length;
 			expect(authority.admitUpdate('t', fill)).toMatchObject({ ok: true, applied: true });
-			// One snapshot to stage the change, one to measure and persist the result.
-			expect(Y.encodeStateAsUpdate.mock.calls.length - beforeFill).toBeLessThanOrEqual(2);
+			// The snapshot that is stored.
+			expect(Y.encodeStateAsUpdate.mock.calls.length - beforeFill).toBeLessThanOrEqual(1);
 			Y.applyUpdate(reference, fill);
 			expect(reference.store.pendingStructs).not.toBeNull();
 			expect(reference.store.pendingDs).not.toBeNull();
@@ -2345,10 +2345,9 @@ describe('document and update byte budgets', () => {
 	// One frame that leaves pending state behind (a struct past its client's
 	// clock, a struct anchored on a client the replica has never seen, or a
 	// delete of a range nobody has written yet) must not push every later
-	// unrelated edit through a full-document rebuild. The encode counter is
-	// the rebuild witness: the staged path encodes the replica at least once.
+	// unrelated edit through an encode of the whole document.
 	it.each(['clock gap', 'multiple gap items', 'GC with pending delete', 'unknown origin', 'unknown range delete'])(
-		'avoids a full rebuild for deferred changes and unrelated edits (%s)',
+		'encodes nothing for deferred changes and unrelated edits (%s)',
 		async (kind) => {
 			const editor = new Y.Doc();
 			const notes = editor.getText('notes');
@@ -2401,9 +2400,10 @@ describe('document and update byte budgets', () => {
 			Y.applyUpdate(reference, frame);
 			expect(reference.store.pendingStructs !== null || reference.store.pendingDs !== null).toBe(true);
 			const authority = createCrdtAuthority({ persist: { load: async () => initial } });
-			// Its ceiling is the exact retained size once the frame is merged.
+			// Its ceiling is the retained size once the frame is merged, and a few
+			// bytes because the authority goes by what the frame can add at most.
 			const tight = createCrdtAuthority({
-				maxDocumentBytes: retainedBytes(),
+				maxDocumentBytes: retainedBytes() + 40,
 				persist: { load: async () => initial }
 			});
 			try {
@@ -2420,7 +2420,7 @@ describe('document and update byte budgets', () => {
 				expect(tight.admitUpdate('t', frame)).toMatchObject({ ok: true, applied: true });
 				const tightBefore = tight.diff('t');
 				const edits = [
-					() => notes.insert(0, '!'),
+					() => notes.insert(0, '!'.repeat(40)),
 					() => root.set('owner', 'platform'),
 					() => root.delete('entry:0'),
 					() => notes.insert(notes.length, ' Done.')
@@ -2651,15 +2651,9 @@ describe('document and update byte budgets', () => {
 		const svBefore = auth.stateVector('t');
 		const diffBefore = auth.diff('t');
 		const res = auth.admitUpdate('t', uSplitDel);
-		expect(res).toEqual({
-			ok: false,
-			applied: false,
-			code: 'DOCUMENT_TOO_LARGE',
-			bytes: null,
-			limit: ceiling,
-			actual: afterBytes,
-			documentBytes: beforeBytes
-		});
+		expect(res).toMatchObject({ ok: false, applied: false, code: 'DOCUMENT_TOO_LARGE', bytes: null, limit: ceiling, documentBytes: beforeBytes });
+		// What it could be at most.
+		expect(res.actual).toBeGreaterThanOrEqual(afterBytes);
 		// Zero partial mutation: live document still has all 80 unsplit characters.
 		expect(auth.stateVector('t')).toEqual(svBefore);
 		expect(auth.diff('t')).toEqual(diffBefore);
@@ -2927,7 +2921,7 @@ describe('document and update byte budgets', () => {
 		override.destroy();
 	});
 
-	it('handles empty [0, 0], alternating duplicate updates, and replayed deletes in O(update) without staging', async () => {
+	it('handles empty [0, 0], alternating duplicate updates, and replayed deletes in O(update)', async () => {
 		const bigSrc = new Y.Doc();
 		const m = bigSrc.getMap('root');
 		bigSrc.transact(() => {
@@ -2949,8 +2943,8 @@ describe('document and update byte budgets', () => {
 		const empty = new Uint8Array([0, 0]);
 		expect(auth.admitUpdate('t', empty)).toMatchObject({ ok: true, applied: false, code: 'DUPLICATE' });
 
-		// Alternating u1 / u2 / d1 defeats the single-entry lastNoop cache; the
-		// zero-clone duplicate fast-path must resolve all of them quickly.
+		// Alternating u1 / u2 / d1 defeats the single-entry lastNoop cache, and
+		// all of them have to be recognized quickly without it.
 		const start = performance.now();
 		for (let i = 0; i < 150; i++) {
 			const payload = i % 3 === 0 ? u1 : i % 3 === 1 ? u2 : d1;
@@ -2963,7 +2957,7 @@ describe('document and update byte budgets', () => {
 		auth.destroy();
 	});
 
-	it('routes cascading container overwrites and boundary refusals through exact staging with zero mutation', async () => {
+	it('refuses a container overwrite whose deletes do not fit, with zero mutation', async () => {
 		// Seed a doc (gc: false) with a nested Y.Map containing 30 keys from distinct clients.
 		const seed = new Y.Doc({ gc: false });
 		const outer = seed.getMap('root');
@@ -2989,37 +2983,32 @@ describe('document and update byte budgets', () => {
 		const probe = new Y.Doc({ gc: false });
 		Y.applyUpdate(probe, uBase);
 		for (const cu of childUpdates) Y.applyUpdate(probe, cu);
-		const beforeBytes = Y.encodeStateAsUpdate(probe).byteLength;
+		const stored = Y.encodeStateAsUpdate(probe);
+		const beforeBytes = stored.byteLength;
 		Y.applyUpdate(probe, uOverwrite);
 		const afterBytes = Y.encodeStateAsUpdate(probe).byteLength;
 		expect(afterBytes).toBeGreaterThan(beforeBytes + uOverwrite.byteLength);
 
-		// Put ceiling tightly between before + update and real post-cascade size.
-		const ceiling = beforeBytes + uOverwrite.byteLength + 2;
+		// Put ceiling between before + update and real post-cascade size.
+		const ceiling = beforeBytes + uOverwrite.byteLength + 40;
 		expect(ceiling).toBeLessThan(afterBytes);
 
-		const auth = createCrdtAuthority({ gc: false, maxUpdateBytes: 2048, maxDocumentBytes: ceiling });
+		const auth = createCrdtAuthority({
+			gc: false, maxUpdateBytes: 2048, maxDocumentBytes: ceiling,
+			persist: { load: () => stored }
+		});
 		await auth.acquire('t');
-		expect(auth.admitUpdate('t', uBase).applied).toBe(true);
-		for (const cu of childUpdates) expect(auth.admitUpdate('t', cu).applied).toBe(true);
 		expect(auth.documentBytes('t')).toBe(beforeBytes);
 
-		// Consecutive refusals reuse the cached snapshot and never mutate live state.
+		// Consecutive refusals never mutate live state.
 		const diffBefore = auth.diff('t');
 		for (let attempt = 0; attempt < 3; attempt++) {
 			const res = auth.admitUpdate('t', uOverwrite);
-			expect(res).toEqual({
-				ok: false,
-				applied: false,
-				bytes: null,
-				code: 'DOCUMENT_TOO_LARGE',
-				limit: ceiling,
-				actual: afterBytes,
-				documentBytes: beforeBytes
-			});
+			expect(res).toMatchObject({ ok: false, applied: false, bytes: null, code: 'DOCUMENT_TOO_LARGE', limit: ceiling, documentBytes: beforeBytes });
+			expect(res.actual).toBeGreaterThanOrEqual(afterBytes);
 			expect(Buffer.compare(auth.diff('t'), diffBefore)).toBe(0);
 		}
-		// A tiny valid edit still commits cleanly (clearing cached snapshot).
+		// A tiny valid edit still commits cleanly.
 		const tiny = captureUpdate(new Y.Doc({ gc: false }), (tx) => { tx.doc.getMap('root').set('ok', 1); });
 		if (beforeBytes + tiny.byteLength + 4 <= ceiling) {
 			expect(auth.admitUpdate('t', tiny).applied).toBe(true);

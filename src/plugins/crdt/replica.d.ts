@@ -200,7 +200,9 @@ export interface CrdtAuthorityOptions {
 	 * Maximum retained + pending byte size per topic (`encodeStateAsUpdate`
 	 * length plus retained `pendingStructs` and `pendingDs` bytes). Enforced
 	 * atomically on client updates, cluster sync/relay updates, persistence
-	 * loads, and diff outputs without partially mutating the live replica.
+	 * loads, and diff outputs without partially mutating the live replica. A
+	 * client update that would take a document within a few hundred bytes of it
+	 * can be refused as well. What an update deletes is taken off first.
 	 * Safe integer >= 2 (the canonical empty document length). Default 1048576 (1 MiB).
 	 */
 	maxDocumentBytes?: number;
@@ -235,12 +237,9 @@ export interface CrdtAuthorityOptions {
 	 * one update is built in pieces, in an order that follows how it was made.
 	 * One that would take more than 4,194,304 comparisons in that order and
 	 * as one update is refused with `UPDATE_TOO_COMPLEX`: by `persist.load`,
-	 * from another instance when the replica holds nothing, and for a client
-	 * update that makes the authority build the document it holds once more,
-	 * such as one that replaces a nested container. The limit is 256 times
-	 * what a client update gets by default. A larger value here raises it in
-	 * proportion, a smaller one does not lower it. From where a document is
-	 * built in pieces, 262,144 comparisons, does not depend on it.
+	 * and from another instance when the replica holds nothing. That limit is
+	 * 256 times what a client update gets by default. A larger value here
+	 * raises it in proportion, a smaller one does not lower it.
 	 */
 	maxSamePositionInserts?: number;
 	/**
@@ -370,13 +369,13 @@ export interface CrdtAuthority {
 	 * idempotent duplicates (`DUPLICATE`), oversized updates (`UPDATE_TOO_LARGE`),
 	 * document budget refusals (`DOCUMENT_TOO_LARGE`), client updates past
 	 * `maxSubdocuments`, `maxUpdateStructs` or `maxUpdateCopies`, with
-	 * containers nested more than 512 levels deep, with structs that wait for
-	 * others once 1,024 do, or for which the authority would have to build a
-	 * document once more that takes too long to build (`UPDATE_TOO_COMPLEX`),
-	 * payloads that are
+	 * containers nested more than 512 levels deep, or with structs that wait for
+	 * others once 1,024 do, updates that delete more than 512 levels of
+	 * containers at once (`UPDATE_TOO_COMPLEX`), payloads that are
 	 * malformed or hold nothing that fits the replica (`MALFORMED_UPDATE`),
-	 * and unloaded/destroyed topics. Enforces the exact
-	 * post-merge retained + pending byte ceiling before mutating the live replica.
+	 * and unloaded/destroyed topics. A refused update changes nothing.
+	 * `documentBytes` in a result is what the document holds at most;
+	 * `documentBytes()` reads the exact number.
 	 * Fan out `bytes` from an applied result, not the input: an item whose
 	 * anchors are out of order, as `Y.UndoManager` can emit, gets new ones
 	 * before it is applied, and a struct that can never integrate is dropped.

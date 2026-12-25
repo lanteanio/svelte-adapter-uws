@@ -9,46 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- A stored CRDT document could keep a worker busy for minutes every time it was
-  opened, although each update in it was cheap when it arrived: as one update
-  Yjs builds a document client by client and can compare each item of one
-  client with every item of another. The authority now counts those
-  comparisons before it builds a stored document. Past 262,144 it builds the
-  document in pieces, in an order that follows how the document was made.
-  That gives the same document for about what its updates cost when they
-  arrived: a document made to be slow and a busy guestbook of 12,000 entries
-  each open in 0.2 s in place of more than two. If that order takes more than
-  4,194,304 comparisons as well, which is 256 times what a client update
-  gets by default, `persist.load` is rejected with `CrdtAuthorityError`
-  `UPDATE_TOO_COMPLEX`, and so is the whole document from another instance for
-  a replica that holds nothing. A refused document is remembered by a digest of its bytes, so asking
-  for it again costs nothing. Such a document has to be replaced, or opened
-  with a larger `maxSamePositionInserts`; a smaller one does not lower the
-  limit, and the point where pieces begin does not move with the option. The
-  pieces never take more than the order of Yjs: past 262,144 comparisons
-  that order is counted to the limit, and taken when it is the shorter one. A server that held a slow document built all of it again as one
-  update for every update that replaced or deleted a nested container, however
-  small. That build is counted and done in pieces in the same way now, and
-  such an update is refused with `UPDATE_TOO_COMPLEX` when no order is short
-  enough. The refusal stays with the document for 64 times the time its
-  count took, whatever arrives, and is counted again after that. An update
-  that only deletes is still applied, so the list that makes a document
-  slow can be removed. Deletes cut items into parts, which count for what a
-  held document costs to build like items that arrive. A client that holds nothing builds such a document in the same
-  pieces when the server says so with `authority.syncPieces`, see below. A client can still store a
-  document that is slow in every order, which keeps a worker for a little
-  more than a second when it is opened, and a client that holds part of a
-  slow document still builds the rest as one update.
-- A client could put values of a map key in front of the first value of that
-  key, one after the other. Nothing lies between the anchors of such a value,
-  so nothing was counted for it, but Yjs walks the whole key to link every
-  one of them: 40,000 values in ten small updates kept the server for three
-  seconds each, and every open of the document after that as well. The
-  authority now charges that walk to the update like any other walk along a
-  list, and past the budget of the update the values go behind the first one
-  of the key, where they are as dead as in front of it and cost nothing. A
-  stored document that holds such values is counted in the same way when it
-  is opened.
+- A client that may write to a CRDT document could keep a worker busy with small
+  updates, up to seconds for each, and for minutes whenever the document was opened. The
+  authority now applies every update to the document in memory and never copies or
+  builds that again. Before it opens a stored document it counts what Yjs would
+  compare, and it builds a slow one in an order that takes a fraction of the time. A
+  document that takes too long in every order is refused with `UPDATE_TOO_COMPLEX`.
+  See [documents that take long to build](./docs/plugins.md#documents-that-take-long-to-build).
+- A client that may write to a CRDT document could keep a worker busy for seconds with
+  edits to one map key, and again whenever the document was opened. That work now counts
+  against the budget of the update. The value of the key does not change.
 - Every way to publish now reaches exactly the connections that are on the
   topic, however they joined or left it, on all three servers.
   See [the socket methods](./docs/hooks.md).
@@ -202,7 +172,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   after Yjs had cleaned up formatting in its replica.
 - CRDT containers nested thousands of levels deep could be added but not
   deleted again. A client's update with more than 512 levels is refused with
-  `UPDATE_TOO_COMPLEX`.
+  `UPDATE_TOO_COMPLEX`, and so is one that deletes more than 512 at once. Delete
+  containers that are stored deeper from the inside.
 - The reverse proxy run lines in the docs now set `ORIGIN`, `ADDRESS_HEADER`
   and `TRUSTED_PROXIES`. The earlier `HOST_HEADER` line let a visitor choose
   the host name behind an nginx that answers every name, and an `ORIGIN`-only
@@ -323,6 +294,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A client update that would take a CRDT document within a few hundred bytes of
+  `maxDocumentBytes` can be refused with `DOCUMENT_TOO_LARGE`. These bytes are left to
+  what another instance accepted at the same moment. `documentBytes` in a result of
+  `admitUpdate` is what the document holds at most, `documentBytes()` the exact size.
 - Binary WebSocket frames with ill-formed UTF-8 are dropped by the server and the
   client, which used to replace the bad bytes with U+FFFD. The connection stays open.
   Only a peer with its own encoder can send such bytes. See [the protocol](PROTOCOL.md#63-primitive-encodings-for-codec-authors).
@@ -719,6 +694,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   any more until it connected again. End it with `ws.unsubscribe` or `platform.unsubscribe`,
   see the [migration guide](./docs/migrations/0.5-to-0.6.md#end-topics-that-server-code-joined).
   A join your `subscribe` or `subscribeBatch` hook makes for its topic still ends with the page.
+- A CRDT document that stays open for long no longer counts bytes toward
+  `maxDocumentBytes` that are not in its stored form. Edits that fit were refused.
 - An open CRDT document no longer sends all its deletions both ways with every background
   sync. For a rich text after 5,000 edits that is 234 bytes instead of 11 KB, every 30
   seconds and for each tab.

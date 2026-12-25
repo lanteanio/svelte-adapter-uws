@@ -186,7 +186,7 @@ describe('CRDT authority root and update limits', () => {
 		}
 	});
 
-	it('charges fresh map keys against the exact document size including a new editor', async () => {
+	it('charges fresh map keys against the document size including a new editor', async () => {
 		const initial = entries(1);
 		const next = edit(3, doc => doc.getMap('notes').set('topic', 'layout'), initial);
 		const reference = new Y.Doc();
@@ -194,7 +194,8 @@ describe('CRDT authority root and update limits', () => {
 			Y.applyUpdate(reference, initial);
 			Y.applyUpdate(reference, next);
 			const merged = Y.encodeStateAsUpdate(reference);
-			for (const maxDocumentBytes of [merged.length - 1, merged.length]) {
+			// The authority goes by what the update can add at most, a few bytes more.
+			for (const maxDocumentBytes of [merged.length - 1, merged.length + 16]) {
 				const auth = createCrdtAuthority({
 					maxDocumentBytes, maxUpdateStructs: 1, maxSamePositionInserts: 1, maxRootTypes: 1,
 					persist: { load: async () => initial }
@@ -202,7 +203,7 @@ describe('CRDT authority root and update limits', () => {
 				try {
 					await auth.acquire('t');
 					if (maxDocumentBytes < merged.length) {
-						refused(auth, next, 'DOCUMENT_TOO_LARGE', maxDocumentBytes, merged.length);
+						refused(auth, next, 'DOCUMENT_TOO_LARGE', maxDocumentBytes, expect.toSatisfy((actual) => actual >= merged.length));
 					} else {
 						expect(auth.admitUpdate('t', next)).toMatchObject(applied);
 						expect(auth.diff('t')).toEqual(merged);

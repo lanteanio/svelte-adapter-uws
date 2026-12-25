@@ -843,7 +843,7 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 		}
 	});
 
-	it('looks up the root of each item in one step for a sync, a save and an update that is tried on a copy', async () => {
+	it('looks up the root of each item in one step for a sync and a save, and none for an update', async () => {
 		const roots = 1024;
 		const keys = 60_000;
 		const editor = Object.assign(new Y.Doc(), { clientID: 7 });
@@ -876,18 +876,18 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 		const sameAsEditor = (bytes) => Buffer.compare(bytes, Y.encodeStateAsUpdate(editor)) === 0;
 		await auth.acquire('bounded');
 		try {
-			for (const update of built) expect(await count(() => expect(auth.admitUpdate('bounded', update).applied).toBe(true))).toBeLessThanOrEqual(2 * encode);
+			for (const update of built) expect(await count(() => expect(auth.admitUpdate('bounded', update).applied).toBe(true))).toBeLessThan(10);
 			expect(await count(() => expect(auth.admitUpdate('bounded', built[1].slice()).code).toBe('DUPLICATE'))).toBe(0);
 			let full;
 			const sync = await count(() => { full = auth.diff('bounded', new Uint8Array([0])); });
 			expect(sameAsEditor(full)).toBe(true);
-			// The first sync also measures the whole document, and an update near the size limit can do that twice.
+			// The first sync also measures the whole document.
 			expect(sync).toBeGreaterThanOrEqual(keys);
 			expect(sync).toBeLessThanOrEqual(2 * encode);
 			expect(await count(() => auth.persistNow('bounded'))).toBeLessThanOrEqual(encode);
 			expect(saved.map(sameAsEditor)).toEqual([true]);
 			large.set('sub', new Y.Doc({ guid: 'sub' }));
-			expect(await count(() => expect(auth.admitUpdate('bounded', updates[0]).applied).toBe(true))).toBeLessThanOrEqual(2 * encode);
+			expect(await count(() => expect(auth.admitUpdate('bounded', updates[0]).applied).toBe(true))).toBeLessThan(10);
 			expect(sameAsEditor(auth.diff('bounded'))).toBe(true);
 		} finally {
 			auth.destroy();
@@ -2011,80 +2011,71 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 			plain.destroy();
 		}, 60_000);
 
-		it('builds a document it holds once more in that order, for an update that replaces a container', async () => {
-			const auth = createCrdtAuthority();
-			await auth.acquire('t');
-			// Replacing a container takes the exact staging path, which builds the
-			// whole document again: 4.6 million comparisons as one update.
-			for (const update of [first, fan(1520), chain(3020), box(0), box(1), box(2)]) expect(auth.admitUpdate('t', update).applied).toBe(true);
-			const held = auth.diff('t');
-			expect(Y.decodeUpdate(held).structs.some((st) => st.id.client === 77 && st.id.clock + st.length === 3)).toBe(true);
-			const reopened = createCrdtAuthority({ persist: { load: () => held } });
-			await reopened.acquire('t');
-			expect(Buffer.compare(reopened.diff('t'), held)).toBe(0);
-			auth.destroy();
-			reopened.destroy();
-		}, 60_000);
-
-		it('reads the lists of a held document again once an item arrives with something between its anchors', async () => {
-			const auth = createCrdtAuthority();
-			await auth.acquire('t');
-			// 700 items one behind the other in a list of their own, so that the
-			// document is large enough to be looked at.
-			const plain = rawUpdate((v, o) => {
-				[1, 700, 8, 0].forEach(v);
-				for (let i = 0; i < 700; i++) {
-					const kind = i % 2 ? 4 : 8;
-					if (i === 0) o.push(kind, 1, 1, 98);
-					else { o.push(kind | 128); v(8); v(i - 1); }
-					o.push(1, kind === 4 ? 120 : 126);
-				}
-				v(0);
-			});
-			for (const update of [first, plain, box(0)]) expect(auth.admitUpdate('t', update).applied).toBe(true);
-			// The first update that builds the document again reads its lists and
-			// finds nothing that could take long. The answer is kept.
-			expect(compared(() => expect(auth.admitUpdate('t', box(1)).applied).toBe(true))).toBeLessThan(1000);
-			// The item of client 5 in the second update walks past the whole fan when it arrives.
-			for (const update of [fan(1520), chain(3020)]) expect(auth.admitUpdate('t', update).applied).toBe(true);
-			// As one update the document takes 4.6 million comparisons now, and the
-			// kept answer must not hide that.
-			expect(compared(() => expect(auth.admitUpdate('t', box(2)).applied).toBe(true))).toBeLessThan(100_000);
-			auth.destroy();
-		}, 60_000);
-
-		it('refuses an update for which it would build a document it holds once more, when no order of that is short enough', async () => {
-			const auth = createCrdtAuthority();
+		it.each([256, Infinity])('never builds a document it holds again for an update, with maxSamePositionInserts at %s', async (maxSamePositionInserts) => {
+			const auth = createCrdtAuthority({ maxSamePositionInserts });
 			await auth.acquire('t');
 			expect(auth.admitUpdate('t', first).applied).toBe(true);
-			// From another instance, which a replica that holds something takes as it is.
+			// No order of this one is short, and from another instance it is taken as it is.
 			expect(auth.admitUpdate('t', costly, { source: 'cluster' }).applied).toBe(true);
-			expect(auth.admitUpdate('t', box(0)).applied).toBe(true);
-			const held = auth.diff('t');
-			const replace = () => timed(() => auth.admitUpdate('t', box(1)));
-			const { result: refusal, ms } = await replace();
-			expect(refusal).toMatchObject({ ok: false, applied: false, code: 'UPDATE_TOO_COMPLEX', limit: LIMIT });
-			expect(refusal.actual).toBeGreaterThan(LIMIT);
-			for (const again of [await replace(), await replace()]) {
-				expect(again.result).toMatchObject({ ok: false, code: 'UPDATE_TOO_COMPLEX', actual: refusal.actual });
-				expect(again.ms).toBeLessThan(ms / 4);
+			const sub = rawUpdate((v, o) => { [1, 1, 79, 0].forEach(v); o.push(9 | 32, 1, 1, 109, 3, 115, 117, 98, 1, 103, 118, 0); v(0); });
+			// One that fits, and one after a gap that waits.
+			const gap = rawUpdate((v, o) => {
+				v(2);
+				[1, 81, 1].forEach(v); o.push(4 | 128); v(81); v(0); o.push(1, 121);
+				[1, 80, 0].forEach(v); o.push(4, 1, 1, 122, 1, 120);
+				v(0);
+			});
+			const fill = rawUpdate((v, o) => { [1, 1, 81, 0].forEach(v); o.push(4, 1, 1, 122, 1, 120); v(0); });
+			// Containers replaced, a subdocument, content that waits and content that lets it fit.
+			for (const update of [box(0), box(1), box(2), sub, gap, fill]) {
+				expect(compared(() => expect(auth.admitUpdate('t', update).applied).toBe(true))).toBeLessThan(10);
 			}
-			expect(Buffer.compare(auth.diff('t'), held)).toBe(0);
-			// What needs no second build is taken as before.
-			const typed = rawUpdate((v, o) => { [1, 1, 78, 0].forEach(v); o.push(4, 1, 1, 122, 1, 120); v(0); });
-			expect(auth.admitUpdate('t', typed).applied).toBe(true);
 			auth.destroy();
+		}, 60_000);
 
-			// A document of as many structs that is cheap to build takes the same edits.
-			const cheap = createCrdtAuthority();
-			await cheap.acquire('t');
-			for (const update of [first, chain(6020), fan(20), box(0), box(1), box(2)]) expect(cheap.admitUpdate('t', update).applied).toBe(true);
-			const replica = new Y.Doc();
-			Y.applyUpdate(replica, cheap.diff('t'));
-			expect(replica.getMap('m').get('box')).toBeInstanceOf(Y.Map);
-			replica.destroy();
-			cheap.destroy();
-		}, 90_000);
+		it('keeps what it told a joiner while little arrives, and no longer than a while', async () => {
+			// The clock of the process, which the test can put forward.
+			let ahead = 1_000_000;
+			const read = vi.spyOn(Date, 'now').mockImplementation(() => ahead + performance.now());
+			installFakeRuntimeClock();
+			try {
+				const auth = createCrdtAuthority();
+				await auth.acquire('t');
+				for (const update of [first, fan(1500), chain(3000)]) expect(auth.admitUpdate('t', update).applied).toBe(true);
+				/** What it takes to look at the document again, which builds it in pieces, or nothing. */
+				const ask = () => compared(() => expect(auth.syncPieces('t', [0])).toBeInstanceOf(Uint8Array));
+				expect(ask()).toBeGreaterThan(1000);
+				expect(ask()).toBe(0);
+				const characters = (client, count) => rawUpdate((v, o) => {
+					[1, count, client, 0].forEach(v);
+					for (let i = 0; i < count; i++) {
+						const kind = i % 2 ? 4 : 8;
+						if (i === 0) o.push(kind, 1, 1, 98);
+						else { o.push(kind | 128); v(client); v(i - 1); }
+						o.push(1, kind === 4 ? 120 : 126);
+					}
+					v(0);
+				});
+				expect(auth.admitUpdate('t', characters(90, 100)).applied).toBe(true);
+				expect(ask()).toBe(0);
+				// More than 256 structs that are not in the pieces.
+				expect(auth.admitUpdate('t', characters(91, 200)).applied).toBe(true);
+				expect(ask()).toBeGreaterThan(1000);
+				expect(ask()).toBe(0);
+				// Unchanged it holds for ever, and after a change for a while.
+				ahead += 3_600_000;
+				expect(ask()).toBe(0);
+				expect(auth.admitUpdate('t', characters(92, 1)).applied).toBe(true);
+				expect(ask()).toBeGreaterThan(1000);
+				// What waits is not part of any piece.
+				expect(auth.admitUpdate('t', rawUpdate((v, o) => { [1, 1, 93, 5].forEach(v); o.push(4 | 128); v(93); v(4); o.push(1, 120); v(0); })).applied).toBe(true);
+				expect(auth.syncPieces('t', [0])).toBe(null);
+				auth.destroy();
+			} finally {
+				releaseRuntimeClock();
+				read.mockRestore();
+			}
+		}, 60_000);
 
 		it('builds a slow document in pieces from the same point, whatever maxSamePositionInserts is', async () => {
 			const stored = await storedAfter([fan(1500), chain(3000)]);
@@ -2160,121 +2151,6 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 			replica.destroy();
 			auth.destroy();
 		}, 60_000);
-
-		it('counts the parts that deletes cut off an item of a document it holds', async () => {
-			const auth = createCrdtAuthority();
-			await auth.acquire('t');
-			const parts = 2000;
-			// A fan of 600, one more item behind (5,0), and behind that one a single
-			// item of 2,000 characters, which every fan item walks past as one.
-			const head = rawUpdate((v, o) => { [1, 1, 5, 1].forEach(v); o.push(4 | 128); v(5); v(0); o.push(1, 122); v(0); });
-			const text = rawUpdate((v, o) => {
-				[1, 1, 9, 0].forEach(v);
-				o.push(4 | 128); v(5); v(1);
-				v(parts);
-				for (let i = 0; i < parts; i++) o.push(97 + i % 26);
-				v(0);
-			});
-			for (const update of [first, box(0), fan(600), head, text]) expect(auth.admitUpdate('t', update).applied).toBe(true);
-			expect(compared(() => expect(auth.admitUpdate('t', box(1)).applied).toBe(true))).toBeLessThan(10_000);
-			// Every second character deleted: 2,000 parts now, 1.2 million comparisons as one update.
-			const deletes = rawUpdate((v) => { v(0); v(1); v(9); v(parts / 2); for (let i = 0; i < parts / 2; i++) { v(2 * i); v(1); } });
-			expect(auth.admitUpdate('t', deletes).applied).toBe(true);
-			expect(compared(() => expect(auth.admitUpdate('t', box(2)).applied).toBe(true))).toBeLessThan(100_000);
-			auth.destroy();
-		}, 60_000);
-
-		it('counts what items add that go directly between their anchors in a document it holds', async () => {
-			const auth = createCrdtAuthority();
-			await auth.acquire('t');
-			// Behind (5,0): an item of client 4 with a chain under it, then one of
-			// client 5, then the fan, whose items walk past all of that.
-			const ends = rawUpdate((v, o) => {
-				v(2);
-				[1, 5, 1].forEach(v); o.push(8 | 128); v(5); v(0); o.push(1, 126);
-				[1, 4, 0].forEach(v); o.push(8 | 128); v(5); v(0); o.push(1, 126);
-				v(0);
-			});
-			/** `count` items of the chain from `from` on, each between the one before and the item of client 5. */
-			const links = (from, count) => rawUpdate((v, o) => {
-				[1, count, 9, from].forEach(v);
-				for (let i = from; i < from + count; i++) {
-					const kind = i % 2 ? 4 : 8;
-					o.push(kind | 128 | 64);
-					if (i === 0) { v(4); v(0); } else { v(9); v(i - 1); }
-					v(5); v(1);
-					o.push(1, kind === 4 ? 120 : 126);
-				}
-				v(0);
-			});
-			for (const update of [first, fan(300), ends, links(0, 40), box(0)]) expect(auth.admitUpdate('t', update).applied).toBe(true);
-			// 12,000 comparisons as one update. The lists show that no order takes
-			// long, and that answer is kept without a count.
-			expect(compared(() => expect(auth.admitUpdate('t', box(1)).applied).toBe(true))).toBeLessThan(100_000);
-			// 900 more items of the chain. Nothing is walked for them when they
-			// arrive, and every fan item walks past them when Yjs builds the
-			// document as one update: 283,000 comparisons.
-			const more = links(40, 900);
-			const taken = auth.admitUpdate('t', more);
-			expect(taken.applied).toBe(true);
-			expect(Buffer.compare(taken.bytes, more)).toBe(0);
-			const plain = new Y.Doc();
-			expect(compared(() => Y.applyUpdate(plain, auth.diff('t')))).toBeGreaterThan(262_144);
-			plain.destroy();
-			expect(compared(() => expect(auth.admitUpdate('t', box(2)).applied).toBe(true))).toBeLessThan(100_000);
-			auth.destroy();
-		}, 60_000);
-
-		it('keeps the refusal of a document it holds whatever arrives, and counts again after a rest', async () => {
-			// The costly items in a list of their own, the value of the key "big".
-			const big = rawUpdate((v, o) => { [1, 1, 3, 0].forEach(v); o.push(7 | 32, 1, 1, 109, 3, 98, 105, 103, 0); v(0); });
-			const inside = rawUpdate((v, o) => { [1, 1, 5, 0].forEach(v); o.push(4, 0); v(3); v(0); o.push(1, 120); v(0); });
-			const typed = (clock) => rawUpdate((v, o) => { [1, 1, 78, clock].forEach(v); if (clock === 0) o.push(4, 1, 1, 122); else { o.push(4 | 128); v(78); v(clock - 1); } o.push(1, 120); v(0); });
-			// 700 items one behind the other in a list of their own, so that what
-			// is left without the costly list is still large enough to be looked at.
-			const rest = rawUpdate((v, o) => {
-				[1, 700, 8, 0].forEach(v);
-				for (let i = 0; i < 700; i++) {
-					const kind = i % 2 ? 4 : 8;
-					if (i === 0) o.push(kind, 1, 1, 98);
-					else { o.push(kind | 128); v(8); v(i - 1); }
-					o.push(1, kind === 4 ? 120 : 126);
-				}
-				v(0);
-			});
-			// The clock of the process, which the test can put forward.
-			let ahead = 1_000_000;
-			const read = vi.spyOn(Date, 'now').mockImplementation(() => ahead + performance.now());
-			installFakeRuntimeClock();
-			try {
-				const auth = createCrdtAuthority();
-				await auth.acquire('t');
-				for (const update of [big, inside, rest]) expect(auth.admitUpdate('t', update).applied).toBe(true);
-				for (const update of forced(2060, 2060)) expect(auth.admitUpdate('t', update, { source: 'cluster' }).applied).toBe(true);
-				expect(auth.admitUpdate('t', box(0)).applied).toBe(true);
-				const replace = () => timed(() => auth.admitUpdate('t', box(1)));
-				const { result: refusal, ms } = await replace();
-				expect(refusal).toMatchObject({ ok: false, code: 'UPDATE_TOO_COMPLEX', limit: LIMIT });
-				// An edit that is taken changes the bytes, and not the answer.
-				for (let i = 0; i < 3; i++) {
-					expect(auth.admitUpdate('t', typed(i)).applied).toBe(true);
-					const again = await replace();
-					expect(again.result).toMatchObject({ ok: false, code: 'UPDATE_TOO_COMPLEX', actual: refusal.actual });
-					expect(again.ms).toBeLessThan(ms / 4);
-				}
-				// Without the list the document is cheap. The refusal still rests,
-				// and when the rest is over the document is counted again.
-				const gone = rawUpdate((v) => { [0, 1, 3, 1, 0, 1].forEach(v); });
-				expect(auth.admitUpdate('t', gone).applied).toBe(true);
-				expect((await replace()).result).toMatchObject({ ok: false, code: 'UPDATE_TOO_COMPLEX' });
-				ahead += 3_600_000;
-				expect((await replace()).result).toMatchObject({ ok: true, applied: true });
-				auth.destroy();
-			} finally {
-				releaseRuntimeClock();
-				read.mockRestore();
-			}
-		}, 90_000);
 
 		it('builds a document of many structs that needs no comparison as before', async () => {
 			// 6,000 items one behind the other: every one goes directly between its anchors.
@@ -2490,6 +2366,44 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 					expect(auth.admitUpdate(topic, value)).toMatchObject({ applied: true });
 					expect(auth.admitUpdate(topic, container)).toMatchObject({ ...refused, actual: 601 });
 				}
+			} finally {
+				auth.destroy();
+			}
+		});
+
+		it('refuses to delete more than 512 levels at once, which can fail half way, and takes them from the inside', async () => {
+			const stored = new Y.Doc();
+			nest(stored, 1200);
+			const auth = createCrdtAuthority({ persist: { load: () => Y.encodeStateAsUpdate(stored) } });
+			await auth.acquire('doc');
+			try {
+				const before = auth.diff('doc');
+				const editorOf = (bytes) => { const doc = new Y.Doc(); Y.applyUpdate(doc, bytes); return doc; };
+				const all = editorOf(before);
+				const deletion = captureUpdate(all, () => all.getMap('m').delete('k'));
+				const other = editorOf(before);
+				const replaced = captureUpdate(other, () => { other.getMap('m').set('k', 1); other.getText('t').insert(0, 'beside'); });
+				for (const source of ['client', 'cluster']) {
+					for (const update of [deletion, replaced]) expect(auth.admitUpdate('doc', update, { source })).toMatchObject({ ...refused, actual: 1200 });
+				}
+				// Brought and deleted by one update of another instance.
+				const passing = new Y.Doc({ gc: false });
+				const brought = captureUpdate(passing, () => nest(passing, 600, passing.getMap('n')));
+				const dropped = captureUpdate(passing, () => passing.getMap('n').delete('k'));
+				expect(auth.admitUpdate('doc', Y.mergeUpdates([brought, dropped]), { source: 'cluster' })).toMatchObject({ ...refused, actual: 600 });
+				expect(Buffer.compare(auth.diff('doc'), before)).toBe(0);
+
+				const patient = editorOf(before);
+				for (const level of [800, 400, 0]) {
+					const inner = captureUpdate(patient, () => {
+						let map = patient.getMap('m');
+						for (let i = 0; i < level; i++) map = map.get('k');
+						map.delete('k');
+					});
+					expect(auth.admitUpdate('doc', inner)).toMatchObject({ applied: true });
+				}
+				expect(Buffer.compare(auth.diff('doc'), Y.encodeStateAsUpdate(patient))).toBe(0);
+				expect(patient.getMap('m').size).toBe(0);
 			} finally {
 				auth.destroy();
 			}
