@@ -164,7 +164,7 @@ export function attachCursorWorker(scope) {
 	let decodeDict = null;
 	// Wire-frame viewport throttle: change-gated AND time-gated.
 	let viewportWireSig = '';
-	let viewportWireAt = 0;
+	let viewportWireAt = -Infinity;
 	let viewportWireTimer = null;
 
 	function markDirty() { dirty = true; }
@@ -194,7 +194,7 @@ export function attachCursorWorker(scope) {
 				viewportWireTimer = null;
 			}
 			viewportWireSig = '';
-			viewportWireAt = 0;
+			viewportWireAt = -Infinity;
 			sendViewportWire();
 		}
 	}
@@ -411,7 +411,7 @@ export function attachCursorWorker(scope) {
 			// Re-establish the viewport so a reconnecting worker is not culled
 			// to a stale slice (or whole-board fanout) until the next pan.
 			viewportWireSig = '';
-			viewportWireAt = 0;
+			viewportWireAt = -Infinity;
 			sendViewportWire();
 		}
 		sock.onclose = (ev) => {
@@ -589,7 +589,7 @@ export function attachCursorWorker(scope) {
 		closeSocket(closeCode);
 		attempt = 0;
 		viewportWireSig = '';
-		viewportWireAt = 0;
+		viewportWireAt = -Infinity;
 		wireIdMap.clear();
 		decodeDict = null;
 		clearCursorState();

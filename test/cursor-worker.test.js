@@ -11,6 +11,7 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { attachCursorWorker, CURSOR_SUBPROTOCOL } from '../src/plugins/cursor/cursor-worker.js';
+import { resetRuntimeEnv, setRuntimeEnv } from '../src/client-runtime.js';
 import { CURSOR_LANE_SUBPROTOCOL } from '../src/runtime/utils.js';
 import { buildBinaryFrame } from '../src/runtime/wire.js';
 import { WIRE_REVISION } from '../src/runtime/utils/wire-revision.js';
@@ -314,6 +315,29 @@ describe('viewport wire', () => {
 		ctrl.handleMessage({ type: 'viewport', rect: { x: 0, y: 0, w: -5, h: 10 } });
 		ctrl.handleMessage({ type: 'viewport', rect: { x: 'a', y: 0, w: 5, h: 10 } });
 		expect(ctrl._rect).toBe(null);
+	});
+
+	it('viewport throttle uses monotonic time immune to backward wall-clock steps and sends immediately at mono=0', () => {
+		let wall = 1_000_000;
+		let mono = 0;
+		setRuntimeEnv({ clock: { now: () => wall, monotonic: () => mono, wallEpoch: () => wall } });
+		try {
+			const { ctrl, sock } = boot();
+			const s = sock();
+			s.open();
+			// First viewport sends immediately even when monotonic clock starts at 0.
+			ctrl.handleMessage({ type: 'viewport', rect: { x: 0, y: 0, w: 100, h: 100, zoom: 1 } });
+			const vpCount = () => sentJson(s).filter((m) => m.type === 'cursor-viewport').length;
+			expect(vpCount()).toBe(1);
+
+			// Backward wall-clock NTP step (-1 hour) must NOT stall subsequent throttled updates.
+			wall -= 3_600_000;
+			mono += 100;
+			ctrl.handleMessage({ type: 'viewport', rect: { x: 10, y: 0, w: 100, h: 100, zoom: 1 } });
+			expect(vpCount()).toBe(2);
+		} finally {
+			resetRuntimeEnv();
+		}
 	});
 
 	it('resends the current viewport when catalog lands after slow subscribe admission and after reconnect', () => {

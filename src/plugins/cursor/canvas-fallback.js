@@ -97,9 +97,12 @@ export function startCanvasFallback(fb, { canvas, gpu, gpuThreshold, smooth, hid
 		}
 	});
 
+	let stopped = false;
 	if (feedStore && feedRate > 0) {
 		fb.feedTimer = setIntervalTimer(() => {
 			const rect = resolveViewportRect(readViewport() ?? canvas);
+			// The app's getter can take the canvas down.
+			if (stopped) return;
 			const map = new Map();
 			if (rect) {
 				const zoom = rect.zoom || 1;
@@ -129,6 +132,7 @@ export function startCanvasFallback(fb, { canvas, gpu, gpuThreshold, smooth, hid
 	}
 
 	return () => {
+		stopped = true;
 		smoother?.reset();
 		endFrames();
 		if (fb.feedTimer !== null) clearIntervalTimer(fb.feedTimer);

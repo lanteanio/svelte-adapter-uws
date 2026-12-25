@@ -670,6 +670,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The client no longer reconnects without a pause when `maxReconnectInterval` or the delay
   a draining server asked for is above 24.8 days, the longest a browser timer can wait. It
   now waits that long.
+- The canvas fallback of the cursor plugin no longer fills the cursor list again when the
+  `viewport` getter took the canvas down, and a cursor worker sends its first viewport at
+  once.
 - With no reconnect attempt left, `failure` keeps the reason of a server that has just
   closed the connection, for example code 4401. When the network or the tab came back
   before the close event, it said `EXHAUSTED` without a code.
