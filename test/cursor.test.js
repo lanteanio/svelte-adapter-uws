@@ -2332,7 +2332,7 @@ describe('cursor plugin - viewport culling', () => {
 
 		beforeEach(() => {
 			vi.useFakeTimers();
-			receivers.clear(); // trackers of other tests that were not ended
+			receivers.clear(); // trackers of other tests
 			[there, here] = [viewportTracker(), viewportTracker()];
 			[away, p] = [mockWalkPlatform(), mockWalkPlatform()];
 			p.checkSubscribe = async () => null;
@@ -2352,8 +2352,6 @@ describe('cursor plugin - viewport culling', () => {
 			};
 			away.publish = (topic, event, data) => relay(topic, null, undefined, undefined, JSON.stringify({ topic, event, data }));
 			workerRelay.send = (topic, event, data, key) => relay(topic, key, event, JSON.parse(JSON.stringify(data)), null);
-			// First in the set, as `own` above expects.
-			there.viewport(mover, 'elsewhere', { x: 0, y: 0, w: 1, h: 1 });
 			p.addSubscriber(viewer, CURSOR);
 			here.viewport(viewer, 'board', { x: 0, y: 0, w: 1000, h: 1000 });
 		});
@@ -2361,7 +2359,6 @@ describe('cursor plugin - viewport culling', () => {
 			there.clear();
 			here.clear();
 			workerRelay.send = null;
-			expect(receivers.size).toBe(0);
 			vi.useRealTimers();
 		});
 		const to = (x) => there.update(mover, 'board', { x, y: 0 }, away);
@@ -2400,14 +2397,72 @@ describe('cursor plugin - viewport culling', () => {
 		});
 
 		it('leaves the room to the tracker whose viewers report a visible part', () => {
-			const twin = viewportTracker();
-			twin.viewport(mockWs({ id: 'T' }), 'other', { x: 0, y: 0, w: 1, h: 1 });
-			here.clear();
-			here.viewport(viewer, 'board', { x: 0, y: 0, w: 1000, h: 1000 });
+			viewportTracker();
+			const [sender, ref, twin] = receivers;
+			twin.deref().key = sender.deref().key;
+			receivers.delete(ref);
+			receivers.add(ref); // the twin comes first
 			there.viewport(mover, 'board', { x: 0, y: 0, w: 1, h: 1 });
 			for (const x of [500, 5000, 5100]) to(x);
 			expect(got()).toEqual([500, 5000]);
-			twin.clear();
+		});
+
+		it('delivers them after clear() to viewers that are still there', () => {
+			there.viewport(mover, 'board', { x: 0, y: 0, w: 1, h: 1 });
+			here.clear();
+			for (const x of [500, 5000]) to(x);
+			expect(got()).toEqual([500, 5000]);
+		});
+
+		it('leaves other rooms to a tracker with the same buffer limit, first of all to the same one', () => {
+			const trackers = [10, 1000, 1000].map((maxBufferedBytes) => createCursor({ backpressure: { enabled: true, maxBufferedBytes } }));
+			const same = [...receivers].at(-1).deref().key;
+			const taken = (key) => {
+				const before = trackers.map((tracker) => tracker.stats().bpSkips);
+				const answer = receiveRelayed('__cursor:other', key, 'update', { key: 'k', data: { x: 1, y: 1 } }, null, p);
+				for (const tracker of trackers) tracker.clear(); // else it keeps the room for the slow viewer
+				return answer && trackers.map((tracker, i) => tracker.stats().bpSkips - before[i]);
+			};
+			p.addSubscriber(viewer, '__cursor:other');
+			p.setBuffered(viewer, 5000);
+			expect(taken(same)).toEqual([0, 0, 1]);
+			expect(taken('1000/0')).toEqual([0, 1, 0]);
+			expect(taken('10/0')).toEqual([1, 0, 0]);
+			expect(taken('100/0')).toBe(false);
+		});
+
+		it('keeps a report that a delivery ended and began again', () => {
+			const { send } = p;
+			const report = () => here.viewport(viewer, 'board', { x: 0, y: 0, w: 1000, h: 1000 });
+			here.remove(viewer, p);
+			there.viewport(mover, 'board', { x: 0, y: 0, w: 1, h: 1 });
+			p.send = (...frame) => {
+				p.send = send;
+				report();
+				here.remove(viewer, p);
+				report();
+				return send(...frame);
+			};
+			to(500);
+			expect(p.send).toBe(send);
+			expect(() => here.remove(viewer, p)).not.toThrow();
+		});
+
+		it('does not speed up a delivery that moves a cursor each time', () => {
+			const { send } = p;
+			let moves = 0;
+			p.send = (ws, topic, event, data) => {
+				if (event === 'update') here.update(viewer, 'board', { x: ++moves % 100, y: 0 }, p);
+				return send(ws, topic, event, data);
+			};
+			to(1);
+			const timers = vi.getTimerCount();
+			const before = moves;
+			for (let x = 2; x < 7; x++) to(x);
+			// One for each frame that came in. The rest waits for the timer.
+			expect(moves - before).toBe(5);
+			expect(vi.getTimerCount()).toBe(timers);
+			p.send = send;
 		});
 	});
 

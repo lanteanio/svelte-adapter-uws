@@ -924,7 +924,6 @@ export function createCursor(options = {}) {
 				if (prefix !== MOVE_PREFIX) releaseViewport(state, topic);
 				if (prefix && !holds(ws, prefix === MOVE_PREFIX ? TOPIC_PREFIX : MOVE_PREFIX, topic)) removeCursor(state, topic);
 			});
-			if (perSubscriberWalk) workerRelay.receivers.add(receiver);
 		}
 		return state;
 	}
@@ -1153,12 +1152,16 @@ export function createCursor(options = {}) {
 		}
 	}
 
-	/** What this tracker does with frames of other workers, while it has connections. */
+	const limit = (bpEnabled ? bpMaxBufferedBytes : '') + '/';
+	/** What this tracker does with frames of other workers. */
 	const receiver = {
-		// A tracker with the same limit does the same for a room in which nobody
-		// here reports a viewport.
-		key: String(bpEnabled ? bpMaxBufferedBytes : ''),
-		holds: (tap) => tap.startsWith(TOPIC_PREFIX) && feeds.has(tap.slice(TOPIC_PREFIX.length)),
+		key: '',
+		claim(tap, key) {
+			const holds = tap.startsWith(TOPIC_PREFIX) && feeds.has(tap.slice(TOPIC_PREFIX.length));
+			// One with the same limit does the same for a room in which nobody here
+			// reports a viewport.
+			return (holds ? 4 : 0) + (key === receiver.key ? 2 : key?.startsWith(limit) ? 1 : 0);
+		},
 		receive(tap, event, data, envelope, platform) {
 			if (event === undefined) ({ event, data } = JSON.parse(envelope));
 			const topic = tap.slice(TOPIC_PREFIX.length);
@@ -1196,6 +1199,13 @@ export function createCursor(options = {}) {
 			return moves !== null;
 		}
 	};
+	if (perSubscriberWalk) {
+		// Every worker makes the same trackers, normally in the same order.
+		receiver.key = limit + ++workerRelay.made;
+		// Also without connections: a viewer that platform.subscribe put on the
+		// channel is not known here.
+		workerRelay.receivers.add(new WeakRef(receiver));
+	}
 
 	/** Send positions to one viewer: one as `update`, several as `bulk`, none as nothing. */
 	function emitPositions(ws, tap, list, platform) {
@@ -1706,7 +1716,6 @@ export function createCursor(options = {}) {
 		releaseViewport(state, null);
 		state.stopWatch?.();
 		wsState.delete(ws);
-		if (wsState.size === 0) workerRelay.receivers.delete(receiver);
 	}
 
 	/** @type {CursorTracker} */
@@ -2004,7 +2013,6 @@ export function createCursor(options = {}) {
 			owing.clear();
 			if (oweTimer !== null) { clearTimer(oweTimer); oweTimer = null; }
 			wsState.clear();
-			workerRelay.receivers.delete(receiver);
 			// Release per-flush scratch so a reset reclaims the last flush's
 			// references (the lifetime stats counters are intentionally left
 			// alone, matching `flushCount`).

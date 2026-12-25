@@ -42,7 +42,10 @@ beforeAll(() => { if (hasUWS) expect(buildFixtureOnce('cursorcluster')).toBe(tru
 		await once(child, 'exit');
 	});
 
-	/** A plain JSON socket in the room. `frames` are the position frames it got, `at` its picture. */
+	/**
+	 * A plain JSON socket in the room. `frames` are the position frames it got, `at` its
+	 * picture. In a room of the tracker `tap` only the application subscribes it.
+	 */
 	async function enter(room) {
 		const socket = new WebSocket(url);
 		sockets.push(socket);
@@ -72,8 +75,13 @@ beforeAll(() => { if (hasUWS) expect(buildFixtureOnce('cursorcluster')).toBe(tru
 		});
 		await once(socket, 'open');
 		person.thread = await person.ask('where');
-		person.send({ type: 'cursor-snapshot' });
-		await expect.poll(() => catalog).toBe(true);
+		if (room.startsWith('tap')) {
+			person.send({ type: 'tap' });
+			await person.ask('stats');
+		} else {
+			person.send({ type: 'cursor-snapshot' });
+			await expect.poll(() => catalog).toBe(true);
+		}
 		return person;
 	}
 
@@ -181,6 +189,27 @@ beforeAll(() => { if (hasUWS) expect(buildFixtureOnce('cursorcluster')).toBe(tru
 		far.socket.resume();
 		await expect.poll(() => far.at.get(mover.key), { timeout: 5000 }).toBe(3);
 		expect(near.at.get(mover.key)).toBe(3);
+	}, 30_000);
+
+	it('sends a slow viewer everybody who moved, also when its worker knows of the subscription only', async () => {
+		const [movers, [far, witness]] = await crowd(roomFor('tap'), 2);
+		for (const mover of movers) {
+			mover.move(1);
+			await expect.poll(() => mover.key && far.at.get(mover.key)).toBe(1);
+		}
+		far.socket.pause();
+		// Several times, the kernel takes a part of it.
+		for (let i = 0; i < 20; i++) {
+			far.send({ type: 'fill' });
+			await witness.ask('stats');
+		}
+		for (const mover of movers) for (const x of [2, 3]) {
+			mover.move(x);
+			await expect.poll(() => witness.at.get(mover.key)).toBe(x);
+		}
+		far.socket.resume();
+		for (const { key } of movers) await expect.poll(() => far.at.get(key), { timeout: 5000 }).toBe(3);
+		expect((await witness.ask('stats')).bpSkips).toBeGreaterThan(0);
 	}, 30_000);
 
 	it.each(['view', 'slow', 'both', 'plain'])('leaves everybody with the true picture (%s)', async (tracker) => {

@@ -8,6 +8,7 @@ const trackers = {
 	view: createCursor({ throttle: 0, viewport: true }),
 	slow: createCursor({ throttle: 0, backpressure }),
 	both: createCursor({ throttle: 0, topicThrottle: 0, viewport: true, backpressure }),
+	tap: createCursor({ throttle: 0, backpressure }),
 	plain: createCursor({ throttle: 0 })
 };
 const pick = (topic) => trackers[topic.split('-')[0]];
@@ -23,6 +24,7 @@ export function message(ws, ctx) {
 		for (let i = 0; i < 400 && platform.bufferedAmount(ws) <= backpressure.maxBufferedBytes; i++) platform.send(ws, 'junk', 'junk', junk);
 		return;
 	}
+	if (msg?.type === 'tap') return void platform.subscribe(ws, '__cursor:' + msg.topic);
 	if (msg?.type === 'watch') {
 		const watch = platform[Symbol.for('adapter-uws.platform.relay-watch')];
 		watch('__cursor:' + msg.topic, ({ event, data }) => platform.send(ws, 'watched', event, data));
