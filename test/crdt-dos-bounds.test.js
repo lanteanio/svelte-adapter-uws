@@ -1640,6 +1640,32 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 			auth.destroy();
 		});
 
+		it('answers at once when a document it has refused is asked for again', async () => {
+			// Another shape than above, so that this is the first time it is seen.
+			const stored = await storedAfter([fan(1300), chain(2100)]);
+			let loads = 0;
+			const auth = createCrdtAuthority({ persist: { load: () => { loads++; return stored; } }, onError: () => {} });
+			const open = async () => {
+				const started = performance.now();
+				const refusal = await auth.acquire('t').catch((err) => err);
+				return { refusal, ms: performance.now() - started };
+			};
+			const first = await open();
+			const again = [await open(), await open(), await open()];
+			expect(loads).toBe(4);
+			for (const { refusal, ms } of again) {
+				expect(refusal).toMatchObject({ code: 'UPDATE_TOO_COMPLEX', limit: LIMIT, actual: first.refusal.actual });
+				// The first answer takes a count of two million comparisons.
+				expect(ms).toBeLessThan(first.ms / 4);
+			}
+			// Another instance that sends the same bytes to a replica without content is answered alike.
+			const other = createCrdtAuthority();
+			await other.acquire('t');
+			expect(other.admitUpdate('t', stored, { source: 'cluster' })).toMatchObject({ ok: false, code: 'UPDATE_TOO_COMPLEX', actual: first.refusal.actual });
+			auth.destroy();
+			other.destroy();
+		});
+
 		it('builds a document of many structs that needs no comparison as before', async () => {
 			// 6,000 items one behind the other: every one goes directly between its anchors.
 			const long = await storedAfter([chain(3000), rawUpdate((v, o) => {

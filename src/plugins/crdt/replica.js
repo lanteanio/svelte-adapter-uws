@@ -56,6 +56,7 @@
 
 import { containRejection } from '../../runtime/utils/callback-result.js';
 import { isUtf8 } from 'node:buffer';
+import { createHash } from 'node:crypto';
 import * as Y from 'yjs';
 import { now, monotonicNow, randomU32, setTimer, clearTimer } from '../../runtime/runtime.js';
 import { detachName } from '../../runtime/utils/topic.js';
@@ -105,6 +106,27 @@ const MAX_SENT_WAITING_STRUCTS = 4 * MAX_WAITING_STRUCTS;
  * load than it did for all the updates together.
  */
 const LOAD_COMPARISON_UPDATES = 128;
+/** How many refused documents are remembered. */
+const MAX_REFUSED_BUILDS = 256;
+/**
+ * Documents whose build was refused, by limit and digest, with the count. The
+ * count takes as long as the limit allows, and a document that cannot be
+ * opened is asked for again by everybody who tries. They get the answer
+ * without a second count.
+ * @type {Map<string, number>}
+ */
+const refusedBuilds = new Map();
+
+/** @param {number} limit @param {Uint8Array} bytes */
+function buildKey(limit, bytes) {
+	return limit + ':' + createHash('sha256').update(bytes).digest('base64');
+}
+
+/** @param {number} limit @param {Uint8Array} bytes @param {number} actual */
+function rememberRefusedBuild(limit, bytes, actual) {
+	if (refusedBuilds.size >= MAX_REFUSED_BUILDS) refusedBuilds.delete(refusedBuilds.keys().next().value);
+	refusedBuilds.set(buildKey(limit, bytes), actual);
+}
 /** Canonical byte length of an empty Yjs v1 document update (`[0, 0]`). */
 const EMPTY_DOC_ENCODED_BYTES = 2;
 
@@ -4300,6 +4322,14 @@ export function createCrdtAuthority(options = {}) {
 							'crdt: persist.load returned malformed CRDT bytes'
 						);
 					}
+					const refusedAt = refusedBuilds.size > 0 ? refusedBuilds.get(buildKey(maxBuildComparisons, norm.bytes)) : undefined;
+					if (refusedAt !== undefined) {
+						throw new CrdtAuthorityError(
+							'UPDATE_TOO_COMPLEX',
+							'crdt: persist.load document takes too many comparisons to build',
+							{ limit: maxBuildComparisons, actual: refusedAt }
+						);
+					}
 					// Whatever was accepted once has to open again, unless the build
 					// alone would keep this process from everything else.
 					const { bytes, analysis: loadAnalysis } = analyzeAndRepair(norm.bytes, rec.doc, { maxRootTypes, maxBuildComparisons }, rec.knownRootTypes, true);
@@ -4312,6 +4342,7 @@ export function createCrdtAuthority(options = {}) {
 							);
 						}
 						if (loadAnalysis.refusalCode === 'UPDATE_TOO_COMPLEX') {
+							rememberRefusedBuild(maxBuildComparisons, norm.bytes, loadAnalysis.actual);
 							throw new CrdtAuthorityError(
 								'UPDATE_TOO_COMPLEX',
 								'crdt: persist.load document takes too many comparisons to build',
@@ -4629,6 +4660,15 @@ export function createCrdtAuthority(options = {}) {
 		const blank = source === 'cluster' && rec.doc.store.clients.size === 0 &&
 			rec.doc.store.pendingStructs === null && rec.doc.store.pendingDs === null;
 		const limits = source === 'client' ? clientLimits : blank ? clusterBuildLimits : clusterLimits;
+		if (blank && refusedBuilds.size > 0) {
+			const refusedAt = refusedBuilds.get(buildKey(maxBuildComparisons, u8));
+			if (refusedAt !== undefined) {
+				return {
+					ok: false, applied: false, bytes: null, code: 'UPDATE_TOO_COMPLEX',
+					limit: maxBuildComparisons, actual: refusedAt, documentBytes: reportedBytes
+				};
+			}
+		}
 		const minGrowthBytes = isAnchoredTextInsert(u8, rec.doc);
 		let analysis;
 		if (minGrowthBytes > 0) {
@@ -4640,6 +4680,7 @@ export function createCrdtAuthority(options = {}) {
 		}
 		if (!analysis.valid) {
 			if (analysis.refusalCode) {
+				if (blank && analysis.refusalCode === 'UPDATE_TOO_COMPLEX') rememberRefusedBuild(maxBuildComparisons, norm.bytes, analysis.actual);
 				return {
 					ok: false,
 					applied: false,

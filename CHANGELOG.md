@@ -16,8 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   comparisons before it builds a stored document. Past 2,097,152, which is 128
   times what a client update gets, `persist.load` is rejected with
   `CrdtAuthorityError` `UPDATE_TOO_COMPLEX`, and so is the whole document
-  from another instance for a replica that holds nothing. Such a document has
-  to be replaced, or opened with a larger `maxSamePositionInserts`. A client
+  from another instance for a replica that holds nothing. A refused document
+  is remembered by a digest of its bytes, so asking for it again costs
+  nothing. Such a document has to be replaced, or opened with a larger
+  `maxSamePositionInserts`. A client
   can still store one, and a browser that opens it while a server holds it
   still compares all of it.
 - Every way to publish now reaches exactly the connections that are on the
