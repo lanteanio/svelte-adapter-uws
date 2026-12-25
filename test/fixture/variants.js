@@ -34,6 +34,8 @@ const traced = {
 };
 
 export const FIXTURE_VARIANTS = {
+	hookjoin: { out: 'build-hook-join', handler: './src/hooks.ws.hook-join.js', websocket: { allowedOrigins: '*', upgradeRateLimit: 100 } },
+	hookjoinbatch: { out: 'build-hook-join-batch', handler: './src/hooks.ws.hook-join-batch.js', websocket: { allowedOrigins: '*', upgradeRateLimit: 100 } },
 	traceplain: { ...traced, tracing: undefined, out: 'build-trace-plain' },
 	traceproxy: { ...traced, out: 'build-trace-proxy', trustTraceparent: 'proxy' },
 	tracenever: { ...traced, out: 'build-trace-never', trustTraceparent: 'never' },

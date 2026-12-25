@@ -54,7 +54,8 @@ const ENCODE_SCRATCH_INIT_BYTES = 4096;
 const ENCODE_SCRATCH_MAX_BYTES = 65536;
 
 const textEncoder = new TextEncoder();
-const textDecoder = new TextDecoder();
+// Every field is length-delimited, so a leading U+FEFF belongs to it.
+const textDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
 
 let encodeScratch = new Uint8Array(ENCODE_SCRATCH_INIT_BYTES);
 let encodeScratchView = Buffer.from(encodeScratch.buffer, 0, encodeScratch.byteLength);

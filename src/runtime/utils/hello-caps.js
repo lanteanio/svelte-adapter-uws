@@ -11,6 +11,7 @@ export const KNOWN_CAPABILITIES = new Set([
 	'batch.hoist:1',
 	'cellsnap.protocol:1',
 	'crdt.protocol:1',
+	'crdt.protocol:2',
 	'crdt.update:1',
 	'cursor.move:1',
 	'cursor.protocol:2',

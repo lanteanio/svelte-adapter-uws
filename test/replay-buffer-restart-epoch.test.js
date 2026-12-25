@@ -240,7 +240,8 @@ describe('a replacement replay buffer on createTestServer', () => {
 		publish(next, plain, topic, 1, 101);
 		expect(next.read(topic, 1, old).complete).toBe(false);
 		expect(next.read(topic, 0, fresh)).toMatchObject({ complete: true, events: [{ data: { i: 101 } }] });
-		expect(server.platform.topicEpoch(topic)).toBe(old);
+		// Without a record the server may not name the used epoch any longer.
+		expect(server.platform.topicEpoch(topic)).not.toBe(old);
 	});
 
 	it.each([false, true])('retires the first standalone stamp after an uncertain publish, early read %s', async early => {

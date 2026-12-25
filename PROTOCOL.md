@@ -264,6 +264,7 @@ once per connection:
   processes capabilities. It also closes a `hello` without a revision that
   comes from an earlier bundled client: one with `seq.epoch:1`, or with `lease`
   and one of `presence.protocol:1`, `smooth.protocol:1` or `cellsnap.protocol:1`.
+  See [custom clients](./docs/wire-compatibility.md#custom-clients-and-servers).
 - Any other client may omit `hello` or its `wireRevision`. Everything a server
   sends before `hello` is base JSON. A client that decodes binary codecs SHOULD
   check the revision in `welcome` and send its own.
@@ -326,7 +327,7 @@ set.
   trades away hearing the outcome; it cannot trade away history the client asked
   to be sent, because a client that never learns the gap-fill did not happen
   resumes over a hole in its own stream.
-- A worker that first enables subscription authorization during startup can
+- A worker that enables subscription authorization, or makes it stricter, can
   withdraw a subscription it accepted earlier. For a request with a number
   or string `ref`, it sends `subscribe-denied` with reason `FORBIDDEN` and the
   `ref` that installed the subscription, even after `subscribed`. A withdrawal
@@ -342,7 +343,8 @@ set.
   8000 bytes and 200 topics, to respect the control-frame ceiling of section
   1.2.)
 - `unsubscribe` carries no `ref` and is not acked; the server drops the
-  subscription silently.
+  subscription silently. A topic that server code joined for the connection by
+  itself keeps being delivered.
 - `unsubscribe-batch` caps at **256 topics per frame**, carries no `ref`, and is
   not acked; the server drops each string entry in order with the same semantics
   as `unsubscribe` (including pending-subscribe cancellation, shared-cohort
@@ -424,7 +426,7 @@ mints exactly these:
 | `INVALID_TOPIC` | The topic failed section 3.2.1, or a default-reserved `__` topic. |
 | `RATE_LIMITED` | The connection's subscription cap was reached. |
 | `BATCH_OVERFLOW` | The topic sat past the 256-topic `subscribe-batch` cap (section 3.2) and was never subscribed. |
-| `FORBIDDEN` | An application gate refused access or a required server grant was missing, including on the startup recheck. |
+| `FORBIDDEN` | An application gate refused access or a required server grant was missing, including when a worker rechecks after its policy changed. |
 | `INTERNAL_ERROR` | An application authorization gate threw or rejected (fail-closed). |
 
 `UNAUTHENTICATED` is a recognized convention for an application gate to return,
@@ -561,6 +563,9 @@ pressure posture and MAY ignore `request-n`'s `n`**: `n` is advisory, and a
 client MUST NOT build credit math that assumes the next grant equals the `n` it
 sent. A client that does not advertise `lease` never sees these frames and is
 never flow-controlled at the protocol layer.
+
+Every `<int>` in these frames, and in the `lease` of `hello-ok`, is a whole
+number from 0 through `2^53 - 1`; `n` is at least 1.
 
 Each side measures the lease duration (`ttlMs`) using its own monotonic
 clock. Adjusting the wall clock does not change the remaining credit window.
@@ -1024,7 +1029,8 @@ token here.
 | `cursor.protocol:5` | yes | 4 | Binary cursor wire, time-stamped short-id dictionary with temporally-streamed positions: each cursor's position is bit-packed against its own previous sample, and the streamed value is the float32-narrowed position, so the decoded value is identical to the schema-version-3 wire's. Effective only alongside `cursor.protocol:2` AND `:3` AND `:4`; without the full ladder the connection stays on its highest complete rung. |
 | `cursor.protocol:6` | yes | 4 | Two more operations in the schema-version-4 cursor wire, for positions with `z`, `yaw` or `pitch`. `UPDATE_SPACE` is `[6][t:varint]{entry}` and `BULK_SPACE` is `[7][t:varint][count:varint]({entry})*`. An entry is `{keyref}[fields:u8][x:f32][y:f32]` and the values that `fields` names, in the order `z` (bit 0), `yaw` (bit 1) and `pitch` (bit 2), each a big-endian float32. A receiver drops a frame with another bit set. The value streams of `cursor.protocol:5` are neither read nor changed. Effective only alongside `cursor.protocol:2` to `:5`. Without it such a position travels as JSON. |
 | `presence.protocol:1` | yes | 1 | Binary presence rosters and field updates (section 6.3.2). |
-| `crdt.protocol:1` | yes | 1 | Binary CRDT update wire (opaque bytes; JSON fallback when absent). |
+| `crdt.protocol:1` | yes | 1 | Binary CRDT update wire (opaque bytes; JSON fallback when absent). Whatever the capabilities are, the state vector of a sync request may have one entry that names the deletions of the replica, with clock 0. Its client id is `2^52 + a * 2^20 + (b >> 12)`, a hash of the update that encodes the replica against its own state vector: `a = 0x811c9dc5` and `b = 0x9e3779b9`, then for each byte `a = (a ^ byte) * 0x01000193` and `b = (b ^ byte) * 0x5bd1e995` modulo 2^32. A server may answer with a diff of no bytes when its own answer has the same hash. To any other server the entry says that the replica has no edit of that client, so it is left out when it has one. |
+| `crdt.protocol:2` | no | n/a | The client reads a sync answer in the Yjs v2 update format, which the answer states as `format: 2`. The application carries that answer, and one without `format` is v1. The server sends v2 only for the state vector `[0]`. Frames, uploads and state vectors are the same as with `crdt.protocol:1`. |
 | `smooth.protocol:1` | yes | 1 | Binary entity updates and owner acknowledgements, including field deltas and optional application state bytes. |
 | `cellsnap.protocol:1` | yes | 1 | Stateless cell updates, removals and batches with string keys or numeric ids. |
 | `wire.ingress:1` | yes | n/a | Client-to-server binary payload frames (sections 3.8, 6.5). |
@@ -1190,7 +1196,14 @@ The framework helpers a plugin codec builds on:
 - **f32** - 4-byte big-endian IEEE-754 single precision.
 - **f64** - 8-byte big-endian IEEE-754 double precision.
 - **str** - a varint byte-length prefix followed by that many UTF-8 bytes (not
-  null-terminated).
+  null-terminated). Encoders MUST write well-formed UTF-8 (RFC 3629) and write
+  U+FFFD for an unpaired surrogate. Decoders MUST reject ill-formed UTF-8 and
+  MUST NOT repair it, because two peers that repair it differently would
+  disagree about a key. A leading U+FEFF is part of the string. A receiver
+  drops a frame with an ill-formed string whole, like any other malformed
+  payload, and keeps the connection and its codec state. If that frame assigned a
+  dictionary id, later frames that refer to the id are dropped too, until it is
+  assigned again.
 - **Per-connection key dictionaries (stateful codecs)** - stateful binary codecs
   (such as `cursor.protocol:3`+ and `smooth.protocol:1`) intern repeated key and
   field-name strings into per-connection short-id dictionaries (`v == 0`
@@ -1246,8 +1259,8 @@ Encoder selection rules:
 - **Strings** - encoders compute the UTF-8 byte length (NOT UTF-16 code unit
   count). Strings of `0..31` UTF-8 bytes encode as `INLINE_STR` (`0x40 | byteLength`)
   followed by the UTF-8 bytes; longer strings encode as `TAG_STRING` followed by
-  a varint byte length and the UTF-8 bytes. Both forms and object keys preserve
-  a leading U+FEFF as part of the string.
+  a varint byte length and the UTF-8 bytes. The rules of `str` (section 6.3) on
+  ill-formed UTF-8 and a leading U+FEFF hold for both forms and object keys.
 - **Byte slices** - raw byte buffers (`Uint8Array`) encode as `TAG_BYTES`
   followed by `[len:varint][raw bytes]`. Encoders MUST reject slices longer than
   `1048576` bytes (1 MiB).
@@ -1304,7 +1317,8 @@ Leaves include the same member data as joins.
 
 Use opcode 4 when a diff includes field changes. The keys of `updates` are
 member keys and the values contain the fields to merge. The encoding is
-stateless and shared by all binary subscribers to the same event.
+stateless and shared by all binary subscribers to the same event. A receiver
+drops a payload with bytes after its last field.
 
 #### 6.3.3 Smooth entities (`smooth.protocol:1`)
 
@@ -2689,7 +2703,9 @@ Opening the stream creates one logical protocol connection:
    unchanged `hello` frame, which the bundled client sends. Inner capabilities
    are negotiated solely by `hello.caps`, not copied from CONNECT declarations.
    A server MUST accept records that arrive before it has sent `welcome`, and
-   handles them after it.
+   handles them after it. A client SHOULD limit how long it waits for `welcome`
+   and then close the lane with a close record (15.4). The bundled client waits
+   ten seconds from the moment the stream is open and closes with `1002`.
 3. Subscribe, batch, lease/request-n, resume, data-event, and binary topic records
    then behave as sections 2-11 specify, except where this section says
    otherwise - 15.1's rules on a message larger than its sender may emit

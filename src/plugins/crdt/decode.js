@@ -2,6 +2,12 @@
 export const CRDT_CAPABILITY = 'crdt.protocol:1';
 
 /**
+ * The connection reads a sync answer in the Yjs v2 update format. Frames and
+ * uploads stay v1, where a single edit is shorter.
+ */
+export const CRDT_SYNC_V2_CAPABILITY = 'crdt.protocol:2';
+
+/**
  * The reserved topic-name prefix CRDT frames ride on. One definition for both
  * sides: the client registers its sink codec on it, the server publishes its
  * document topics under it (reserved-prefix topics never ride the client's
@@ -135,4 +141,24 @@ export function decodeCrdtIngressUpdate(payload, schemaVersion = CRDT_INGRESS_SC
 	const bytes = payload.subarray(pos);
 	if (bytes.length === 0) return null;
 	return { mountId, bytes };
+}
+
+/**
+ * A state vector does not cover deletions. A sync request names them with one
+ * more entry, whose client id is this 52-bit hash above 2^52 and whose clock is
+ * 0. A server with the same deletions and no edit to send answers with no
+ * bytes. For any other server the entry says that the replica has no edit of
+ * that client, and the channel adds it only while that is true. So it stays
+ * right for a writer who takes such an id.
+ * Two sets of deletions with the same hash would only delay a lost deletion
+ * until the next.
+ * @param {Uint8Array} update what a replica has beyond its own state vector
+ */
+export function deletionsId(update) {
+	let a = 0x811c9dc5, b = 0x9e3779b9;
+	for (let i = 0; i < update.length; i++) {
+		a = Math.imul(a ^ update[i], 0x01000193);
+		b = Math.imul(b ^ update[i], 0x5bd1e995);
+	}
+	return 2 ** 52 + (a >>> 0) * 2 ** 20 + (b >>> 12);
 }

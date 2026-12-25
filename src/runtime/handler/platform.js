@@ -18,7 +18,7 @@ import { deliveryAuthorization, canCorkPreparedBatch, sendBorrowedFrame } from '
 import { containFilterRejection } from '../utils/callback-result.js';
 import { noticeUnheldSnapshot } from '../utils/open-subscribe-notice.js';
 import { wireSubscribeArmed, canSubscribeImmediately, exceedsSubscriptionCap, exceedsPendingSubscribeCap, deniesUngrantedObserve } from '../utils/subscribe-policy.js';
-import { reportsClosed, MAX_COALESCED_KEYS_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_SUBSCRIPTIONS_PER_CONNECTION, WS_ATTRIBUTION, WS_CAPS, WS_COALESCED, WS_PENDING_REQUESTS, WS_PLATFORM, WS_PUBLISH_GRANT, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_SYNC_TOPIC_EPOCH, WS_SEND_BURST, WS_RELEASE_MEMBERSHIP, WS_SUBSCRIPTIONS, WS_TOPIC_IDS, assert, fatal, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, requiresObserverMembership, isSettledSubscriptionRegistry, isSubscriptionSettled, settleDeniedSubscribe, unwindRevokedMembership, collapseByCoalesceKey, CoalescedQueue, completeEnvelope, envelopeData, createTopicHelperCache, detachName, isValidWireTopic, mintTopicEpoch, overrideTopicEpoch, topicEpochValue, readAssertionCounts, resolveEntrySeq, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, stampSeqValue, assertStampableSeq, throwInvalidSeq, tombstonePendingSubscribe, releaseDerivedSubscriptions, leaveDirect, confirmServerGrant, recheckWireSubscriptions, addLogicalSubscription, removeLogicalSubscription, observableSubscriptions, landPendingSubscribe } from '../utils.js';
+import { reportsClosed, MAX_COALESCED_KEYS_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_SUBSCRIPTIONS_PER_CONNECTION, WS_ATTRIBUTION, WS_CAPS, WS_COALESCED, WS_PENDING_REQUESTS, WS_PLATFORM, WS_PUBLISH_GRANT, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_SYNC_TOPIC_EPOCH, WS_SEND_BURST, WS_RELEASE_MEMBERSHIP, WS_SUBSCRIPTIONS, WS_TOPIC_IDS, assert, fatal, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, requiresObserverMembership, isSettledSubscriptionRegistry, isSubscriptionSettled, settleDeniedSubscribe, unwindRevokedMembership, collapseByCoalesceKey, CoalescedQueue, completeEnvelope, envelopeData, createTopicHelperCache, detachName, isValidWireTopic, mintTopicEpoch, overrideTopicEpoch, topicEpochValue, readAssertionCounts, resolveEntrySeq, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits, resolveSendSeq, resolveReceivedSeq, stampSeqValue, assertStampableSeq, throwInvalidSeq, tombstonePendingSubscribe, releaseDerivedSubscriptions, leaveDirect, askHookAlone, confirmServerGrant, recheckWireSubscriptions, addLogicalSubscription, removeLogicalSubscription, observableSubscriptions, landPendingSubscribe } from '../utils.js';
 import { egressGate, resolvePublishTenant, admitPublishEgress, admitTopicEgress, admitTenantEgress, chargePublishEgress, chargeDirectEgress, excludedRecipient, binaryFrameChargeBytes, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch } from './egress-budget.js';
 import { FRAME_ENCODER, borrowFrameWriter, WIRE_ID_BATCH_CAP, WIRE_NO_SEQ_CAP, buildBinaryFrame, buildBinaryGenerationFrame, validateSchemaVersion, evictUnsubscribedTopicWireIds } from '../wire.js';
 import { sendControl } from './control-egress.js';
@@ -2912,7 +2912,7 @@ export const platform = {
 	 * string denial reason to deny.
 	 *
 	 * Use this when the caller wants to make the subscribe decision in one
-	 * step and perform the actual `ws.subscribe` later as part of a
+	 * step and subscribe later with `platform.subscribe` as part of a
 	 * different orchestration (e.g. an RPC framework that runs a loader
 	 * between authorization and the subscribe, and wants the loader to
 	 * fail cleanly without leaving a half-subscribed connection or a
@@ -2956,7 +2956,8 @@ export const platform = {
 	 * const denial = await platform.checkSubscribe(ws, topic);
 	 * if (denial) return reply({ id, ok: false, error: denial });
 	 * const initial = await loader(args, ws);
-	 * ws.subscribe(topic);
+	 * const refused = await platform.subscribe(ws, topic);
+	 * if (refused) return reply({ id, ok: false, error: refused });
 	 * onJoin(ws, topic);
 	 * reply({ id, ok: true, data: initial, topic });
 	 * ```
@@ -2994,7 +2995,7 @@ export const platform = {
 				return 'FORBIDDEN';
 			}
 		}
-		const denial = await runUserSubscribeGate(ws, topic, requireGrant ? 'observer' : 'check');
+		const denial = await askHookAlone(ws, topic, () => runUserSubscribeGate(ws, topic, requireGrant ? 'observer' : 'check'));
 		if (denial !== null) return denial;
 		if (requireGrant) {
 			// The hook can be async. A grant that existed before that await is not
@@ -3034,6 +3035,9 @@ export const platform = {
 	 * channel - and receives that topic's fan-out, because the server-side
 	 * guard ran only on the server-initiated subscribe, not the wire frame.
 	 *
+	 * The call that arms the gate, and the one that makes it strict, end every
+	 * subscription a client made here that the new policy would refuse.
+	 *
 	 * Idempotent and worker-wide (the flag lives in this worker's shared handler
 	 * state, so one call arms every connection owned by this worker). Call from
 	 * per-worker startup - e.g. a framework `init({ platform })` hook - before
@@ -3047,13 +3051,12 @@ export const platform = {
 		if (mode !== 'legacy' && mode !== 'strict') {
 			throw new TypeError("authorizeWireSubscribe mode must be 'legacy' or 'strict'");
 		}
-		const first = !subscribeAuth.enabled;
+		const tightened = !subscribeAuth.enabled || (mode === 'strict' && !subscribeAuth.strict);
 		subscribeAuth.enabled = true;
 		if (mode === 'strict') subscribeAuth.strict = true;
-		if (first) {
+		if (tightened) {
 			for (const raw of wsConnections) {
 				recheckWireSubscriptions(raw, !subscribeAuth.strict && hasUserSubscribeHook(),
-					(socket, topic) => platform.unsubscribe(socket, topic),
 					(topic, ref) => sendSubscribeDenied(raw, topic, ref, 'FORBIDDEN'));
 			}
 		}

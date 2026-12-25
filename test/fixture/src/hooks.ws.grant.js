@@ -27,19 +27,23 @@ const subscriptionsSlot = Symbol.for('adapter-uws.ws.subscriptions');
  *
  * `size` alone is not enough: a private cap that COUNTS by iterating the Set
  * would read the real (small) membership and evade the probe entirely, so the
- * iteration protocol is shadowed to agree with the reported size.
+ * iteration protocol is shadowed to agree with the reported size. Topics added
+ * meanwhile raise the reported size: the runtime counts a membership only when
+ * it does, and takes it off its total again when the connection closes.
  *
  * @param {Set<string>} subscriptions
  * @param {number} size
  */
 function shadowSubscriptionSize(subscriptions, size) {
-	Object.defineProperty(subscriptions, 'size', { configurable: true, value: size });
-	const real = [...subscriptions];
+	const plain = Object.getPrototypeOf(subscriptions);
+	const real = () => Reflect.get(plain, 'size', subscriptions);
+	const more = size - real();
+	Object.defineProperty(subscriptions, 'size', { configurable: true, get: () => real() + more });
 	Object.defineProperty(subscriptions, Symbol.iterator, {
 		configurable: true,
 		value: function* shadowedIterator() {
-			yield* real;
-			for (let index = real.length; index < size; index++) yield `__cap-probe-filler:${index}`;
+			yield* plain[Symbol.iterator].call(subscriptions);
+			for (let index = 0; index < more; index++) yield `__cap-probe-filler:${index}`;
 		}
 	});
 }

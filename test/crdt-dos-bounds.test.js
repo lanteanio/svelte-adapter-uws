@@ -932,6 +932,33 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 		}
 	});
 
+	it('counts a root named only by known structs once the update can change the document', async () => {
+		const update = (name, remove = false) => {
+			const doc = new Y.Doc();
+			doc.clientID = 5;
+			doc.getText(name).insert(0, 'ab');
+			if (remove) doc.getText(name).delete(0, 1);
+			const bytes = Y.encodeStateAsUpdate(doc);
+			doc.destroy();
+			return bytes;
+		};
+		const auth = createCrdtAuthority({ maxRootTypes: 1 });
+		await auth.acquire('doc');
+		try {
+			expect(auth.admitUpdate('doc', update('title'))).toMatchObject({ applied: true });
+			const before = auth.diff('doc', new Uint8Array([0]));
+			expect(auth.admitUpdate('doc', update('other'))).toMatchObject({ ok: true, code: 'DUPLICATE' });
+			// Its delete could still change the document, and applying it would create the root.
+			expect(auth.admitUpdate('doc', update('other', true))).toMatchObject({
+				applied: false, code: 'ROOT_TYPES_LIMIT_EXCEEDED', limit: 1, actual: 2
+			});
+			expect(auth.diff('doc', new Uint8Array([0]))).toEqual(before);
+			expect(auth.admitUpdate('doc', update('title', true))).toMatchObject({ applied: true });
+		} finally {
+			auth.destroy();
+		}
+	});
+
 	it('opens a stored document and takes a relayed update with hundreds of inserts that name neighbours out of order', async () => {
 		const doc = new Y.Doc();
 		doc.clientID = 1;

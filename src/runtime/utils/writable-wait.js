@@ -1,4 +1,4 @@
-import { monotonicNow, setIntervalTimer, clearIntervalTimer } from '../runtime.js';
+import { deadlineNow, outsideRequests, setIntervalTimer, clearIntervalTimer } from '../runtime.js';
 
 // How long a response waits for its socket to take more before it is given up.
 export const WRITABLE_LIMIT_MS = 60000;
@@ -16,7 +16,7 @@ let timer = null;
 // pause() followed by resume() changes nothing on the connection and starts the
 // 10 seconds again. resume() alone would stop the polling of the socket.
 function renew() {
-	const now = monotonicNow();
+	const now = deadlineNow();
 	for (const [res, until] of waiting) {
 		if (now < until) {
 			res.pause();
@@ -26,9 +26,9 @@ function renew() {
 }
 
 function wait(res) {
-	waiting.set(res, monotonicNow() + WRITABLE_LIMIT_MS);
+	waiting.set(res, deadlineNow() + WRITABLE_LIMIT_MS);
 	if (timer !== null) return;
-	timer = setIntervalTimer(renew, RENEW_MS);
+	timer = outsideRequests(setIntervalTimer, renew, RENEW_MS);
 	if (typeof timer?.unref === 'function') timer.unref();
 }
 

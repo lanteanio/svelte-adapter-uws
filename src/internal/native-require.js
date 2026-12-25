@@ -40,6 +40,18 @@ export function loadNative() {
 	return nativeRequire()(addon);
 }
 
+// The oldest release the adapter supports.
+const oldest = [20, 69, 0];
+
+/** What to say about an addon that loads but is older than the adapter supports, or null. */
+export function oldNativeNotice(version) {
+	const parts = String(version).split('.').map(Number);
+	const at = oldest.findIndex((part, index) => parts[index] !== part);
+	if (at === -1 || !(parts[at] < oldest[at])) return null;
+	return `${version} is older than ${oldest.join('.')}, the oldest version the adapter supports. ` +
+		'Remove uWebSockets.js from the package.json of the application to use the default, or install a newer one.';
+}
+
 // Exercise the same native entry as the server. Upstream does not export
 // ./package.json, so read the version alongside the resolved entry point.
 export function probeNativeVersion() {

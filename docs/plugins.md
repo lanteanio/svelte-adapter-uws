@@ -333,8 +333,16 @@ several servers run in one process, the topic takes the epoch of the first
 server that receives the publish. A
 standalone publisher in the same process keeps a cursor read before its
 first publish. Clearing its history leaves the worker's epoch unchanged.
-Keep cursors with their publisher. A standalone publisher and a live
-worker are independent histories, even when they use the same topic name.
+The worker remembers the last 4,096 topics that such publishers cleared. It
+moves an older one to a new epoch, unless a client is subscribed to it, and
+a cursor from before is then told to load again. A wrapper that copies the
+data or renames the topic counts as a standalone publisher. After
+`clearTopic()`, or when another buffer publishes the topic, the next message
+starts a new epoch, and a client that has subscribed but received nothing yet
+gets no replay of what it misses. Keep cursors with their publisher. A
+standalone publisher and a live worker are independent histories, even when
+they use the same topic name, but no two of their rows share an epoch and a
+number.
 
 Standalone buffers start with independent generations. If two buffers
 read the same empty topic before startup, the worker can carry only one
@@ -1892,6 +1900,7 @@ import {
   normalizeCrdtAccess,
 } from "svelte-adapter-uws/plugins/crdt/replica";
 import {
+  connectionAcceptsCrdtV2,
   createCrdtWireCodec,
   CRDT_TOPIC_PREFIX,
 } from "svelte-adapter-uws/plugins/crdt";
@@ -1912,7 +1921,8 @@ const codec = createCrdtWireCodec();
 // A joiner syncs: reference the replica, answer with exactly what it lacks.
 await authority.acquire(topic);
 const reply = {
-  diff: authority.diff(topic, clientStateVector), // the missing structs (full state for a new client)
+  // diff: the missing structs (full state for a new client), format: how to read them
+  ...authority.answerSync(topic, clientStateVector, connectionAcceptsCrdtV2(ws)),
   sv: authority.stateVector(topic), // so the client can upload what the SERVER lacks
 };
 
@@ -1938,6 +1948,8 @@ authority.destroy();
 ```
 
 `ok` is exactly `flushed.dirty.length === 0`, so an authority configured with no `persist.store` hook reports `ok: false` for any topic holding edits - it has nothing to make them durable with, and the snippet above logs on shutdown for an in-memory-only setup.
+
+`answerSync` sends the whole document in the Yjs v2 update format, `format: 2`, when the client reads it and it is shorter. That is what a first load gets, and an answer that takes back rejected edits. In our measurements a rich text of 300 paragraphs with 5,000 edits went from 659 to 405 KB, sent as base64 in JSON, a board of 200 cards after 5,000 moves from 81 to 62 KB, and a list of 1,000 objects stayed at 105 KB. Every other answer is v1, `format: 1`: a document in which edits wait for others, or with a value in an embed or a format that v2 would change (a key `__proto__`, half of a surrogate pair), and all that an open document still lacks. Live edits and uploads are v1 as well, because one typed character takes 38 bytes instead of 31 on the wire in v2. `authority.diff(topic, stateVector)` always gives v1. Send `format` and `sv` along with `diff`: the channel refuses bytes that do not fit `format`, stays `degraded` and asks again.
 
 ```js
 // Client: the channel owns the local replica and the recovery loop.
@@ -1982,7 +1994,7 @@ off();
 
 A collaborative `text` facet additionally exposes **position anchors that survive concurrent edits** - the primitive a selection or cursor highlight needs so it stays on the same characters as other users type around it. `text.anchorRange(start, end)` encodes a `[start, end)` range as opaque bytes; `text.resolveRange(bytes)` maps them back to current `{ start, end }` offsets on any converged replica, after arbitrary concurrent inserts and deletes. The start binds right and the end binds left, so an insert exactly at either edge stays outside the range while one strictly inside extends it. The two offsets may come in either order, such as the anchor and focus of a browser selection. Two equal offsets are a caret: it stays a caret, in front of text that others insert there. Deleting the anchored text collapses the range to a caret at the deletion point, and a malformed or unresolvable blob returns `null`. `anchorRange` is a read (no write access). The bytes are opaque - no CRDT-library type crosses the API - so they ride a presence roster or any side channel; this is what `svelte-realtime`'s `live.multiplayer({ selections: 'crdt' })` is built on.
 
-The properties that make it correct: the merge is commutative and idempotent, so apply order never matters and replaying overlap is a no-op - which collapses every recovery path (reconnect, offline, a frame lost to backpressure) into the same two-way exchange: the client sends its state vector, applies the server's diff, and uploads `encodeStateAsUpdate(localDoc, serverVector)`. The local replica IS the offline queue; there is no frame bookkeeping to lose. A dependency gap after any apply (the fingerprint of a lost frame, whatever dropped it) schedules a debounced resync through the same exchange - and because that detector needs a causally-later update to expose the gap, the healthy channel also runs the exchange on a low-frequency background cadence (`reconcileIntervalMs`, default 30s, `0` disables; finite values above 2147483647 ms are capped at that timer limit), so a lost frame with no successor - the last edit before everyone goes idle - converges within one cadence tick instead of standing until the next reconnect. If the server lacks the missing edit as well, its answer leaves the gap open. The channel then asks again at that cadence only and writes one `client.crdt.gap` warning with the topic to the browser console; an update that fills the gap still heals it at once. If that update is lost on the way to a tab, later edits of the same client make the tab ask again at once, unless they only continue edits that already wait there; then it heals at that cadence. An in-sync exchange costs one tiny request answered with an empty diff; the server re-runs the document guard on each exchange (that is also how a mid-session permission change reaches a connected client), so a guard that queries a database sees roughly one call per mounted client per cadence. Persistence is never on the message path: the authority captures a consistent full-state snapshot and writes it on a debounce/max-wait/compaction schedule, with the final store gating the unload so a dirty replica is never destroyed - and stores for one topic are chained so they can never race each other out of order.
+The properties that make it correct: the merge is commutative and idempotent, so apply order never matters and replaying overlap is a no-op - which collapses every recovery path (reconnect, offline, a frame lost to backpressure) into the same two-way exchange: the client sends its state vector, applies the server's diff, and uploads `encodeStateAsUpdate(localDoc, serverVector)`. The local replica IS the offline queue; there is no frame bookkeeping to lose. A dependency gap after any apply (the fingerprint of a lost frame, whatever dropped it) schedules a debounced resync through the same exchange - and because that detector needs a causally-later update to expose the gap, the healthy channel also runs the exchange on a low-frequency background cadence (`reconcileIntervalMs`, default 30s, `0` disables; finite values above 2147483647 ms are capped at that timer limit), so a lost frame with no successor - the last edit before everyone goes idle - converges within one cadence tick instead of standing until the next reconnect. If the server lacks the missing edit as well, its answer leaves the gap open. The channel then asks again at that cadence only and writes one `client.crdt.gap` warning with the topic to the browser console; an update that fills the gap still heals it at once. If that update is lost on the way to a tab, later edits of the same client make the tab ask again at once, unless they only continue edits that already wait there; then it heals at that cadence. An in-sync exchange uploads nothing and gets an answer without a diff: 234 bytes both ways for a rich text after 5,000 edits. A state vector does not cover deletions, so the channel names them with one more entry once they take more than 32 bytes: a client id made of their hash, with clock 0. Pass the vector on as it is, and send a `diff` of no bytes as such. A server that answers with plain Yjs sends all deletions with each answer. The server re-runs the document guard on each exchange (that is also how a mid-session permission change reaches a connected client), so a guard that queries a database sees roughly one call per mounted client per cadence. Persistence is never on the message path: the authority captures a consistent full-state snapshot and writes it on a debounce/max-wait/compaction schedule, with the final store gating the unload so a dirty replica is never destroyed - and stores for one topic are chained so they can never race each other out of order.
 
 The scheduled path is best-effort - a rejected store retries at the max-wait cadence and the operator watches `onError` - but an explicit `persistNow()` is not, because a caller that awaits it is usually about to exit. It resolves (never rejects) to `{ ok, durable, declined, failed, timedOut, dirty }`, so a shutdown path can tell "every store rejected" from "everything is durable" instead of both looking like success, and it is bounded by `flushTimeout` (default 10000 ms; per call `persistNow(topic?, { timeout })`, `Infinity` to wait indefinitely) so one wedged backend cannot hold the process open until the orchestrator kills it. `ok` is exactly "nothing is left unconfirmed", so `if (result.ok) authority.destroy()` can never discard bytes - and `destroy()` discards pending edits by contract, so check the flush result before calling it. On expiry the unfinished topics are reported in `timedOut` and their `store` call's `AbortSignal` fires; that write is then abandoned - whatever it eventually answers is discarded, the replica goes back to dirty, and a fresh full-state write is scheduled - so a flush that gave up can never leave unwritten bytes looking stored. It is one rescheduled write, not an unbounded retry loop: if that one also never settles, only the next `persistNow()` recovers the topic - editing does not, because the edit's own write queues behind the wedged one - which is why a deployment that can wedge a write wants a periodic flush, and why a shutdown path should act on `dirty` rather than flush and exit. A write that a second, longer-budget `persistNow()` is still waiting on is left running, and the `deadline` it was handed is that longer flush's: the shortest budget in the process decides for nobody but itself.
 

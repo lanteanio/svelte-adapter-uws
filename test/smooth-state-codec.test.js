@@ -40,9 +40,10 @@ it.each(['update', 'update-batch'])('matches JSON for Date and custom serializer
 	const dec = new SmoothDecodeDict();
 	const custom = { toJSON(key) { return 'key-' + key; } };
 	const inherited = Object.assign(Object.create(custom), { x: 1, y: 2 });
+	const shadowed = { x: 1, toJSON: Object.assign(function (key) { return key + this.x; }, { call: null }) };
 	const time = new Date(2100);
 	const states = [
-		{ steps: 1 }, time, custom, inherited, { time, custom }, [custom, time],
+		{ steps: 1 }, time, custom, inherited, shadowed, { time, custom, shadowed }, [custom, time],
 		{ nested: [{ when: time }, custom] }, Object(7), { steps: 2 }
 	];
 	for (const state of states) {
@@ -52,6 +53,19 @@ it.each(['update', 'update-batch'])('matches JSON for Date and custom serializer
 		expect(bytes).toBeInstanceOf(Uint8Array);
 		expect(decodeSmooth(bytes, dec)?.data).toEqual(JSON.parse(JSON.stringify(data)));
 	}
+});
+
+it('sends the other rows of a group compactly after one row needed JSON', () => {
+	const big = Array.from({ length: 40000 }, (_, i) => i % 90);
+	const row = (key, data) => ({ key, data });
+	// An unpaired surrogate sends b as JSON after its list was already written.
+	const updates = [
+		row('a', { item: { id: 1 }, tag: 'left' }), row('b', { list: big, text: '\ud800' }),
+		row('c', { list: big, item: { id: 2 } }), row('d', { list: big.slice(0, 20000), long: 'z'.repeat(100) })
+	];
+	const frame = encodeSmooth('update-batch', { updates }, new SmoothEncodeDict(() => 1));
+	expect(decodeSmooth(frame, new SmoothDecodeDict())?.data).toEqual({ updates });
+	expect(Buffer.from(frame).toString('latin1').split('[0,1,2')).toHaveLength(2);
 });
 
 it.each(['update', 'update-batch'])('keeps the existing BigInt representation during a JSON retry in %s', event => {

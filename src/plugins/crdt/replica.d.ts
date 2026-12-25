@@ -395,8 +395,23 @@ export interface CrdtAuthority {
 	 * expands past the canonical full state or `maxDocumentBytes`), or null when
 	 * the topic is unloaded. When more than 4,096 structs wait for others, a
 	 * joiner gets the document without them. Leave the vector out to store it.
+	 * No bytes (length 0) when the vector comes from a channel that has every
+	 * edit and every deletion.
 	 */
 	diff(topic: string, stateVector?: Uint8Array | number[] | null): Uint8Array | null;
+	/**
+	 * The answer to a sync request. `diff` is what `diff()` returns, or the
+	 * whole document in the Yjs v2 update format when the client reads that
+	 * (`readsV2`, from `connectionAcceptsCrdtV2(ws)`), its state vector is
+	 * `[0]`, v2 is shorter and no value in the document would change in it.
+	 * Spread the result into the answer: the client needs `format` to read
+	 * `diff`.
+	 */
+	answerSync(
+		topic: string,
+		stateVector: Uint8Array | number[] | null | undefined,
+		readsV2: boolean
+	): { format: 1 | 2; diff: Uint8Array | null };
 	/**
 	 * Current retained + pending byte size of a loaded topic (`encodeStateAsUpdate`
 	 * length plus retained `pendingStructs` and `pendingDs` bytes), or null when

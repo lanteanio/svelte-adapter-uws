@@ -1,7 +1,7 @@
 // An actual tarball outside the checkout cannot inherit its dev dependencies.
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -47,11 +47,20 @@ try {
 		const modules = join(name === 'parse5' ? installed : app, 'node_modules');
 		mkdirSync(modules, { recursive: true });
 		const target = join(modules, name);
-		symlinkSync(join(fixture, 'node_modules', name), target, 'junction');
+		const source = join(fixture, 'node_modules', name);
+		// Kit names fallback entries relative to the app's routes. A junction
+		// to a checkout on another Windows drive gives it an absolute path.
+		if (name === '@sveltejs') {
+			cpSync(source, target, { recursive: true });
+			continue;
+		}
+		symlinkSync(source, target, 'junction');
 		links.push(target);
 	}
 	const resolve = createRequire(join(installed, 'package.json')).resolve;
 	assert.throws(() => resolve('esbuild'), { code: 'MODULE_NOT_FOUND' });
+	// Catch a link back to the checkout even on a single-drive host.
+	assert.equal(resolve('@sveltejs/kit/package.json'), join(realpathSync(app), 'node_modules/@sveltejs/kit/package.json'));
 	writeFileSync(join(app, 'package.json'), '{"type":"module","private":true}');
 	mkdirSync(join(app, 'src/routes'), { recursive: true });
 	copyFileSync(join(fixture, 'src/app.html'), join(app, 'src/app.html'));

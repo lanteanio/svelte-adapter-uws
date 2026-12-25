@@ -8,6 +8,7 @@
 // `import { randomUUID, randomBytes } from 'node:crypto'` so the module never
 // relies on globals.
 
+import { AsyncResource } from 'node:async_hooks';
 import { performance } from 'node:perf_hooks';
 import { randomUUID, randomBytes as cryptoRandomBytes } from 'node:crypto';
 
@@ -29,8 +30,17 @@ if (_refresher && _refresher.unref) _refresher.unref();
 // Which is why `monotonic` is for same-clock duration math only - anything that
 // compares an instant ACROSS worker threads must use `processMonotonic` below.
 const _processStartEpoch = Date.now() - performance.now();
-const _nativeSetTimeout = setTimeout;
-const _nativeDateNow = Date.now;
+
+// The timers and the clock of this process, kept because a test can put fake ones
+// in their place. It can have done so before this module loads: a handle that is
+// not one of Node's tells.
+const _probe = /** @type {any} */ (setTimeout(() => {}, 0));
+const _nativeSetTimeout = _probe?._idleTimeout === undefined ? null : setTimeout;
+const _nativeClearTimeout = clearTimeout;
+const _nativeDateNow = _nativeSetTimeout && Date.now;
+const _nativeNow = performance.now.bind(performance);
+clearTimeout(_probe);
+const _outside = new AsyncResource('adapter-uws.shared-timer');
 
 // One frozen environment object, one stable hidden class. In production
 // `current === defaultEnv` for the whole process lifetime (no override ever
@@ -39,7 +49,7 @@ const _nativeDateNow = Date.now;
 const defaultEnv = Object.freeze({
 	clock: Object.freeze({
 		now: () => cachedNow,                                   // wall, ~1s precision, cheap
-		monotonic: () => (setTimeout !== _nativeSetTimeout && Date.now !== _nativeDateNow ? Date.now() : _processStartEpoch + performance.now()), // strictly-forward duration math
+		monotonic: () => _processStartEpoch + performance.now(), // strictly-forward duration math
 		processMonotonic: () => performance.now(),              // one timeline shared by every worker thread
 		wallEpoch: () => Date.now()                             // exact wall clock; process-identity baseline
 	}),
@@ -67,6 +77,44 @@ let current = defaultEnv;
 // one-line read over `current` - monomorphic in prod, inlined by V8.
 export const now = () => current.clock.now();
 export const monotonicNow = () => current.clock.monotonic();
+/**
+ * The timers and the clock of the process itself. They run together and never go
+ * away, so many deadlines can share one timer. Neither is certain of the timers of
+ * a test or a simulation: they can end with entries pending, and some bring no clock.
+ */
+export const nativeTimers = Object.freeze({
+	/** Whether setTimer() uses them at the moment. */
+	active: () => current.timers.set === defaultEnv.timers.set && setTimeout === _nativeSetTimeout,
+	/** @param {() => void} cb @param {number} ms */
+	set: (cb, ms) => outsideRequests(/** @type {any} */ (_nativeSetTimeout), cb, ms),
+	clear: _nativeClearTimeout,
+	now: _nativeNow
+});
+/**
+ * Call `fn` outside the async context of the caller. A timer that many requests
+ * share would otherwise hold what belongs to the request that started it, such
+ * as its AsyncLocalStorage values, until it stops.
+ * @template {any[]} A
+ * @template R
+ * @param {(...args: A) => R} fn
+ * @param {A} args
+ * @returns {R}
+ */
+export function outsideRequests(fn, ...args) {
+	return _outside.runInAsyncScope(fn, undefined, ...args);
+}
+/**
+ * The clock that advances together with `setTimer`, as far as there is one, for
+ * code that compares a time with a timer. A replaced clock alone leaves native
+ * timers running, and fake timers bring a clock or replace `Date`.
+ */
+export function deadlineNow() {
+	if (nativeTimers.active()) return _processStartEpoch + _nativeNow();
+	if (current.timers.set !== defaultEnv.timers.set) return current.clock.monotonic();
+	const clock = /** @type {any} */ (setTimeout).clock?.performance;
+	if (typeof clock?.now === 'function') return _processStartEpoch + clock.now();
+	return Date.now !== _nativeDateNow ? Date.now() : defaultEnv.clock.monotonic();
+}
 export const wallEpoch = () => current.clock.wallEpoch();
 export const wallIso = () => new Date(current.clock.wallEpoch()).toISOString();
 

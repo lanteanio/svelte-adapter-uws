@@ -22,6 +22,8 @@ export interface CrdtChannelTransport {
 		topic?: string;
 		access?: Partial<CrdtAccess> | null;
 		diff?: number[] | Uint8Array | null;
+		/** The Yjs update format of `diff`, both from `authority.answerSync`. Left out it is 1. */
+		format?: 1 | 2;
 		sv?: number[] | Uint8Array | null;
 	} | null | undefined>;
 	/** Optional: tell the server this mount is gone (reference release before socket close). */
@@ -148,7 +150,7 @@ export interface CrdtChannel {
 /**
  * Create the channel for one CRDT document topic. Importing this module also
  * registers the CRDT sink codec, so the connection's first `hello` advertises
- * `crdt.protocol:1`.
+ * `crdt.protocol:1` and `crdt.protocol:2`.
  */
 export function createCrdtChannel(options: {
 	transport: CrdtChannelTransport;
@@ -159,9 +161,9 @@ export function createCrdtChannel(options: {
 	 * state-vector exchange that converges a terminally-dropped fan-out frame
 	 * (a loss with no causally-later update, which the pending-structs
 	 * detector cannot see) without waiting for a reconnect. An in-sync
-	 * exchange costs one tiny request answered with an empty diff. `0`
-	 * disables it. A present value must be finite, non-negative and no greater
-	 * than 2147483647 ms. Null uses the default of 30000.
+	 * exchange uploads nothing and gets an empty `diff`. `0` disables it. A
+	 * present value must be finite, non-negative and no greater than
+	 * 2147483647 ms. Null uses the default of 30000.
 	 */
 	reconcileIntervalMs?: number;
 }): CrdtChannel;

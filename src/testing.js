@@ -42,7 +42,7 @@ import { isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce }
 import { readSubscribeHooks, hasAuthorizingSubscribeHook, wireSubscribeArmed, carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, canSubscribeImmediately, exceedsSubscriptionCap, exceedsPendingSubscribeCap, exceedsPendingResumeCap, deniesUngrantedObserve } from './runtime/utils/subscribe-policy.js';
 import { containFilterRejection } from './runtime/utils/callback-result.js';
 import { noteRefusedSubscribe, noticeOpenSubscribe, noticeUngrantedSubscribe, noticeUnheldSnapshot } from './runtime/utils/open-subscribe-notice.js';
-import { openSharedRecords, reportsClosed, beginPendingSubscribe, runningServerGrants, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, joinedByServer, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, landPendingSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, leaveDirect, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, requiresObserverMembership, isSubscriptionSettled, observableSubscriptions, subscribedTopics, isSettledSubscriptionRegistry, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
+import { openSharedRecords, reportsClosed, beginPendingSubscribe, runningServerGrants, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, joinedByServer, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, landPendingSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, leaveDirect, leaveAsPage, askHookAlone, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, requiresObserverMembership, isSubscriptionSettled, observableSubscriptions, subscribedTopics, isSettledSubscriptionRegistry, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, ingressRefusedFrame, WIRE_INGRESS_CAP } from './runtime/handler/ingress.js';
 import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe } from './runtime/handler/liveness.js';
 import { registerGameIngress, relayClientGame, GAME_FANOUT_CAP, GAME_FANOUT_SCHEMA_VERSION, gameRoomUsesJson, markGameRoomJson, gameAnnouncementReceipt, gameDeliveryReceipt, hasGameFanoutRecipient, encodeGameCompact, prepareGamePublish } from './runtime/handler/game-ingress.js';
@@ -3531,7 +3531,7 @@ export async function createTestServer(input = {}) {
 					return 'FORBIDDEN';
 				}
 			}
-			const denial = await runUserSubscribeGateT(ws, topic, requireGrant ? 'observer' : 'check');
+			const denial = await askHookAlone(ws, topic, () => runUserSubscribeGateT(ws, topic, requireGrant ? 'observer' : 'check'));
 			if (denial !== null) return denial;
 			if (requireGrant) {
 				// Re-read after the async hook: a grant revoked inside that await must
@@ -3549,13 +3549,12 @@ export async function createTestServer(input = {}) {
 			if (mode !== 'legacy' && mode !== 'strict') {
 				throw new TypeError("authorizeWireSubscribe mode must be 'legacy' or 'strict'");
 			}
-			const first = !SUBSCRIBE_AUTHZ_T;
+			const tightened = !SUBSCRIBE_AUTHZ_T || (mode === 'strict' && !SUBSCRIBE_AUTHZ_STRICT_T);
 			SUBSCRIBE_AUTHZ_T = true;
 			if (mode === 'strict') SUBSCRIBE_AUTHZ_STRICT_T = true;
-			if (first) {
+			if (tightened) {
 				for (const raw of wsConnections) {
 					recheckWireSubscriptions(raw, !SUBSCRIBE_AUTHZ_STRICT_T && hasUserSubscribeHookT(),
-						(socket, topic) => platform.unsubscribe(socket, topic),
 						(topic, ref) => sendDeniedT(raw, topic, ref, 'FORBIDDEN'));
 				}
 			}
@@ -4866,7 +4865,7 @@ export async function createTestServer(input = {}) {
 									}
 									try { subscribeRecorded(ws, subs, msg.topic); }
 									catch { closedWsAbortsT++; return; }
-									addWireSubscription(subs, msg.topic, ref, SUBSCRIBE_AUTHZ_T);
+									addWireSubscription(subs, msg.topic, ref, SUBSCRIBE_AUTHZ_STRICT_T);
 									if (_cap && flushResumeTopicT(_cap, msg.topic, coveredSeqForT(_covered, msg.topic))) return;
 									if (isClosePending(ws) || isSettledSubscriptionRegistry(subs)) return;
 								} finally {
@@ -4903,18 +4902,18 @@ export async function createTestServer(input = {}) {
 									// platform.unsubscribe does, or leaving `room` removes the base
 									// membership while `__cursor:room` / `__presence:room` keeps
 									// delivering private fan-out (and cursor keeps accepting writes).
-									releaseDerivedSubscriptions(ws, topic);
-									if (isBatch) {
-										try { unsubscribeRecorded(ws, wireSubs, topic); }
-										catch { closedWsAbortsT++; break; }
-									} else {
-										unsubscribeRecorded(ws, wireSubs, topic);
+									releaseDerivedSubscriptions(ws, topic, true);
+									let left;
+									try { left = leaveAsPage(ws, wireSubs, topic); }
+									catch (error) {
+										if (!isBatch) throw error;
+										closedWsAbortsT++;
+										break;
 									}
-									if (wireSubs) removeLogicalSubscription(wireSubs, topic);
 									// Read access gone means write access gone, as production and the
 									// platform.unsubscribe above both do.
 									if (udWireUnsub[WS_PUBLISH_GRANT] === topic) udWireUnsub[WS_PUBLISH_GRANT] = undefined;
-									const sharedEntry = sharedTopicsT.get(topic);
+									const sharedEntry = left ? sharedTopicsT.get(topic) : undefined;
 									if (sharedEntry !== undefined) {
 										const retired = leaveCohortT(ws, udWireUnsub, topic, sharedEntry, true);
 										if (retired !== undefined) (retiredIds ??= []).push(retired);
@@ -5280,7 +5279,7 @@ export async function createTestServer(input = {}) {
 											}
 											try { subscribeRecorded(ws, udSubs, topic); }
 											catch { closedWsAbortsT++; controlGone = true; continue; }
-											addWireSubscription(udSubs, topic, ref, SUBSCRIBE_AUTHZ_T);
+											addWireSubscription(udSubs, topic, ref, SUBSCRIBE_AUTHZ_STRICT_T);
 											if (_batchCap && flushResumeTopicT(_batchCap, topic, coveredSeqForT(_batchCovered, topic))) break;
 											if (isClosePending(ws) || isSettledSubscriptionRegistry(udSubs)) break;
 											if (udSubs.has(topic)) {

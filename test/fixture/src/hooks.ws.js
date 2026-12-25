@@ -231,6 +231,7 @@ export function message(ws, ctx) {
 		// what the close rule sends. A refusal is reported back on the socket
 		// it left open.
 		const reason = Array.isArray(msg.reasonBytes) ? new Uint8Array(msg.reasonBytes) : msg.reason;
+		if (msg.transfer) structuredClone(reason.buffer, { transfer: [reason.buffer] });
 		try {
 			ws.end(msg.code, reason);
 		} catch (err) {

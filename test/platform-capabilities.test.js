@@ -72,7 +72,8 @@ it('validates every advertised test-server member on worker and real connection 
 		}
 	} });
 	expect(() => assertPlatformContract(server.platform, PLATFORM_CONTRACT, { context: 'worker' })).toThrow(
-		'Platform activation failed for svelte-adapter-uws (worker): onPressure: missing function; onPublishRate: missing function. Supply the complete platform or the explicit contract declared by its adapter.'
+		'Platform activation failed for svelte-adapter-uws (worker): onPressure: missing function; onPublishRate: missing function. Supply the complete platform or the explicit contract declared by its adapter. ' +
+		'If a package such as svelte-adapter-uws-extensions wrapped the platform, update it together with the adapter.'
 	);
 	client = await connectRealClient(server.wsUrl);
 	const answer = await client.waitFor(frame => frame?.event === 'ready');

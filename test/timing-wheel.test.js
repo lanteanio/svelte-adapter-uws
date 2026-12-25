@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { describe, it, expect, vi, afterEach, onTestFinished } from 'vitest';
 import {
 	createFixedDelayQueue,
 	createDeadlineQueue,
@@ -8,6 +8,15 @@ import { monotonicNow, setRuntimeEnv, resetRuntimeEnv } from '../src/runtime/run
 import { throttle, debounce } from '../src/plugins/throttle/server.js';
 import { createPresence } from '../src/plugins/presence/server.js';
 import { guardCloseFrames, clearPendingClose } from '../src/runtime/utils/close-frame.js';
+
+// Entries share a timer only on native timers. Here a controlled clock stands in for them.
+vi.mock('../src/runtime/runtime.js', async (load) => {
+	const runtime = await load();
+	return {
+		...runtime,
+		nativeTimers: { active: () => true, set: runtime.setTimer, clear: runtime.clearTimer, now: runtime.deadlineNow }
+	};
+});
 
 afterEach(() => {
 	vi.useRealTimers();
@@ -59,6 +68,31 @@ describe('createFixedDelayQueue', () => {
 		expect(vi.getTimerCount()).toBe(0);
 	});
 
+	it('takes entries out at any place of the line and keeps the others', () => {
+		vi.useFakeTimers();
+		const fired = [];
+		const queue = createFixedDelayQueue(50, (key) => fired.push(key));
+
+		for (const key of ['a', 'b', 'c', 'd', 'last']) queue.schedule(key, null);
+		queue.cancel('last');
+		queue.schedule('e', null);
+		queue.cancel('b');
+		queue.cancel('c');
+		vi.advanceTimersByTime(50);
+		expect(fired).toEqual(['a', 'd', 'e']);
+
+		queue.schedule('only', null);
+		queue.cancel('only');
+		expect(vi.getTimerCount()).toBe(0);
+
+		queue.schedule('cleared', null);
+		queue.clear();
+		expect(vi.getTimerCount()).toBe(0);
+		queue.schedule('after', null);
+		vi.advanceTimersByTime(50);
+		expect(fired).toEqual(['a', 'd', 'e', 'after']);
+	});
+
 	it('does not infinitely loop when delayMs is 0 and onExpire re-schedules synchronously', () => {
 		vi.useFakeTimers();
 		let count = 0;
@@ -102,6 +136,28 @@ describe('createFixedDelayQueue', () => {
 		expect(fired).toEqual(['a', 'b', 'c']);
 		expect(vi.getTimerCount()).toBe(0);
 	});
+});
+
+it('drains a large batch without walking over the entries', () => {
+	vi.useFakeTimers();
+	let fired = 0;
+	const queue = createFixedDelayQueue(100, () => { fired++; });
+	for (let i = 0; i < 5000; i++) queue.schedule(i, null);
+	vi.advanceTimersByTime(1);
+	const tail = Symbol('tail');
+	queue.schedule(tail, null);
+	const spies = ['entries', 'values', Symbol.iterator].map((method) => vi.spyOn(Map.prototype, method));
+	let passes;
+	try {
+		vi.advanceTimersByTime(99);
+		passes = spies.flatMap((spy) => spy.mock.contexts).filter((map) => map.has(tail)).length;
+	} finally {
+		for (const spy of spies) spy.mockRestore();
+	}
+	expect(fired).toBe(5000);
+	expect(passes).toBe(0);
+	vi.advanceTimersByTime(1);
+	expect(fired).toBe(5001);
 });
 
 describe('createDeadlineQueue', () => {
@@ -317,17 +373,31 @@ describe('createCoarseTimingWheel', () => {
 		}
 	});
 
-	it('keeps monotonicNow() monotonic when only setTimeout is wrapped by instrumentation', () => {
-		const origSetTimeout = globalThis.setTimeout;
-		try {
-			globalThis.setTimeout = (...args) => origSetTimeout(...args);
-			const t1 = monotonicNow();
-			const t2 = monotonicNow();
-			expect(t2).toBeGreaterThanOrEqual(t1);
-		} finally {
-			globalThis.setTimeout = origSetTimeout;
-		}
-	});
+});
+
+it('does not expire at once when the delay is longer than a timer can hold', () => {
+	const timers = [];
+	let now = 0;
+	onTestFinished(resetRuntimeEnv);
+	setRuntimeEnv({ clock: { monotonic: () => now }, timers: { set: (cb, ms) => timers.push({ cb, ms }), clear() {} } });
+	const fired = [];
+	createFixedDelayQueue(3e9, (key) => fired.push(key)).schedule('fixed', null);
+	createDeadlineQueue((key) => fired.push(key)).schedule('variable', 3e9, null);
+	expect(timers.map(({ ms }) => ms)).toEqual([2147483647, 2147483647]);
+	now = 2147483647;
+	for (const { cb } of timers.splice(0)) cb();
+	expect(fired).toEqual([]);
+	expect(timers.map(({ ms }) => ms)).toEqual([852516353, 852516353]);
+	now = 3e9;
+	for (const { cb } of timers.splice(0)) cb();
+	expect(fired).toEqual(['fixed', 'variable']);
+});
+
+it('leaves monotonicNow() alone when timers and Date are faked', () => {
+	vi.useFakeTimers();
+	const before = monotonicNow();
+	vi.setSystemTime(Date.now() - 3_600_000);
+	expect(monotonicNow()).toBeGreaterThanOrEqual(before);
 });
 
 describe('plugin O(1) timer scaling', () => {

@@ -19,6 +19,7 @@ import {
 } from '../src/runtime/wire.js';
 import { createServerClock } from '../src/plugins/smooth/clock.js';
 import { createClockSync } from '../src/client-clock-sync.js';
+import { resetRuntimeEnv as resetClientEnv, setRuntimeEnv as setClientEnv } from '../src/client-runtime.js';
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -350,6 +351,22 @@ describe('client-clock-sync demand-driven controller', () => {
 		expect(vi.getTimerCount()).toBe(0);
 		vi.advanceTimersByTime(20_000);
 		expect(sent).toHaveLength(4);
+	});
+
+	it('stamps probes with the clock that a changed wall time leaves alone', () => {
+		setClientEnv({ clock: { now: () => 5, monotonic: () => 1000 } });
+		try {
+			const sent = [], seeds = [];
+			const sock = { readyState: 1, send: (data) => sent.push(data) };
+			const ctrl = createClockSync(() => sock, () => true);
+			const unsub = ctrl.subscribe({ seed: (...args) => seeds.push(args) });
+			expect(parseClockSyncPing(sent[0])).toEqual({ c: 1000 });
+			ctrl.onPong(1000, 70_000);
+			expect(seeds).toEqual([[70_000, 1000, 1000]]);
+			unsub();
+		} finally {
+			resetClientEnv();
+		}
 	});
 
 	it('stops timers on socket close and restarts burst on reconnect liveness confirmation', () => {

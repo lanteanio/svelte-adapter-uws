@@ -225,7 +225,7 @@ export function handleAdminRequest(res, req) {
 	// nothing else ever owns it, so its body is never released early.
 	/** @type {{ aborted: boolean, responseStarted: boolean, bodyReceived: boolean, body: any, cancelResponse: (() => void) | null }} */
 	const state = { aborted: false, responseStarted: false, bodyReceived: false, body: null, cancelResponse: null };
-	/** @type {AbortController | null} */
+	/** @type {import('../utils/request-signal.js').RequestAbort | null} */
 	let controller = null;
 	// Aborted as the SSR lane aborts it: on a disconnect before the body arrived.
 	// The disconnect also stops the read of the handler's Response body.
@@ -320,10 +320,9 @@ export function handleAdminRequest(res, req) {
 			method: METHOD,
 			headers,
 			body,
-			signal: controller.signal,
 			// @ts-expect-error - duplex is required when a body stream is attached
 			duplex: 'half'
-		});
+		}, controller);
 	} catch {
 		// A method token the Request constructor refuses, for one. The body
 		// reader is already installed and is settled before this answer.

@@ -71,6 +71,13 @@ export function decodeCrdt(
  */
 export function connectionAcceptsCrdtBinary(ws: unknown): boolean;
 
+/**
+ * Whether a connection advertised `crdt.protocol:2`, which `createCrdtChannel`
+ * does: it reads a sync answer in the Yjs v2 update format. For the third
+ * argument of `authority.answerSync`.
+ */
+export function connectionAcceptsCrdtV2(ws: unknown): boolean;
+
 /** Negotiated capability for the CRDT binary wire. */
 export const CRDT_CAPABILITY: string;
 

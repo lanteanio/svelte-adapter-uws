@@ -5,6 +5,7 @@
 // that are easiest for a workflow edit to silently weaken.
 
 import { describe, it, expect } from 'vitest';
+import { parse } from 'yaml';
 import {
 	existsSync,
 	mkdirSync,
@@ -139,17 +140,25 @@ function encodedLogs(source) {
 
 describe('cross-repo heads workflow', () => {
 	it('checks out all three repositories at explicit reproducible revisions', () => {
-		expect(workflow).toContain('path: heads/svelte-adapter-uws');
-		expect(workflow).toContain('repository: lanteanio/svelte-adapter-uws-extensions');
-		expect(workflow).toContain('repository: lanteanio/svelte-realtime');
-		expect(workflow).toContain('ref: ${{ github.sha }}');
-
-		for (const variable of ['EXTENSIONS_REF', 'REALTIME_REF']) {
-			expect(workflow, `${variable} must default to an immutable commit`).toMatch(
-				new RegExp(`^  ${variable}: '[0-9a-f]{40}'$`, 'm')
-			);
+		const { jobs, env } = parse(workflow);
+		for (const ref of [env.EXTENSIONS_REF, env.REALTIME_REF]) expect(ref).toMatch(/^[0-9a-f]{40}$/);
+		const heads = [
+			['svelte-adapter-uws', '${{ github.sha }}'],
+			['svelte-adapter-uws-extensions', '${{ env.EXTENSIONS_REF }}', 'EXTENSIONS_REF'],
+			['svelte-realtime', '${{ env.REALTIME_REF }}', 'REALTIME_REF']
+		];
+		for (const [name, job] of Object.entries(jobs)) {
+			const checkouts = job.steps.filter(step => step.uses?.startsWith('actions/checkout@'));
+			expect(checkouts, name).toHaveLength(heads.length);
+			for (const [repo, ref, pin] of heads) {
+				const step = checkouts.find(step => step.with.path === 'heads/' + repo);
+				expect(step?.if).toBeUndefined();
+				const resolved = { ...env, ...job.env, ...step?.env };
+				if (pin) expect(resolved[pin]).toBe(env[pin]);
+				expect(step?.with, name + ' ' + repo).toMatchObject({ ref, 'persist-credentials': false });
+				expect(step.with.repository ?? 'lanteanio/svelte-adapter-uws').toBe('lanteanio/' + repo);
+			}
 		}
-		expect(workflow).toContain('persist-credentials: false');
 		expect(workflow).not.toContain('secrets.');
 	});
 

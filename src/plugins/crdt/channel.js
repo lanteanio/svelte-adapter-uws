@@ -50,13 +50,16 @@
 
 import * as Y from 'yjs';
 import { restoreSnapshot, detachTypeTree } from './rollback.js';
-import { on, status, bindIngress } from '../../client.js';
+import { on, status, bindIngress, registerWireCodec } from '../../client.js';
 import { formatDiagnostic } from '../../client-diagnostic.js';
 import { randomU32, setTimer, clearTimer } from '../../client-runtime.js';
 import { onCrdtFrame, CRDT_TOPIC_PREFIX } from './client.js';
-import { CRDT_INGRESS_KIND, CRDT_INGRESS_SCHEMA_VERSION, encodeCrdtIngressUpdate } from './decode.js';
+import { CRDT_INGRESS_KIND, CRDT_INGRESS_SCHEMA_VERSION, CRDT_SYNC_V2_CAPABILITY, deletionsId, encodeCrdtIngressUpdate } from './decode.js';
 
 import { readPluginOptions, assertBooleanOption, assertTimerCeiling } from '../_shared/options.js';
+
+/** Whether a channel has told the server that it reads a v2 sync answer. */
+let announced = false;
 
 const OPTION_KEYS = /* @__PURE__ */ new Set(['transport', 'gc', 'reconcileIntervalMs']);
 
@@ -134,16 +137,8 @@ function toBytes(bytes) {
 	return out;
 }
 
-/**
- * Whether an encoded update carries nothing (zero structs, zero deletes).
- * The empty encoding is exactly `[0, 0]`; when in doubt this returns false
- * and the update is sent - re-applying known structs is a no-op, so the
- * check is an egress saving, never a correctness gate.
- * @param {Uint8Array} u8
- */
-function isEmptyUpdate(u8) {
-	return u8.length === 2 && u8[0] === 0 && u8[1] === 0;
-}
+/** @param {Uint8Array} a @param {Uint8Array | null} b */
+const sameBytes = (a, b) => a.length === b?.length && a.every((byte, i) => byte === b[i]);
 
 /**
  * Create the channel for one CRDT document topic.
@@ -151,7 +146,7 @@ function isEmptyUpdate(u8) {
  * @param {{
  *   transport: {
  *     sendUpdate: (bytes: number[]) => void,
- *     sync: (stateVector: number[], mountId: number) => Promise<{ topic?: string, access?: any, diff?: number[] | Uint8Array, sv?: number[] | Uint8Array } | null | undefined>,
+ *     sync: (stateVector: number[], mountId: number) => Promise<{ topic?: string, access?: any, diff?: number[] | Uint8Array, format?: 1 | 2, sv?: number[] | Uint8Array } | null | undefined>,
  *     close?: (mountId: number) => void,
  *     ingress?: Record<string, unknown>,
  *     canSendBinaryUpdate?: (byteLength: number) => boolean
@@ -179,6 +174,13 @@ export function createCrdtChannel(options) {
 		throw new Error('crdt: reconcileIntervalMs must be a non-negative finite number');
 	}
 	assertTimerCeiling('crdt: reconcileIntervalMs', reconcileIntervalMs);
+
+	if (!announced) {
+		announced = true;
+		// Only a channel reads such an answer. It comes over the transport of the
+		// application: no topic has this prefix.
+		registerWireCodec('__crdt.sync:', { capability: CRDT_SYNC_V2_CAPABILITY, decode: () => null });
+	}
 
 	/** Takes over nested types deleted here: a snapshot can bring them back, and a kept handle must not write into it. @type {Y.Doc | null} */
 	let detached = null;
@@ -327,15 +329,15 @@ export function createCrdtChannel(options) {
 		presyncBuffer.push({ topic, bytes: new Uint8Array(bytes) });
 	}
 
-	/** Apply remote bytes; a malformed update drops without corrupting the doc. */
-	function applyRemote(u8) {
+	/** Apply remote bytes; a malformed update drops without corrupting the doc. `apply` reads their update format. */
+	function applyRemote(u8, apply = Y.applyUpdate) {
 		if (u8.length === 0) return; // an empty diff carries nothing
 		if (replacing()) return bufferFrame(wireTopic, u8);
 		const events = access?.write === false ? cleanupEvents : [];
 		applying = true;
 		for (const [name, mark] of events) doc.on(name, mark);
 		try {
-			Y.applyUpdate(doc, u8, REMOTE_ORIGIN);
+			apply(doc, u8, REMOTE_ORIGIN);
 		} catch {
 			return; // drop; the pending-structs detector or next sync reconciles
 		} finally {
@@ -482,9 +484,19 @@ export function createCrdtChannel(options) {
 		const gen = syncGen;
 		syncInFlightGen = gen;
 		const snapshot = wireTopic === null || replacing();
-		let sv;
+		let sv, deletions = 0;
 		try {
-			sv = snapshot ? [0] : Array.from(Y.encodeStateVector(doc));
+			sv = [0];
+			if (!snapshot) {
+				let vector = Y.encodeStateVector(doc);
+				const own = Y.encodeStateAsUpdate(doc, vector);
+				// Fewer deletions are shorter than the entry in JSON.
+				if (own.length > 32) {
+					const clocks = Y.decodeStateVector(vector), id = deletionsId(own);
+					if (!clocks.has(id)) vector = Y.encodeStateVector(clocks.set(deletions = id, 0));
+				}
+				sv = Array.from(vector);
+			}
 		} catch {
 			sv = [];
 		}
@@ -531,7 +543,12 @@ export function createCrdtChannel(options) {
 				const record = reply?.access;
 				const invalid = record != null && (typeof record !== 'object' || Array.isArray(record)
 					|| [record.read, record.write, record.comment].some(v => v !== undefined && typeof v !== 'boolean'));
-				if (!hasReply || invalid || !topic || (wireTopic && topic !== wireTopic)) {
+				const diff = toBytes(reply?.diff);
+				const vector = toBytes(reply?.sv);
+				// v1 starts with the number of clients, v2 with a zero. An answer
+				// with the wrong format would else read as an empty document.
+				const misread = sv.length === 1 && vector?.[0] && diff?.length > 2 && (diff[0] === 0) !== (reply.format === 2);
+				if (!hasReply || invalid || misread || !topic || (wireTopic && topic !== wireTopic)) {
 					setDegraded(true);
 					scheduleRetry();
 					return;
@@ -562,9 +579,11 @@ export function createCrdtChannel(options) {
 					bindTap();
 					if (destroyed) return;
 				}
-				const diff = toBytes(reply.diff);
-				const vector = toBytes(reply.sv);
+				const apply = reply.format === 2 ? Y.applyUpdateV2 : Y.applyUpdate;
 				let before = new Set();
+				// Frames that wait or are buffered can be from a server that has lost
+				// them since.
+				const empty = !doc.store.clients.size && !doc.store.pendingStructs && !doc.store.pendingDs && !presyncBuffer.length;
 				const replaced = replacing();
 				if (replaced) {
 					const changed = synced || accessChanged;
@@ -576,7 +595,7 @@ export function createCrdtChannel(options) {
 						if (lastStatus === 'open') resync();
 						return;
 					}
-					const notify = reply.sv != null && !vector ? null : restoreSnapshot(doc, diff, vector, facets);
+					const notify = reply.sv != null && !vector ? null : restoreSnapshot(doc, diff, vector, facets, apply);
 					if (notify === null) {
 						if (degraded && changed) notifyState();
 						setDegraded(true);
@@ -592,14 +611,14 @@ export function createCrdtChannel(options) {
 					// A callback edited a nested type. Its next call would do the
 					// same, so this goes without another round of callbacks.
 					if (rejected && !destroyed) {
-						restoreSnapshot(doc, diff, vector, facets);
+						restoreSnapshot(doc, diff, vector, facets, apply);
 						localWrites = rejected = false;
 					}
 					if (destroyed || gen !== syncGen) return;
 					checkPending();
 				} else if (diff !== null) {
 					before = gaps();
-					applyRemote(diff);
+					applyRemote(diff, apply);
 					if (destroyed) return;
 				}
 				if (diff !== null) {
@@ -630,7 +649,13 @@ export function createCrdtChannel(options) {
 					try {
 						mine = Y.encodeStateAsUpdate(doc, vector);
 					} catch { /* malformed server vector: skip the upload, stay correct */ }
-					if (mine !== null && !isEmptyUpdate(mine)) {
+					// A state vector does not cover deletions, so `mine` always has all
+					// of the document, and so has the answer, unless it is empty
+					// because the hash was right. Nothing goes up when they are the
+					// same, or when all this replica has came with this answer. In
+					// doubt it does: applying it again changes nothing.
+					if (mine !== null && mine[1] !== 0 && (localWrites || !empty)
+						&& !(diff?.length === 0 ? deletions === deletionsId(mine) : sameBytes(mine, diff))) {
 						sendUpstream(mine);
 						if (destroyed) return;
 					}
@@ -717,7 +742,7 @@ export function createCrdtChannel(options) {
 	 * and, without this, the replica would stay behind until the next
 	 * reconnect. Skips itself while un-synced or degraded (the retry loop owns
 	 * recovery there) and while a sync is already in flight; each in-sync tick
-	 * costs one state-vector request answered with an empty diff.
+	 * costs one state-vector request, answered without a diff.
 	 */
 	function scheduleReconcile() {
 		if (destroyed || reconcileIntervalMs === 0 || reconcileTimer !== null) return;

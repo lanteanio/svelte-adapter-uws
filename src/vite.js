@@ -40,7 +40,7 @@ import { isReplayGenerationEpoch, readPublishEpoch, resolvePublishEpoch, resolve
 import { WS_REPLAY_AUTHORITY, replayAuthority, advertiseReplayAuthority, releaseAdvertisedReplayAuthority } from './runtime/utils/epoch.js';
 import { containFilterRejection } from './runtime/utils/callback-result.js';
 import { noteRefusedSubscribe, noticeOpenSubscribe, noticeUngrantedSubscribe, noticeUnheldSnapshot } from './runtime/utils/open-subscribe-notice.js';
-import { reportsClosed, requiresObserverMembership, isSubscriptionSettled, observableSubscriptions, subscribedTopics, isSettledSubscriptionRegistry, releaseDerivedSubscriptions, joinedDirectly, leftDirectly, leaveDirect, beginPendingSubscribe, runningServerGrants, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, joinedByServer, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, landPendingSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, WS_REVOKED_UNSUBSCRIBE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
+import { reportsClosed, requiresObserverMembership, isSubscriptionSettled, observableSubscriptions, subscribedTopics, isSettledSubscriptionRegistry, releaseDerivedSubscriptions, joinedDirectly, leftDirectly, leaveDirect, askHookAlone, beginPendingSubscribe, runningServerGrants, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, joinedByServer, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, landPendingSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, WS_REVOKED_UNSUBSCRIBE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { closeResumeBuffer, openResumeBuffer, settleResumeBuffer } from './runtime/utils/resume-buffers.js';
 import { authorizeResumeTopics, replayDeniedFrame, replayTruncatedFrame, resumedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
@@ -2495,7 +2495,7 @@ export default function uws(options = {}) {
 						return 'FORBIDDEN';
 					}
 				}
-				const denial = await runUserSubscribeGateV(ws, topic, handlers, requireGrant ? 'observer' : 'check');
+				const denial = await askHookAlone(ws, topic, () => runUserSubscribeGateV(ws, topic, handlers, requireGrant ? 'observer' : 'check'));
 				if (denial !== null) return denial;
 				if (requireGrant) {
 					// Re-read after the async hook: a grant revoked inside that await must
@@ -2514,15 +2514,14 @@ export default function uws(options = {}) {
 				if (mode !== 'legacy' && mode !== 'strict') {
 					throw new TypeError("authorizeWireSubscribe mode must be 'legacy' or 'strict'");
 				}
-				const first = !SUBSCRIBE_AUTHZ_V;
+				const tightened = !SUBSCRIBE_AUTHZ_V || (mode === 'strict' && !SUBSCRIBE_AUTHZ_STRICT_V);
 				SUBSCRIBE_AUTHZ_V = true;
 				if (mode === 'strict') SUBSCRIBE_AUTHZ_STRICT_V = true;
-				if (first) {
+				if (tightened) {
 					for (const raw of connections) {
 						const wrapped = wsWrappers.get(raw);
 						if (!wrapped) continue;
 						recheckWireSubscriptions(wrapped, !SUBSCRIBE_AUTHZ_STRICT_V && hasUserSubscribeHookV(subscriptionOwner(wrapped, this, getHandlers)),
-							(socket, topic) => platform.unsubscribe(socket, topic),
 							(topic, ref) => sendDenied(raw, topic, ref, 'FORBIDDEN'));
 					}
 				}
@@ -6376,7 +6375,7 @@ export default function uws(options = {}) {
 											return;
 										}
 										subscriptions.get(ws)?.add(msg.topic);
-										addWireSubscription(subs, msg.topic, ref, SUBSCRIBE_AUTHZ_V);
+										addWireSubscription(subs, msg.topic, ref, SUBSCRIBE_AUTHZ_STRICT_V);
 										if (_cap) flushResumeTopicV(_cap, msg.topic);
 									} finally {
 										if (_cap) discardResumeCaptureV(_cap);
@@ -6405,11 +6404,11 @@ export default function uws(options = {}) {
 										// that server code joined.
 										if (joinedByServer(uudV, topic)) continue;
 										if (uudV) tombstonePendingSubscribe(uudV, topic);
-										wsSubs?.delete(topic);
-										if (wireSubs) removeLogicalSubscription(wireSubs, topic);
+										if (!wireSubs?.joinedByServerCode(topic)) wsSubs?.delete(topic);
+										if (wireSubs) removeLogicalSubscription(wireSubs, topic, true);
 										// Read access gone means write access gone, as production does.
 										if (uudV && uudV[WS_PUBLISH_GRANT] === topic) uudV[WS_PUBLISH_GRANT] = undefined;
-										releaseDerivedSubscriptions(wrapped, topic);
+										releaseDerivedSubscriptions(wrapped, topic, true);
 										runUnsubscribeHook(userHandlers.unsubscribe, wrapped, topic, { platform: wrapped.getUserData()[WS_PLATFORM] });
 									}
 									return;
@@ -6759,7 +6758,7 @@ export default function uws(options = {}) {
 													continue;
 												}
 												subs?.add(topic);
-												addWireSubscription(udSubs, topic, ref, SUBSCRIBE_AUTHZ_V);
+												addWireSubscription(udSubs, topic, ref, SUBSCRIBE_AUTHZ_STRICT_V);
 												if (_batchCap) flushResumeTopicV(_batchCap, topic);
 												if (!controlGone && sendSubscribedV(ws, topic, ref) === CONTROL_GONE_V) controlGone = true;
 											}

@@ -344,10 +344,13 @@ describe('Vite fixed-origin parity', () => {
 			req.once('error', reject);
 			req.end();
 		});
+		// A checkout mounted at /app lets Vite resolve that URL as a module.
+		// Use a route that reaches the application's middleware in containers too.
+		const path = '/origin-form/page';
 		expect(await send('OPTIONS', '*')).toBe(400);
-		expect(await send('GET', `http://127.0.0.1:${port}/app`)).toBe(400);
-		expect(await send('OPTIONS', '/app')).toBe(204); // Vite's CORS preflight
-		expect(await send('GET', '/app')).toBe(APP_STATUS);
+		expect(await send('GET', `http://127.0.0.1:${port}${path}`)).toBe(400);
+		expect(await send('OPTIONS', path)).toBe(204); // Vite's CORS preflight
+		expect(await send('GET', path)).toBe(APP_STATUS);
 	});
 
 	it('refuses an absolute-form target on auth, which production never routes', async () => {
