@@ -83,6 +83,11 @@ const OPTION_KEYS = new Set(['ttl', 'maxEntries', 'perWorker']);
  *   return { token, userId: session.userId };
  * }
  *
+ * // Behind an upgrade hook, clients get only the topics that something allows.
+ * export function subscribe(ws, topic) {
+ *   return topic === `user:${ws.getUserData().userId}`;
+ * }
+ *
  * export function message(ws) {
  *   sessions.touch(ws.getUserData().token);
  * }

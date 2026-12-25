@@ -32,6 +32,11 @@ declare const upgradeResponseBrand: unique symbol;
  *   if (!session) return false;
  *   return upgradeResponse({ userId: session.userId }, { 'x-session-version': '2' });
  * }
+ *
+ * // Behind an upgrade hook, clients get only the topics that something allows.
+ * export function subscribe(ws, topic) {
+ *   return topic === `user:${ws.getUserData().userId}`;
+ * }
  * ```
  *
  * @template UserData

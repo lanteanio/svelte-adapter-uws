@@ -2290,6 +2290,11 @@ export function upgrade({ cookies }) {
   return { token, userId: session.userId, role: session.role };
 }
 
+// Behind an upgrade hook, clients get only the topics that something allows.
+export function subscribe(ws, topic) {
+  return topic === `user:${ws.getUserData().userId}`;
+}
+
 export function message(ws) {
   // Runs for messages your app sends from this socket, nothing else
   sessions.touch(ws.getUserData().token);
