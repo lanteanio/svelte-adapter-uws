@@ -286,6 +286,26 @@ function editBoard({ channel, cards, order, text, mine }, steps, seed = 7) {
 		expect(test.states.map((state) => states.indexOf(state))).not.toContain(-1);
 	});
 
+	it('waits longer each time for a part that the server never takes, but not after a reconnect', async () => {
+		const test = await open({ limits: { maxUpdateBytes: 4096 } });
+		const times = [], states = [];
+		test.take = () => { times.push(performance.now()); return false; };
+		for (let i = 0; i < 10; i++) test.text.insert(0, 'x'.repeat(1000));
+		test.channel.onState(({ synced, degraded }) => states.push(synced && !degraded));
+		await vi.waitFor(() => expect(times).toHaveLength(3), 6000);
+		expect(times[1] - times[0]).toBeLessThan(1700);
+		expect(times[2] - times[1]).toBeGreaterThan(1900);
+		const dropped = performance.now();
+		test.drop();
+		await vi.waitFor(() => expect(times).toHaveLength(5), 6000);
+		expect(times[3] - dropped).toBeLessThan(900);
+		expect(times[4] - times[3]).toBeLessThan(1700);
+		// The page can tell all the while.
+		expect(states).not.toContain(true);
+		test.take = () => true;
+		await test.done(8000);
+	}, 20_000);
+
 	it('keeps what one large transaction replaces until the new content is there', async () => {
 		const test = await open({ limits: { maxUpdateBytes: 4000 } });
 		const old = 'old '.repeat(500);

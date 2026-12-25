@@ -481,6 +481,49 @@ describe('sync lifecycle', () => {
 		}
 	});
 
+	it('sends a part again that got lost while the page is hidden', async () => {
+		const page = mockPage();
+		clientModule.connect().close();
+		await flush(2);
+		clientModule.connect();
+		const s = makeServer();
+		const { sync, sendUpdate } = s.transport;
+		let sent = 0;
+		s.transport.sync = async (sv) => ({ ...await sync(sv), maxUpdateBytes: 1000 });
+		s.transport.sendUpdate = (bytes) => {
+			if (++sent === 2) page.emit(true);
+			if (sent !== 3) sendUpdate(bytes);
+		};
+		const ch = createCrdtChannel({ transport: s.transport, reconcileIntervalMs: 0 });
+		try {
+			for (let i = 0; i < 6; i++) ch.text('t').insert(0, String(i).repeat(500));
+			await vi.waitFor(() => expect(ch.synced).toBe(true), 3000);
+			expect(sent).toBe(7);
+			expect(s.doc.getText('t').toString()).toBe(ch.text('t').toString());
+		} finally {
+			ch.destroy();
+			page.restore();
+		}
+	});
+
+	it('sends no part twice on a line so slow that the questions behind it time out', async () => {
+		const s = makeServer();
+		const { sync, sendUpdate } = s.transport;
+		const after = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+		let line = Promise.resolve(), timeouts = 0;
+		s.transport.sendUpdate = (bytes) => { line = line.then(() => after(1500)).then(() => sendUpdate(bytes)); };
+		s.transport.sync = (sv) => Promise.race([
+			line.then(() => sync(sv)).then((reply) => ({ ...reply, maxUpdateBytes: 1000 })),
+			after(200).then(() => { timeouts++; throw new Error('timeout'); })
+		]);
+		const ch = createCrdtChannel({ transport: s.transport, reconcileIntervalMs: 0 });
+		for (let i = 0; i < 3; i++) ch.text('t').insert(0, String(i).repeat(600));
+		await vi.waitFor(() => expect(s.doc.getText('t').toString()).toBe(ch.text('t').toString()), 9000);
+		expect(s.uploads).toHaveLength(3);
+		expect(timeouts).toBeGreaterThan(3);
+		ch.destroy();
+	}, 12_000);
+
 	it('reads the deletes of an answer once, however many edits wait for it', async () => {
 		const reads = [];
 		for (const count of [1, 100]) {

@@ -236,6 +236,8 @@ export function createCrdtChannel(options) {
 	let uploading = false;
 	/** Where the part begins that the next sync asks about. */
 	let sentPart = '';
+	/** Where the part begins that went up last, and how long it waits when the server does not take it. */
+	let lastPart = '', partRetryMs = SYNC_RETRY_MS;
 	// Edits were rejected: only a complete snapshot removes them, whatever the
 	// access is by the time it arrives.
 	let rejected = false;
@@ -501,11 +503,12 @@ export function createCrdtChannel(options) {
 		}
 	}
 
-	function scheduleRetry() {
+	function scheduleRetry(ms = SYNC_RETRY_MS) {
 		if (destroyed || retryTimer !== null) return;
 		retryTimer = setTimer(() => {
 			retryTimer = null;
-			if (destroyed || lastStatus !== 'open') return;
+			// A page that is hidden meanwhile goes on with an upload in parts.
+			if (destroyed || (lastStatus !== 'open' && !(lastStatus === 'suspended' && uploading))) return;
 			// Retry while un-synced, degraded, OR while a dependency gap stands.
 			// The degraded case covers a failed exchange on an otherwise-synced
 			// channel (a background reconcile hitting a server blip): synced stays
@@ -514,7 +517,7 @@ export function createCrdtChannel(options) {
 			// the reconcile chain (which skips while degraded) would be disabled
 			// until an unrelated reconnect.
 			if (!synced || degraded || doc.store.pendingStructs || doc.store.pendingDs) resync();
-		}, SYNC_RETRY_MS);
+		}, ms);
 	}
 
 	function closeMount() {
@@ -575,10 +578,14 @@ export function createCrdtChannel(options) {
 		const { from } = Y.parseUpdateMeta(next);
 		const begin = from.size > 0 ? JSON.stringify([...from]) : 'deletes ' + deletionsId(next);
 		if (begin === asked) {
-			// The server has not taken it. Not at once again.
-			scheduleRetry();
+			// The server has not taken it. Not at once again, and later each time:
+			// a check in front of the document can refuse it for good.
+			scheduleRetry(partRetryMs);
+			partRetryMs = Math.min(partRetryMs * 2, HEALTHY_RECONCILE_MS);
 			return false;
 		}
+		if (begin !== lastPart) partRetryMs = SYNC_RETRY_MS;
+		lastPart = begin;
 		sendUpstream(next);
 		if (destroyed) return true;
 		uploading = true;
@@ -854,6 +861,11 @@ export function createCrdtChannel(options) {
 			return;
 		}
 		if (s === 'open') {
+			if (uploading) {
+				// A part that was not taken goes up again now, not at the end of its wait.
+				lastPart = '';
+				clearRetry();
+			}
 			if (prev === 'suspended' && synced) {
 				if (degraded || isNewGap(gaps())) {
 					syncGen++;
