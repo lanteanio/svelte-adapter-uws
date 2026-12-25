@@ -117,7 +117,8 @@ export type ConnectOptions = ({
 	 * Opt into retrying temporary subscription hook failures with
 	 * `['INTERNAL_ERROR']`. The default retries only `RATE_LIMITED`.
 	 * One jittered backoff per topic allows three retries for internal
-	 * errors and six for rate limits. Every denial still reaches `denials`.
+	 * errors and six for rate limits. Every one of these denials still reaches
+	 * `denials`.
 	 * Permission denials and other custom reasons are final.
 	 */
 	retryDenied?: readonly [] | readonly ['INTERNAL_ERROR'];
@@ -426,6 +427,10 @@ export type SubscribeDenialReason =
  * `null` until the first denial; on each new denial it emits
  * `{ topic, reason, ref }`. `reason` is one of the canonical codes
  * above, or any custom string the server hook returned.
+ *
+ * The denial of a subscribe that the page released before the answer came is
+ * left out, so nobody is shown an error for leaving a room and coming back at
+ * once.
  *
  * @example
  * ```svelte

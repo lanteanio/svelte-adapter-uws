@@ -256,6 +256,10 @@ The denial is surfaced on the client through the `denials` store. Show it as a b
 {/if}
 ```
 
+A page can release a topic before the server has answered its subscribe, for example
+when somebody leaves a room and comes back at once. The denial of a released subscribe
+does not appear in `denials`, because the page no longer asks for it.
+
 The server's `subscribe` hook controls denial reasons:
 
 ```js run
@@ -294,8 +298,8 @@ its first six. The two reasons share a counter. The first retry group waits
 250 to 500 ms, then the delay range doubles at each step. Topics at the same
 step retry together, including their recovery offsets after reconnect.
 If the lease queue is full, a dropped retry consumes one attempt. The
-client schedules the next step if the topic has attempts left. Every
-denial still reaches `denials`, even if a later attempt succeeds.
+client schedules the next step if the topic has attempts left. Every one
+of these denials still reaches `denials`, even if a later attempt succeeds.
 
 `FORBIDDEN`, `UNAUTHENTICATED`, `INVALID_TOPIC` and custom reasons are final.
 Reserve `INTERNAL_ERROR` for failures you want to retry if you enable this

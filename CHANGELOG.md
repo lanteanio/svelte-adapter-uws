@@ -723,6 +723,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `denials` and the browser console no longer report the refusal of a subscribe that
+  the page released before the answer came. A visitor who left a room and came back
+  while the first request still waited was shown an error, although they got in.
 - A `subscribe` hook may call `cursors.attach()` for the topic it is deciding.
   `attach` runs that hook to check the topic, so the hook ran itself about 2,000
   times for one subscribe, filled the log and refused the topic with

@@ -90,6 +90,20 @@ describe.each(surfaces('groupclient', handler))('group() on %s', (_name, boot) =
 		expect(denials).toEqual([]);
 	});
 
+	it('hears of no refusal when the page leaves and comes back twice', async () => {
+		let page = mount('asked');
+		await expect.poll(() => page.members.value).toEqual([{ role: 'member' }]);
+		for (let i = 0; i < 2; i++) {
+			page.stop();
+			await new Promise(resolve => setTimeout(resolve, 40));
+			page = mount('asked');
+			await new Promise(resolve => setTimeout(resolve, 40));
+		}
+		await expect.poll(() => page.members.value).toEqual([{ role: 'member' }]);
+		await delivers('asked', page, 'back');
+		expect(denials).toEqual([]);
+	});
+
 	it('is a member again after a dropped connection', async () => {
 		const page = mount('asked');
 		await expect.poll(() => state.asked.count()).toBe(1);
