@@ -52,6 +52,7 @@
  * @module svelte-adapter-uws/plugins/cursor
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { containRejection } from '../../runtime/utils/callback-result.js';
 import { FRAME_ENCODER } from '../../runtime/wire.js';
 import { ROSTER_INTERVAL } from './roster.js';
@@ -169,6 +170,30 @@ export class SubscribeDeniedError extends Error {
 
 /** Observer-lane authorization: the connection must already hold the topic when the gate is armed. */
 const OBSERVER_CHECK = Object.freeze({ requireGrant: true });
+
+/**
+ * The attach() calls whose check is around the running code. attach() asks the
+ * application's subscribe hook, and a hook that calls attach() for the topic it
+ * is deciding would be asked again by its own call until the stack is full. A
+ * list of the pairs being checked would not do: an attach() from another
+ * message would find its pair there and report success before the answer.
+ * `refused` is undefined until the check has answered.
+ * @type {AsyncLocalStorage<{ ws: any, topic: string, outer: any, refused: string | null | undefined }>}
+ */
+const attachChecks = new AsyncLocalStorage();
+
+/** The attach() for this connection and topic whose check led to the running code. */
+function askingAttach(ws, topic) {
+	let attach = attachChecks.getStore();
+	while (attach && (attach.ws !== ws || attach.topic !== topic)) attach = attach.outer;
+	return attach;
+}
+
+/** Whether the connection receives the topic's cursors. */
+function holdsTap(ws, topic) {
+	try { return ws.isSubscribed(TOPIC_PREFIX + topic); }
+	catch { return false; /* closed */ }
+}
 
 /** Wire-protocol event names. */
 const EVENTS = Object.freeze({
@@ -1823,9 +1848,24 @@ export function createCursor(options = {}) {
 		async attach(ws, topic, platform) {
 			const invalid = invalidTopicReason(topic);
 			if (invalid !== null) throw new TypeError('cursor.attach: ' + invalid);
-			// Trusted server path: the ordinary check, as platform.subscribe runs
-			// it, rather than the observer lane's grant requirement.
-			const refused = await admitTap(ws, topic, platform, undefined);
+			const asking = askingAttach(ws, topic);
+			// Called from the hook that is deciding the topic: the attach that
+			// asked it grants the tap once it has answered.
+			if (asking && asking.refused === undefined) return;
+			// A hook that did not wait for its attach gets here after its answer.
+			// Asking it again would never end, so the answer counts for this call.
+			let refused = asking ? asking.refused : null;
+			if (refused === null && !(asking && holdsTap(ws, topic))) {
+				const attach = { ws, topic, outer: attachChecks.getStore(), refused: undefined };
+				refused = 'FORBIDDEN';
+				try {
+					// Trusted server path: the ordinary check, as platform.subscribe
+					// runs it, rather than the observer lane's grant requirement.
+					refused = await attachChecks.run(attach, () => admitTap(ws, topic, platform, undefined));
+				} finally {
+					attach.refused = refused;
+				}
+			}
 			if (refused === 'WS_CLOSED') throw new WsClosedError('cursor.attach', topic);
 			if (refused !== null) throw new SubscribeDeniedError('cursor.attach', topic, refused);
 		},
