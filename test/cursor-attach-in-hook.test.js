@@ -6,7 +6,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { createTestServer } from '../src/testing.js';
 import { createCursor } from '../src/plugins/cursor/server.js';
-import { registerPrefixSubscribeGate } from '../src/subscriptions.js';
+import { pendingSubscribe, registerPrefixSubscribeGate } from '../src/subscriptions.js';
 import { setOperationalEventSink } from '../src/runtime/diagnostic.js';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -40,6 +40,7 @@ async function start(makeHook, more = {}) {
 			async message(ws, { data, platform }) {
 				const request = JSON.parse(Buffer.from(data).toString());
 				if (request.held) platform.send(ws, 'rpc', 'held', { ref: request.ref, held: ws.isSubscribed('__cursor:' + request.held) });
+				if (request.admit) platform.send(ws, 'rpc', 'admitted', { ref: request.ref, ...await pendingSubscribe(ws, request.admit, ({ install }) => install()) });
 				if (request.join) {
 					const outcome = await cursor.attach(ws, request.join, platform).then(() => 'ok', (error) => error.reason ?? error.name);
 					platform.send(ws, 'rpc', 'joined', { ref: request.ref, outcome });
@@ -67,6 +68,7 @@ async function start(makeHook, more = {}) {
 		send: (frame) => socket.send(JSON.stringify(frame)),
 		subscribe: (topic) => ask({ type: 'subscribe', topic }, (f, id) => f.ref === id && (f.type === 'subscribed' || f.type === 'subscribe-denied')),
 		held: async (topic) => (await ask({ held: topic }, (f, id) => f.event === 'held' && f.data?.ref === id)).data.held,
+		admit: async (topic) => (await ask({ admit: topic }, (f, id) => f.event === 'admitted' && f.data?.ref === id)).data.live,
 		join: async (topic) => (await ask({ join: topic }, (f, id) => f.event === 'joined' && f.data?.ref === id)).data.outcome
 	};
 }
@@ -160,6 +162,23 @@ describe('attach() in a hook whose topic is taken away meanwhile', () => {
 		expect(runs.storage).toBeNull();
 		await client.subscribe('inside');
 		expect(runs.storage).not.toBeNull();
+	});
+
+	it('attaches in a room that the server has granted again while the hook of the subscribe before still runs', async () => {
+		// The first attach of the process that comes while a hook runs.
+		globalThis[Symbol.for('adapter-uws.subscribe-hook-runs')].storage = null;
+		const gates = [];
+		const client = await start(() => async () => { if (client.state.runs === 1) await new Promise((resolve) => gates.push(resolve)); });
+		client.send({ type: 'subscribe', topic: 'board', ref: 1 });
+		await until(() => gates.length === 1, 'the hook');
+		client.send({ type: 'unsubscribe', topic: 'board' });
+		expect(await client.admit('board')).toBe(true);
+		expect(await client.join('board')).toBe('ok');
+		gates[0]();
+		// The connection holds the room by now, so the old request is told so.
+		await until(() => client.frames.some((f) => f.ref === 1), 'the answer');
+		expect(client.frames.find((f) => f.ref === 1)).toMatchObject({ type: 'subscribed' });
+		expect(await client.held('board')).toBe(true);
 	});
 });
 

@@ -2242,9 +2242,10 @@ function hookOpening(ws, ud, tap) {
 		if (opening === undefined) {
 			// A hook that began before runs were followed can be any of those in flight.
 			// Taken for the newest, it gets the tap unless all of them are revoked, and
-			// the undo takes the tap again if none of them is admitted.
+			// the undo takes the tap again if none of them is admitted. Once the topic is
+			// granted, the tap does not depend on any of them.
 			const entry = pending.get(topic);
-			if (entry === undefined || entry.followed || !entry.hooks) continue;
+			if (entry === undefined || entry.followed || !entry.hooks || entry.granted) continue;
 			opening = { entry, token: entry.newest, certain: false };
 		}
 		if (!opening.entry.granted && !ud[WS_SUBSCRIPTIONS]?.has(tap)) (opening.entry.taps ??= new Map()).set(tap, ws);
