@@ -223,7 +223,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A CRDT channel sends edits that are too large for one update together in parts when
   the sync reply names `maxUpdateBytes`. Before, a server refused all of them at once, so
   a user could lose everything typed during an outage. One large paste goes up in parts
-  too. See [CRDT documents](./docs/plugins.md#crdt-documents-replicas-sync-persistence).
+  too, so `maxUpdateBytes` limits a message and no longer an edit. See
+  [CRDT documents](./docs/plugins.md#crdt-documents-replicas-sync-persistence).
 - `authority.answerSync(topic, stateVector, connectionAcceptsCrdtV2(ws))` answers a first
   CRDT sync in the Yjs v2 format when that is shorter, for apps with their own transport.
   A rich text with 5,000 edits went from 659 to 405 KB. For a document that Yjs takes long

@@ -286,6 +286,37 @@ function editBoard({ channel, cards, order, text, mine }, steps, seed = 7) {
 		expect(test.states.map((state) => states.indexOf(state))).not.toContain(-1);
 	});
 
+	it('keeps what one large transaction replaces until the new content is there', async () => {
+		const test = await open({ limits: { maxUpdateBytes: 4000 } });
+		const old = 'old '.repeat(500);
+		test.channel.transact(() => { test.text.insert(0, old); for (let i = 0; i < 100; i++) test.cards.set('c' + i, i); });
+		await test.done();
+		test.states.length = 0;
+		test.channel.transact(() => {
+			test.text.delete(0, old.length);
+			test.text.insert(0, 'new '.repeat(2000));
+			for (let i = 0; i < 100; i++) test.cards.set('c' + i, 'n'.repeat(50));
+		});
+		await test.done();
+		expect(test.refused).toEqual([]);
+		const states = test.states.map((state) => JSON.parse(state));
+		expect(states.length).toBeGreaterThan(3);
+		for (const { cards } of states) expect(Object.keys(cards)).toHaveLength(100);
+		// Others see both texts until the last part.
+		for (const { text } of states.slice(0, -1)) expect(text).toContain(old);
+		expect(states.slice(0, -1).some(({ text }) => text.includes('new '))).toBe(true);
+		expect(states.at(-1).text).toBe('new '.repeat(2000));
+	});
+
+	it('leaves out a transaction when old and new content do not fit beside each other', async () => {
+		const test = await open({ limits: { maxUpdateBytes: 4000, maxDocumentBytes: 30_000 } });
+		for (let i = 0; i < 6; i++) test.text.insert(0, 'o'.repeat(3000));
+		await test.done();
+		test.channel.transact(() => { test.text.delete(0, 18_000); test.text.insert(0, 'n'.repeat(18_000)); });
+		await vi.waitFor(() => expect(test.refused).toEqual(['UPDATE_TOO_LARGE']), 4000);
+		expect(test.view.text).toBe('o'.repeat(18_000));
+	});
+
 	it('leaves the deletes out that the server has', async () => {
 		const old = new Y.Doc();
 		old.getText('text').insert(0, 'ab'.repeat(3000));

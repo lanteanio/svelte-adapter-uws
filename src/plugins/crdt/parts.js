@@ -100,16 +100,18 @@ function halve(struct, room) {
 }
 
 /**
- * Cut an update into several that go in one after the other: first the deletes
- * of what is there already, then the structs in the order of `inOrder`. Only a
- * struct that is too large for a part is cut itself, between two characters or
- * two values.
+ * Cut an update into several that go in one after the other: the structs in
+ * the order of `inOrder`, then the deletes, so that nothing is gone before what
+ * replaces it is there. Only a struct that is too large for a part is cut
+ * itself, between two characters or two values.
  * @param {Uint8Array} update a v1 update
  * @param {number} limit the bytes of a part
  * @param {Deletes} [known] deletes to leave out
- * @returns {Uint8Array[] | null} null when it cannot be cut into parts of this size
+ * @param {number} [room] the bytes that the document has left once all of it is
+ * in. Until then it also holds what the update deletes, a byte or more for each unit.
+ * @returns {Uint8Array[] | null} null when it cannot be cut into parts of this size, or the document has no room for them
  */
-export function cut(update, limit, known = new Map()) {
+export function cut(update, limit, known = new Map(), room = Infinity) {
 	const { structs, ds } = Y.decodeUpdate(update);
 	/** @type {Map<number, Struct[]>} */
 	const byClient = new Map();
@@ -146,14 +148,6 @@ export function cut(update, limit, known = new Map()) {
 		else ranges.push({ clock, len });
 		size += RANGE_BYTES + (ranges === undefined ? CLIENT_BYTES : 0);
 	};
-	/** Calls with each deleted range that is not known and the state of its client before and after the update. */
-	const eachDelete = (/** @type {(client: number, clock: number, end: number, before: number, after: number) => void} */ fn) => {
-		for (const [client, ranges] of without(ds.clients, known)) {
-			const row = byClient.get(client);
-			for (const { clock, len } of ranges) fn(client, clock, clock + len, row?.[0].id.clock ?? Infinity, row ? endOf(row) : 0);
-		}
-	};
-	eachDelete((client, clock, end, before) => addDelete(client, clock, Math.min(end, before) - clock));
 	for (const each of order) {
 		/** @type {Struct | null} */
 		let struct = each;
@@ -177,7 +171,15 @@ export function cut(update, limit, known = new Map()) {
 			struct = rest;
 		}
 	}
-	eachDelete((client, clock, end, before, after) => addDelete(client, Math.max(clock, before), Math.min(end, after) - Math.max(clock, before)));
+	for (const [client, ranges] of without(ds.clients, known)) {
+		const row = byClient.get(client);
+		const before = row ? row[0].id.clock : Infinity, after = row ? endOf(row) : Infinity;
+		for (const { clock, len } of ranges) {
+			addDelete(client, clock, Math.min(clock + len, after) - clock);
+			room -= Math.max(0, Math.min(clock + len, before) - clock);
+		}
+	}
+	if (room < 0) return null;
 	close();
 	return parts;
 }

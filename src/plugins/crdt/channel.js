@@ -531,7 +531,7 @@ export function createCrdtChannel(options) {
 			for (let i = edits.length - 1; i >= 0; i--) {
 				const edit = edits[i];
 				// Nothing of an edit goes up that the document has no room for.
-				const own = fits(edit) || size > maxDocumentBytes ? null : cut(edit, partBytes);
+				const own = fits(edit) ? null : cut(edit, partBytes, undefined, maxDocumentBytes - size);
 				parts.push(...(own?.reverse() ?? [edit]));
 				size -= edit.length;
 			}
