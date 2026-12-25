@@ -337,6 +337,29 @@ function editBoard({ channel, cards, order, text, mine }, steps, seed = 7) {
 		expect(test.view.text).toBe('o'.repeat(18_000));
 	});
 
+	it.each([
+		['a Japanese text', ({ text }) => text.insert(0, '\u65e5'.repeat(6000)), ({ text }) => { text.delete(0, 6000); text.insert(0, '\u672c'.repeat(6000)); }],
+		['a list', ({ order }) => order.insert(0, ...Array(18).fill('o'.repeat(1000))), ({ order }) => { order.delete(0, 18); order.insert(0, ...Array(18).fill('n'.repeat(1000))); }],
+		['a nested text', ({ cards }) => cards.set('page', new Y.Text('\u65e5'.repeat(6000))), ({ cards, text }) => { cards.delete('page'); text.insert(0, 'n'.repeat(18_000)); }]
+	])('counts the bytes of what a transaction replaces: %s', async (_name, fill, replace) => {
+		const test = await open({ limits: { maxUpdateBytes: 4000, maxDocumentBytes: 30_000 } });
+		fill(test);
+		await test.done();
+		const old = JSON.stringify(test.view);
+		test.channel.transact(() => replace(test));
+		await vi.waitFor(() => expect(test.refused).toEqual(['UPDATE_TOO_LARGE']), 4000);
+		expect(JSON.stringify(test.view)).toBe(old);
+	});
+
+	it('replaces a text of short pieces, and one after the other, when there is room', async () => {
+		const test = await open({ limits: { maxUpdateBytes: 4000, maxDocumentBytes: 30_000 } });
+		for (let i = 0; i < 200; i++) test.text.insert(0, 'o'.repeat(60));
+		await test.done();
+		for (const value of 'ab') test.channel.transact(() => { test.text.delete(0, test.text.length); test.text.insert(0, value.repeat(12_000)); });
+		await test.done();
+		expect(test.refused).toEqual([]);
+	});
+
 	it('leaves the deletes out that the server has', async () => {
 		const old = new Y.Doc();
 		old.getText('text').insert(0, 'ab'.repeat(3000));

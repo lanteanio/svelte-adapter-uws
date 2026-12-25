@@ -67,10 +67,27 @@ export function lacks(update, clocks, known) {
 }
 
 /** @param {Struct} struct */
-function sizeOf(struct) {
+export function sizeOf(struct) {
 	const encoder = new Y.UpdateEncoderV1();
 	struct.write(encoder, 0);
 	return encoder.toUint8Array().length;
+}
+
+/** The bytes that a document loses when an item is deleted: its content, its place stays. @param {Y.Item} item */
+export function contentBytes({ content }) {
+	const { str } = /** @type {any} */ (content);
+	if (str === undefined) {
+		const encoder = new Y.UpdateEncoderV1();
+		content.write(encoder, 0);
+		return encoder.toUint8Array().length;
+	}
+	// One key press deletes one character: no encoder for that.
+	let bytes = 0;
+	for (let i = 0; i < str.length; i++) {
+		const unit = str.charCodeAt(i);
+		bytes += unit < 0x80 ? 1 : unit < 0x800 || (unit >= 0xd800 && unit < 0xe000) ? 2 : 3;
+	}
+	return bytes;
 }
 
 /** @param {Struct[]} row the structs of one client, without a gap */
@@ -107,11 +124,9 @@ function halve(struct, room) {
  * @param {Uint8Array} update a v1 update
  * @param {number} limit the bytes of a part
  * @param {Deletes} [known] deletes to leave out
- * @param {number} [room] the bytes that the document has left once all of it is
- * in. Until then it also holds what the update deletes, a byte or more for each unit.
- * @returns {Uint8Array[] | null} null when it cannot be cut into parts of this size, or the document has no room for them
+ * @returns {Uint8Array[] | null} null when it cannot be cut into parts of this size
  */
-export function cut(update, limit, known = new Map(), room = Infinity) {
+export function cut(update, limit, known = new Map()) {
 	const { structs, ds } = Y.decodeUpdate(update);
 	/** @type {Map<number, Struct[]>} */
 	const byClient = new Map();
@@ -173,13 +188,9 @@ export function cut(update, limit, known = new Map(), room = Infinity) {
 	}
 	for (const [client, ranges] of without(ds.clients, known)) {
 		const row = byClient.get(client);
-		const before = row ? row[0].id.clock : Infinity, after = row ? endOf(row) : Infinity;
-		for (const { clock, len } of ranges) {
-			addDelete(client, clock, Math.min(clock + len, after) - clock);
-			room -= Math.max(0, Math.min(clock + len, before) - clock);
-		}
+		const after = row ? endOf(row) : Infinity;
+		for (const { clock, len } of ranges) addDelete(client, clock, Math.min(clock + len, after) - clock);
 	}
-	if (room < 0) return null;
 	close();
 	return parts;
 }
