@@ -97,6 +97,30 @@ describe.each(surfaces('groupclient', handler))('group() on %s', (_name, boot) =
 		await delivers('asked', page, 'back');
 	});
 
+	it('sends a page that keeps subscribing one member list per cooldown', async () => {
+		const { WebSocket } = await import('ws');
+		const socket = new WebSocket(server.wsUrl), frames = [];
+		socket.on('message', (raw) => frames.push(JSON.parse(raw.toString())));
+		await new Promise((resolve, reject) => { socket.on('open', resolve); socket.on('error', reject); });
+		const send = (type, ref) => socket.send(JSON.stringify({ type, topic: '__group:asked', ref }));
+		const lists = () => frames.filter((frame) => frame.topic === '__group:asked' && frame.event === 'members').length;
+		const allowed = () => 2 + Math.ceil((performance.now() - started) / 250);
+		const started = performance.now();
+		try {
+			send('subscribe', 0);
+			await expect.poll(lists).toBe(1);
+			for (let ref = 1; ref <= 300; ref++) send('subscribe', ref);
+			await expect.poll(lists, { timeout: 3000 }).toBeGreaterThan(1);
+			for (let ref = 301; ref <= 600; ref++) { send('unsubscribe'); send('subscribe', ref); }
+			await expect.poll(() => frames.some((frame) => frame.type === 'subscribed' && frame.ref === 600), { timeout: 3000 }).toBe(true);
+			expect(lists()).toBeLessThanOrEqual(allowed());
+			expect(state.asked.count()).toBe(1);
+		} finally {
+			socket.close();
+		}
+		await expect.poll(() => state.asked.count()).toBe(0);
+	});
+
 	it('reports a refused join and stays empty', async () => {
 		state.admit = false;
 		const page = mount('asked');

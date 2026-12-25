@@ -2423,7 +2423,9 @@ The client store exposes two reactive values: the main store for events (`$lobby
 
 The first reader of `group('lobby')` subscribes to `__group:lobby`, which joins the group through the `subscribe` hook, and a reconnect joins again. When the last reader goes away, the client unsubscribes and the `unsubscribe` hook leaves the group. A refused join appears in the `denials` store.
 
-A group your server code joins itself, with `lobby.join(ws, platform)` in `open` or in the hook for another topic, stays joined until your code calls `lobby.leave()` or the connection closes: components can mount and unmount `group('lobby')` freely, and no refusal is reported for it. This also holds when the page was in the group first: your join takes the membership over. Pass a role to change the one the member has: `onJoin` decides, the member keeps its place, and the others see a `leave` and a `join`. Let your `subscribe` hook call `lobby.hooks.subscribe` for the group topic there too: it sends the member list again to a component that mounts later.
+A group your server code joins itself, with `lobby.join(ws, platform)` in `open` or in the hook for another topic, stays joined until your code calls `lobby.leave()` or the connection closes: components can mount and unmount `group('lobby')` freely, and no refusal is reported for it. This also holds when the page was in the group first: your join takes the membership over. Pass a role to change the one the member has: `onJoin` decides, the member keeps its place, and the others see a `leave` and a `join`. Let your `subscribe` hook call `lobby.hooks.subscribe` for the group topic there too: it sends the member list again to a component that mounts later. Return what it returns.
+
+A page that subscribes to the group again within 250 ms of its last join or member list gets the answer and the list when that time is over, and nobody hears of the join when it unsubscribes first. This keeps one client from filling the server with member lists. The first subscribe is never held back, and neither is a direct `lobby.join()`, so prefer `onJoin` and the ready-made hook to a join in a hook of your own.
 
 #### Server API
 

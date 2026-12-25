@@ -10,7 +10,7 @@ export const SNAPSHOT_RATE_LIMIT_KEYS = new Set(['cooldownMs', 'burst', 'refillP
  * Serve the first request immediately and keep one trailing request per topic.
  * The caller waits inside the normal subscription check, so revoking the room or
  * its tap cancels the wait.
- * @param {'cursor' | 'presence'} label - also names the tap, `__{label}:{topic}`
+ * @param {'cursor' | 'presence' | 'group'} label - also names the tap, `__{label}:{topic}`
  * @param {boolean | { cooldownMs?: number, burst?: number, refillPerSec?: number }} [option]
  * @param {string} [second] - the prefix that tells a second kind of request for a
  * room from the first. Revoking the room cancels both.

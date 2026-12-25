@@ -19,6 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   presence room in turn. `snapshotRateLimit` now also paces the joins of
   `presence.hooks.subscribe`: a second join of a topic within 250 ms
   [waits for that time](./docs/plugins.md#repeated-joins).
+- The groups plugin does the same for a client that keeps subscribing to a
+  group: it gets the member list, and the members hear of its joins, at most
+  every 250 ms. A `subscribe` hook that calls `group.hooks.subscribe` has to
+  return its result, which can now be a promise.
 - Every way to publish now reaches exactly the connections that are on the
   topic, however they joined or left it, on all three servers.
   See [the socket methods](./docs/hooks.md).
