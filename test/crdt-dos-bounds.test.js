@@ -1509,6 +1509,45 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 			}
 		});
 
+		it.each([
+			['keeps the old title while 1,024 others wait and the new one finds no place', 1024],
+			['lets the new title wait while there is a place', 1023]
+		])('%s', async (_, waiting) => {
+			const auth = createCrdtAuthority();
+			await auth.acquire('t');
+			const seen = () => { const doc = new Y.Doc(); Y.applyUpdate(doc, auth.diff('t')); return [doc.getMap('list').get('title'), doc.getArray('done').toArray()]; };
+			try {
+				const owner = new Y.Doc();
+				const rename = (title) => captureUpdate(owner, () => owner.getMap('list').set('title', title));
+				auth.admitUpdate('t', rename('Groceries'));
+				auth.admitUpdate('t', captureUpdate(owner, () => owner.getArray('done').push(['milk', 'eggs'])));
+				expect(auth.admitUpdate('t', row(waiting, 5))).toMatchObject({ applied: true });
+				const before = auth.diff('t');
+				// The first of two edits is late. The second one renames the list and
+				// clears it, so it brings one item that has to wait and two deletes.
+				const late = captureUpdate(owner, () => owner.getArray('done').push(['bread']));
+				const early = captureUpdate(owner, () => { owner.getMap('list').set('title', 'Party'); owner.getArray('done').delete(0, 2); });
+				const answer = auth.admitUpdate('t', early);
+				if (waiting === 1024) {
+					expect(answer).toMatchObject({ ok: false, applied: false, code: 'UPDATE_TOO_COMPLEX', limit: 1024, actual: 1025 });
+					expect(auth.diff('t')).toEqual(before);
+					expect(seen()).toEqual(['Groceries', ['milk', 'eggs']]);
+				} else {
+					expect(answer).toMatchObject({ ok: true, applied: true });
+				}
+				// An update that only deletes has nothing to wait for.
+				const other = new Y.Doc();
+				Y.applyUpdate(other, before);
+				expect(auth.admitUpdate('t', captureUpdate(other, () => other.getArray('done').delete(1, 1)))).toMatchObject({ ok: true });
+				expect(seen()[1]).not.toContain('eggs');
+				expect(auth.admitUpdate('t', late)).toMatchObject({ applied: true });
+				if (waiting === 1024) expect(auth.admitUpdate('t', Y.encodeStateAsUpdate(owner, auth.stateVector('t')))).toMatchObject({ applied: true });
+				expect(seen()).toEqual(['Party', ['bread']]);
+			} finally {
+				auth.destroy();
+			}
+		});
+
 		it('refuses what waits past 1,024 of them, but takes what fits in the same update', async () => {
 			const auth = createCrdtAuthority();
 			await auth.acquire('t');

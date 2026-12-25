@@ -3891,7 +3891,10 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 	const tooMany = waits > waitedBefore && waits > (limits?.maxWaitingStructs ?? Infinity);
 	if (tooMany || waitingCopies > maxCopies) {
 		// What fits is taken. The editor uploads the others again with its next sync.
-		if (held !== null && (pass1.integrated || released !== null || numDeleteRanges > 0)) return { ...INVALID_UPDATE_ANALYSIS, contradicted: held };
+		// When only deletes are left they stay out too: they mostly remove what the
+		// refused content replaces, and `applied` would hide that it is missing.
+		const addsSome = pass1.integrated || released !== null;
+		if (held !== null && addsSome) return { ...INVALID_UPDATE_ANALYSIS, contradicted: held };
 		if (!tooMany) return tooManyCopies(waitingCopies, maxCopies);
 		return { ...INVALID_UPDATE_ANALYSIS, refusalCode: 'UPDATE_TOO_COMPLEX', limit: limits.maxWaitingStructs, actual: waits };
 	}
