@@ -313,6 +313,7 @@ class RequestBody {
 		this.pauseTask = null;
 		this.pauseTimer = null;
 		this.held = null;        // over TLS: what the read under way has brought
+		this.begin = null;       // over TLS: starts the app
 		this.stream = new ReadableStream(this, BODY_STRATEGY);
 	}
 
@@ -335,31 +336,43 @@ class RequestBody {
 
 	// uWS hands out a large TLS read in parts, and a write on any connection in
 	// between makes it drop the parts still to come. So the app, which may answer
-	// a chunk at once, sees the body after the read. Chunks the app does not get
-	// and a small body that arrived whole need no wait.
+	// a chunk at once, sees the body after the read, or with its last chunk: no
+	// part of it can be dropped then, and a request behind it in the same read
+	// finds the answer written. Chunks the app does not get need no wait, and it
+	// gets a small body of known length only as a whole.
 	afterRead(chunk, isLast) {
-		const length = chunk.byteLength;
-		if (this.held === null) {
-			if (this.settled || this.refused || length > this.limit - this.size || (isLast && this.size === 0 && length <= SMALL_BODY_THRESHOLD)) {
-				this.onData(chunk, isLast);
-				return;
-			}
-			this.held = { bytes: 0, chunks: [] };
-			setImmediateTimer(() => this.flushHeld());
-		} else if (length > this.limit - this.size - this.held.bytes) {
+		const held = this.held?.bytes ?? 0;
+		if (isLast || this.buf !== null || this.settled || this.refused || chunk.byteLength > this.limit - this.size - held) {
 			this.flushHeld();
 			this.onData(chunk, isLast);
+			if (isLast) this.begin?.();
 			return;
 		}
-		this.held.bytes += length;
-		this.held.chunks.push([chunk.slice(0), isLast]);
+		if (this.held === null) {
+			this.held = { bytes: 0, chunks: [] };
+			setImmediateTimer(() => this.flushHeld());
+			// Behind the flush and what the app reads of it, but in front of the
+			// next read, which would be held on top of a full queue.
+			this.pauseTask ??= setImmediateTimer(() => this.pauseAfterRead());
+		}
+		this.held.bytes += chunk.byteLength;
+		this.held.chunks.push(chunk.slice(0));
 	}
 
 	flushHeld() {
 		if (this.held === null) return;
 		const { chunks } = this.held;
 		this.held = null;
-		for (const [chunk, isLast] of chunks) this.onData(chunk, isLast, true);
+		for (const chunk of chunks) this.onData(chunk, false, true);
+	}
+
+	// The read that brought the head may hold more of the body, so the app starts
+	// after it, or once the body is complete.
+	appMayStart() {
+		return new Promise((resolve) => {
+			this.begin = resolve;
+			setImmediateTimer(resolve);
+		});
 	}
 
 	pull() { this.resume(); }
@@ -769,9 +782,7 @@ async function handleSSRTraced(res, method, url, headers, remoteAddress, state, 
 				contentLengthHint = cl;
 			}
 			body = readBody(res, bodyLimit, state, contentLengthHint);
-			// The read that brought the head may hold more of the body, so the app
-			// starts after it (see afterRead).
-			if (is_tls && !(contentLengthHint <= SMALL_BODY_THRESHOLD)) await new Promise((resolve) => setImmediateTimer(resolve));
+			if (is_tls && !(contentLengthHint <= SMALL_BODY_THRESHOLD)) await state.body?.appMayStart();
 		} else if (method !== 'GET' && method !== 'HEAD') {
 			// A form post without fields has all of its body already: a
 			// disconnect from here on leaves its signal alone, as it does once
