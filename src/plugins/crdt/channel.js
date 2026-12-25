@@ -57,13 +57,13 @@
 
 import * as Y from 'yjs';
 import { restoreSnapshot, detachTypeTree } from './rollback.js';
-import { orderedPieces } from './order.js';
 import { cut, lacks, pack } from './parts.js';
+import { applySyncAnswer } from './sync.js';
 import { on, status, bindIngress, registerWireCodec } from '../../client.js';
 import { formatDiagnostic } from '../../client-diagnostic.js';
 import { randomU32, setTimer, clearTimer } from '../../client-runtime.js';
 import { onCrdtFrame, CRDT_TOPIC_PREFIX } from './client.js';
-import { CRDT_INGRESS_KIND, CRDT_INGRESS_SCHEMA_VERSION, CRDT_SYNC_V2_CAPABILITY, deletionsId, encodeCrdtIngressUpdate } from './decode.js';
+import { CRDT_INGRESS_KIND, CRDT_INGRESS_SCHEMA_VERSION, CRDT_SYNC_V2_CAPABILITY, deletionsId, encodeCrdtIngressUpdate, toBytes } from './decode.js';
 
 import { readPluginOptions, assertBooleanOption, assertTimerCeiling } from '../_shared/options.js';
 
@@ -139,25 +139,6 @@ function unpackRangeAnchor(bytes) {
 	const startLen = (bytes[0] | (bytes[1] << 8) | (bytes[2] << 16) | (bytes[3] << 24)) >>> 0;
 	if (4 + startLen > bytes.length) return null;
 	return { start: bytes.subarray(4, 4 + startLen), end: bytes.subarray(4 + startLen) };
-}
-
-/**
- * Normalize opaque CRDT bytes: a Uint8Array (native) or the JSON `number[]`
- * form. Returns null for anything else so a malformed payload drops instead
- * of corrupting the replica.
- * @param {any} bytes
- * @returns {Uint8Array | null}
- */
-function toBytes(bytes) {
-	if (bytes instanceof Uint8Array) return bytes;
-	if (!Array.isArray(bytes)) return null;
-	const out = new Uint8Array(bytes.length);
-	for (let i = 0; i < bytes.length; i++) {
-		const b = bytes[i];
-		if (typeof b !== 'number' || !Number.isInteger(b) || b < 0 || b > 255) return null;
-		out[i] = b;
-	}
-	return out;
 }
 
 /** @param {Uint8Array} a @param {Uint8Array | null} b */
@@ -398,7 +379,6 @@ export function createCrdtChannel(options) {
 
 	/**
 	 * Apply remote bytes; a malformed update drops without corrupting the doc.
-	 * `apply` reads their update format.
 	 */
 	function applyRemote(u8, apply = Y.applyUpdate) {
 		if (u8.length === 0) return; // an empty diff carries nothing
@@ -724,17 +704,8 @@ export function createCrdtChannel(options) {
 					bindTap();
 					if (destroyed) return;
 				}
-				let apply = reply.format === 2 ? Y.applyUpdateV2 : Y.applyUpdate;
-				// The server found that Yjs takes long to build this document from
-				// one update, and less long from the pieces up to this state
-				// vector. Only a server can tell: it counts both.
-				const upTo = reply.format === 2 ? null : toBytes(reply.pieces);
-				const pieces = diff && upTo && orderedPieces(diff, upTo);
-				if (pieces) {
-					apply = (to, _diff, origin) => {
-						Y.transact(to, () => { for (const piece of pieces) Y.applyUpdate(to, piece, origin); }, origin, false);
-					};
-				}
+				const answer = { diff, format: reply.format, pieces: reply.pieces };
+				const apply = (to, _diff, origin) => applySyncAnswer(to, answer, origin);
 				let before = new Set();
 				// Frames that wait or are buffered can be from a server that has lost
 				// them since.

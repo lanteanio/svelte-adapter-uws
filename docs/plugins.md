@@ -1891,7 +1891,7 @@ rng.reseed(42); // the next draw is spawnX again
 
 ### CRDT documents (replicas, sync, persistence)
 
-The building blocks for conflict-free shared documents: every participant holds a local replica, concurrent edits merge to the same value everywhere without a transform step, and reconnect/offline recovery is one idempotent state-vector exchange. The high-level surface lives in [svelte-realtime](https://github.com/lanteanio/svelte-realtime)'s `live.doc()` / `live.map()` / `live.array()`; the adapter ships the primitives for apps composing their own wire. Built on [yjs](https://github.com/yjs/yjs) (a regular dependency, loaded only when these subpaths are imported); Yjs types never appear on the public surface - documents are opaque bytes to everything but these two modules.
+The building blocks for conflict-free shared documents: every participant holds a local replica, concurrent edits merge to the same value everywhere without a transform step, and reconnect/offline recovery is one idempotent state-vector exchange. The high-level surface lives in [svelte-realtime](https://github.com/lanteanio/svelte-realtime)'s `live.doc()` / `live.map()` / `live.array()`; the adapter ships the primitives for apps composing their own wire. Built on [yjs](https://github.com/yjs/yjs) (a regular dependency, loaded only when these subpaths are imported); Only [`applySyncAnswer`](#sync-answers-for-a-document-of-your-own) takes a Yjs document. To everything else on the public surface documents are opaque bytes.
 
 ```js
 // Server: the per-topic authoritative replica set + the persistence schedule.
@@ -1954,6 +1954,22 @@ authority.destroy();
 `answerSync` sends the whole document in the Yjs v2 update format, `format: 2`, when the client reads it and it is shorter. That is what a first load gets, and an answer that takes back rejected edits. In our measurements a rich text of 300 paragraphs with 5,000 edits went from 659 to 405 KB, sent as base64 in JSON, a board of 200 cards after 5,000 moves from 81 to 62 KB, and a list of 1,000 objects stayed at 105 KB. Every other answer is v1, `format: 1`: a document in which edits wait for others, or with a value in an embed or a format that v2 would change (a key `__proto__`, half of a surrogate pair), and all that an open document still lacks. Live edits and uploads are v1 as well, because one typed character takes 38 bytes instead of 31 on the wire in v2. `authority.diff(topic, stateVector)` always gives v1. Send `format` and `sv` along with `diff`: the channel refuses bytes that do not fit `format`, stays `degraded` and asks again.
 
 Yjs can take seconds to build a large document from one update when many people wrote at the same places. For such a document `answerSync` adds `pieces` to a first load in v1, and the channel builds the document from several updates, in an order that takes a fraction of the time. Send `pieces` along as well. A client that does not know the field ends with the same document.
+
+#### Sync answers for a document of your own
+
+An application that keeps its own `Y.Doc` instead of a channel, in the browser or on the server, brings the answer into it with `applySyncAnswer`:
+
+```js
+import * as Y from "yjs";
+import { applySyncAnswer } from "svelte-adapter-uws/plugins/crdt/sync";
+
+const doc = new Y.Doc();
+applySyncAnswer(doc, reply, "server"); // like Y.applyUpdate, the last argument is the origin
+```
+
+It reads `diff` in the `format` of the answer and builds the document from `pieces` where the answer has them, all in one transaction. The bytes can be a `Uint8Array` or the array of numbers that JSON makes of them. An answer without `diff` changes nothing. The document has to come from the yjs that the adapter uses, so the function throws when two versions of yjs are installed and `doc` is from the other one.
+
+#### The client channel
 
 ```js
 // Client: the channel owns the local replica and the recovery loop.

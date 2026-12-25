@@ -1,12 +1,22 @@
 // The update format of a sync answer: Yjs v2 for a client that reads it, v1
 // for every other one, with the same document either way.
 
+import { createRequire } from 'node:module';
 import { expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
 import { connectRealClient, REAL_BOOT_BUDGET_MS } from './helpers/real-runtime.js';
 import { serverSurfaces } from './helpers/server-surfaces.js';
 import { createCrdtAuthority } from '../src/plugins/crdt/replica.js';
 import { connectionAcceptsCrdtV2, createCrdtWireCodec, CRDT_TOPIC_PREFIX } from '../src/plugins/crdt/server.js';
+import { applySyncAnswer } from '../src/plugins/crdt/sync.js';
+
+/** What Yjs compares while this is counting: it puts every item it passes into two sets. */
+const add = Set.prototype.add;
+const itemsOf = [Y.Item];
+let compared = 0;
+function count(on) {
+	Set.prototype.add = on ? function (value) { if (itemsOf.some((Item) => value instanceof Item)) compared++; return add.call(this, value); } : add;
+}
 
 /** A replica of `bytes`, with the waiting structs and deletes of its store. */
 function read(bytes, apply, start = undefined) {
@@ -272,6 +282,55 @@ it('says nothing about pieces while something waits', async () => {
 	authority.destroy();
 });
 
+it.each([
+	['a short document', 1, () => { const doc = new Y.Doc(); doc.getMap('m').set('a', 1); return doc; }],
+	['a text with many edits', 2, () => { const doc = new Y.Doc(); for (let i = 0; i < 300; i++) doc.getText('text').insert(i % 7, 'xy'); return doc; }],
+	['a document that takes long', 1, () => { const book = guestbook(); for (let i = 0; i < 30; i++) book.getArray('a').delete(i * 90); return book; }]
+])('brings the answer for %s into a document of the application', async (name, format, make) => {
+	const source = make();
+	const authority = await authorityWith(Y.encodeStateAsUpdate(source), { gc: false });
+	const answer = authority.answerSync('doc', [0], true);
+	expect(answer.format).toBe(format);
+	expect('pieces' in answer).toBe(name === 'a document that takes long');
+	// As it is, and as JSON over a transport of the application, among other fields.
+	const wire = JSON.parse(JSON.stringify({ topic: 'doc', ...answer, diff: [...answer.diff], ...(answer.pieces && { pieces: [...answer.pieces] }) }));
+	for (const reply of [answer, wire]) {
+		const doc = new Y.Doc();
+		const origins = [];
+		doc.on('afterTransaction', (transaction) => { origins.push([transaction.origin, transaction.local]); });
+		compared = 0;
+		count(true);
+		try { applySyncAnswer(doc, reply, 'server'); } finally { count(false); }
+		expect(compared / 2).toBeLessThan(100_000);
+		expect(origins).toEqual([['server', false]]);
+		expect(Buffer.from(Y.encodeStateAsUpdate(doc))).toEqual(read(authority.diff('doc'), Y.applyUpdate));
+		// Once more, onto what is there already, and an edit on top.
+		doc.getText('text').insert(0, 'mine');
+		const before = Y.encodeStateAsUpdate(doc);
+		applySyncAnswer(doc, reply);
+		expect(Buffer.from(Y.encodeStateAsUpdate(doc))).toEqual(Buffer.from(before));
+	}
+	authority.destroy();
+});
+
+it('changes nothing without a diff, and refuses what it cannot apply', () => {
+	const doc = new Y.Doc();
+	const changed = vi.fn();
+	doc.on('afterTransaction', changed);
+	for (const diff of [undefined, null, new Uint8Array(0), []]) applySyncAnswer(doc, { format: 1, diff });
+	expect(changed).not.toHaveBeenCalled();
+	for (const diff of ['AAA=', [256], {}]) expect(() => applySyncAnswer(doc, { diff })).toThrow('diff must be a Uint8Array or an array of bytes');
+	expect(() => applySyncAnswer(doc, { diff: Uint8Array.of(9, 9) })).toThrow();
+	// A second copy of yjs, as two versions in one installation are.
+	const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+	const other = createRequire(import.meta.url)('yjs');
+	expect(log).toHaveBeenCalledWith(expect.stringContaining('Yjs was already imported'));
+	log.mockRestore();
+	const foreign = new other.Doc();
+	expect(() => applySyncAnswer(foreign, { diff: Y.encodeStateAsUpdate(doc) })).toThrow('npm ls yjs');
+	expect(foreign.store.clients.size).toBe(0);
+});
+
 it.each(serverSurfaces)('lets a channel build a document that takes Yjs long in pieces on %s', async (_surface, boot) => {
 	const server = await boot({ subscribe() {} });
 	const { platform } = server;
@@ -281,11 +340,7 @@ it.each(serverSurfaces)('lets a channel build a document that takes Yjs long in 
 	for (let i = 0; i < 30; i++) book.getArray('a').delete(i * 90);
 	const authority = await authorityWith(Y.encodeStateAsUpdate(book), { gc: false });
 	const topic = CRDT_TOPIC_PREFIX + 'doc';
-	/** What Yjs compares while this is counting: it puts every item it passes into two sets. */
-	const add = Set.prototype.add;
-	let compared = 0;
-	const itemsOf = [Y.Item];
-	const count = (on) => { Set.prototype.add = on ? function (value) { if (itemsOf.some((Item) => value instanceof Item)) compared++; return add.call(this, value); } : add; };
+	compared = 0;
 	count(true);
 	Y.applyUpdate(new Y.Doc(), authority.diff('doc', [0]));
 	count(false);
