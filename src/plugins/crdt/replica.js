@@ -4247,7 +4247,9 @@ export function createCrdtAuthority(options = {}) {
 	// with the default one.
 	const maxBuildComparisons = Math.max(maxSamePositionInserts, DEFAULT_MAX_SAME_POSITION_INSERTS) * 64 * LOAD_COMPARISON_UPDATES;
 	const orderedBuildAt = maxBuildComparisons / ORDERED_BUILD_SHARE;
-	// The whole document from another instance, for a replica that holds nothing.
+	// The whole document from another instance, for a replica that holds nothing:
+	// first to see whether Yjs takes long for it as one update, then for the limit.
+	const clusterOrderLimits = Object.freeze({ ...clusterLimits, maxBuildComparisons: orderedBuildAt });
 	const clusterBuildLimits = Object.freeze({ ...clusterLimits, maxBuildComparisons });
 	let destroyed = false;
 
@@ -5132,7 +5134,7 @@ export function createCrdtAuthority(options = {}) {
 		// replica without content builds its document from is counted like one.
 		const blank = source === 'cluster' && rec.doc.store.clients.size === 0 &&
 			rec.doc.store.pendingStructs === null && rec.doc.store.pendingDs === null;
-		const limits = source === 'client' ? clientLimits : blank ? clusterBuildLimits : clusterLimits;
+		const limits = source === 'client' ? clientLimits : blank ? clusterOrderLimits : clusterLimits;
 		if (blank && refusedBuilds.size > 0) {
 			const refusedAt = refusedBuilds.get(buildKey(maxBuildComparisons, u8));
 			if (refusedAt !== undefined) {
@@ -5147,7 +5149,35 @@ export function createCrdtAuthority(options = {}) {
 		if (minGrowthBytes > 0) {
 			analysis = textInsertAnalysis(minGrowthBytes);
 		} else {
-			const repaired = analyzeAndRepair(u8, rec.doc, limits, rec.knownRootTypes, source === 'cluster');
+			let repaired = analyzeAndRepair(u8, rec.doc, limits, rec.knownRootTypes, source === 'cluster');
+			if (blank && repaired.analysis.refusalCode === 'UPDATE_TOO_COMPLEX') {
+				// As at a load: in pieces if that is shorter, and the limit for
+				// the order of Yjs if it is not.
+				const uncounted = analyzeAndRepair(u8, rec.doc, clusterLimits, rec.knownRootTypes, true);
+				const { valid, noop, createsPending, extraDeletes, newRoots } = uncounted.analysis;
+				const built = valid && !noop && !createsPending && !extraDeletes ? buildInOrder(uncounted.bytes, rec.doc.clientID) : null;
+				if (built !== null) {
+					const next = measureDocument(built);
+					if (next.totalBytes > maxDocumentBytes) {
+						try { built.destroy(); } catch { /* ignore */ }
+						return {
+							ok: false, applied: false, bytes: null, code: 'DOCUMENT_TOO_LARGE',
+							limit: maxDocumentBytes, actual: next.totalBytes, documentBytes: reportedBytes
+						};
+					}
+					const empty = rec.doc;
+					rec.doc = built;
+					try { empty.destroy(); } catch { /* ignore */ }
+					rec.encodedBytes = next.encodedBytes;
+					rec.docBytes = next.totalBytes;
+					rec.docBytesBound = next.totalBytes;
+					rec.docBytesExact = true;
+					rec.pendingBaseBytesBound = null;
+					recordAdmission(topic, rec, next.encoded, newRoots);
+					return { ok: true, applied: true, bytes: uncounted.bytes, code: null, documentBytes: next.totalBytes };
+				}
+				repaired = analyzeAndRepair(u8, rec.doc, clusterBuildLimits, rec.knownRootTypes, true);
+			}
 			({ analysis } = repaired);
 			u8 = analysis.extraDeletes ? withDeletes(repaired.bytes, analysis.extraDeletes) : repaired.bytes;
 		}

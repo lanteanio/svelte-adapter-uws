@@ -20,9 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   each open in 0.3 s in place of more than two. If that order takes more than
   16,777,216 comparisons as well, which is 1,024 times what a client update
   gets by default, `persist.load` is rejected with `CrdtAuthorityError`
-  `UPDATE_TOO_COMPLEX`. The whole document from another instance for a replica
-  that holds nothing is still built as one update and refused past the same
-  limit. A refused document is remembered by a digest of its bytes, so asking
+  `UPDATE_TOO_COMPLEX`, and so is the whole document from another instance for
+  a replica that holds nothing. A refused document is remembered by a digest of its bytes, so asking
   for it again costs nothing. Such a document has to be replaced, or opened
   with a larger `maxSamePositionInserts`; a smaller one does not lower the
   limit. A server that held a slow document built all of it again as one

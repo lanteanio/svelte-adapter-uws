@@ -1682,14 +1682,26 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 			}
 		});
 
-		it('counts the document of another instance when a replica without content builds it', async () => {
+		it('builds the document of another instance for a replica without content in the same way', async () => {
+			// 18 million comparisons as one update, a few thousand in pieces.
 			const stored = await storedAfter([fan(3010), chain(6010)]);
 			const auth = createCrdtAuthority();
 			await auth.acquire('blank');
-			expect(auth.admitUpdate('blank', stored, { source: 'cluster' })).toMatchObject({
+			const taken = auth.admitUpdate('blank', stored, { source: 'cluster' });
+			expect(taken).toMatchObject({ ok: true, applied: true, code: null, documentBytes: stored.length });
+			expect(Buffer.compare(taken.bytes, stored)).toBe(0);
+			expect(Buffer.compare(auth.diff('blank'), stored)).toBe(0);
+			// It goes on as any other replica.
+			expect(auth.admitUpdate('blank', box(0)).applied).toBe(true);
+			expect(auth.admitUpdate('blank', stored, { source: 'cluster' })).toMatchObject({ ok: true, applied: false, code: 'DUPLICATE' });
+			// One that is too slow in every order is refused, and counted by itself:
+			// other bytes than the stored document that was refused above.
+			const other = Y.mergeUpdates([costly, rawUpdate((v, o) => { [1, 1, 79, 0].forEach(v); o.push(4, 1, 1, 121, 1, 120); v(0); })]);
+			await auth.acquire('slow');
+			expect(auth.admitUpdate('slow', other, { source: 'cluster' })).toMatchObject({
 				ok: false, applied: false, code: 'UPDATE_TOO_COMPLEX', limit: LIMIT
 			});
-			expect(auth.diff('blank')).toEqual(new Uint8Array([0, 0]));
+			expect(auth.diff('slow')).toEqual(new Uint8Array([0, 0]));
 			auth.destroy();
 		}, 60_000);
 

@@ -235,12 +235,11 @@ export interface CrdtAuthorityOptions {
 	 * one update is built in pieces, in an order that follows how it was made.
 	 * One that would take more than 16,777,216 comparisons in that order and
 	 * as one update is refused with `UPDATE_TOO_COMPLEX`: by `persist.load`,
-	 * and for a client update that makes the authority build the document it
-	 * holds once more, such as one that replaces a nested container. From
-	 * another instance, when the replica holds nothing, only the build as one
-	 * update counts. The limit is 1,024 times what a client update gets by
-	 * default. A larger value here raises it in proportion, a smaller one does
-	 * not lower it.
+	 * from another instance when the replica holds nothing, and for a client
+	 * update that makes the authority build the document it holds once more,
+	 * such as one that replaces a nested container. The limit is 1,024 times
+	 * what a client update gets by default. A larger value here raises it in
+	 * proportion, a smaller one does not lower it.
 	 */
 	maxSamePositionInserts?: number;
 	/**
