@@ -29,7 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A client can no longer keep the server busy by leaving and joining a large
   presence room in turn. `snapshotRateLimit` now also paces the joins of
   `presence.hooks.subscribe`: a second join of a topic within 250 ms
-  [waits for that time](./docs/plugins.md#repeated-joins).
+  [waits for that time](./docs/plugins.md#repeated-joins), and the fields that
+  are set for it meanwhile wait with it.
 - The groups plugin does the same for a client that keeps subscribing to a
   group: it gets the member list, and the members hear of its joins, at most
   every 250 ms. A `subscribe` hook that calls `group.hooks.subscribe` has to
@@ -76,7 +77,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   an answer, at most once a minute. See the
   [migration guide](./docs/migrations/0.5-to-0.6.md#check-what-your-upgrade-hook-returns).
 - **BREAKING** `createSession` from `svelte-adapter-uws/plugins/session` now throws
-  at startup when `CLUSTER_WORKERS` has several workers serve requests. Each of
+  when `CLUSTER_WORKERS` has several workers serve requests. Each of
   them kept its own sessions, so a sign-out removed the session on one worker and
   the old token went on working on the others. Use `createDistributedSession` from
   svelte-adapter-uws-extensions, or pass `perWorker: true` for a cache in front of
@@ -302,6 +303,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   manual refresh. A custom server that sends `welcome` to the bundled client
   must include `"wireRevision":1`, also in tests.
 
+- `pendingSubscribe(ws, topic, land, { inHook, runsHook })` has two options for plugins with
+  a function that an application may call in its `subscribe` hook, like `cursors.attach`.
+  See [plugins](./docs/plugins.md).
 - `afterServerGrant(ws, topic, serve, tap?)` from `svelte-adapter-uws/subscriptions`
   answers a client request once a `platform.subscribe` that is still running for the topic
   has its outcome. It drops the request when the socket closes or unsubscribes from `tap`.
@@ -719,6 +723,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `denials` and the browser console no longer report the refusal of a subscribe that
+  the page released before the answer came. A visitor who left a room and came back
+  while the first request still waited was shown an error, although they got in.
 - A `subscribe` hook may call `cursors.attach()` for the topic it is deciding.
   `attach` runs that hook to check the topic, so the hook ran itself about 2,000
   times for one subscribe, filled the log and refused the topic with
@@ -1077,9 +1084,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   topic that the subscribe hook admitted and the adapter refused for capacity.
 - A user who leaves a topic while an async `subscribe` hook is still checking it, or
   is removed from it with `platform.unsubscribe`, no longer stays in the presence
-  roster and its channel when the hook joins them afterwards. That holds as well when
+  roster and its channel when the hook joins them afterwards, and gets none of the
+  cursors that the hook attaches afterwards. That holds as well when
   the hook then refuses or throws, and while more subscribes of theirs are waiting for
-  an answer. The `unsubscribe` hook runs again for such a topic.
+  an answer. The `unsubscribe` hook runs again for such a topic. Cursors that other
+  server code attaches after the removal stay.
 - Restarting many topics no longer changes the epoch of a topic that has
   subscribers or a live replay ring. Past 4,096 per-topic epochs, a client on
   such a topic could stop recording its offset and lose the messages of its

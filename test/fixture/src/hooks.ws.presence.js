@@ -72,4 +72,8 @@ export function message(ws, ctx) {
 	if (env && env.type === 'broadcast' && typeof env.topic === 'string') {
 		platform.publish(env.topic, env.event || 'tick', env.payload, { seq: false });
 	}
+	// Server code that lets the visitor in and says something about them.
+	if (env && env.type === 'let-in') {
+		platform.subscribe(ws, env.topic).then(() => presence.update(ws, env.topic, env.fields, platform));
+	}
 }

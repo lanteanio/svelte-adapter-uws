@@ -11,12 +11,13 @@
 // each close context on `audit`, so every assertion reads what a subscribed
 // client received.
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { hasUWS, startRealRuntime, connectRealClient } from './helpers/real-runtime.js';
 import { bootViteDev } from './helpers/vite-dev.js';
 import * as client from '../src/client.js';
 import { variantOut } from './fixture/variants.js';
-import { runGatedOrder } from './helpers/gated-room-orders.js';
+import { brokenLater, runGatedOrder } from './helpers/gated-room-orders.js';
 import * as fixtureHandler from './fixture/src/hooks.ws.presence-grace.js';
 
 const GRACE_MS = fixtureHandler.GRACE_MS;
@@ -324,21 +325,190 @@ for (const surface of surfaces) {
 			p.send({ type: 'gate', admit: true, after: 'refuse' });
 			p.send({ type: 'gate', admit: true });
 			expect(await standing(p, topic, 'joined')).toMatchObject({ waiting: 3, member: true, room: false });
-			for (let n = 0; n < 3; n++) {
+			for (let n = 0; n < 6; n++) {
 				await ask(4);
 				p.send({ type: 'gate', admit: false });
+				expect(await standing(p, topic, 'refused ' + n)).toMatchObject({ waiting: 3, member: n < 5 });
 			}
 			expect(await standing(p, topic, 'refused')).toMatchObject({ waiting: 3, member: false, room: false, tap: false });
 			for (let n = 0; n < 3; n++) p.send({ type: 'gate', admit: false });
 			expect(await standing(p, topic, 'end')).toMatchObject({ waiting: 0, member: false, room: false, tap: false });
 		}, 30_000);
 
-		it('keeps the presence list and the room together in every order', async () => {
-			const p = await peer('gated-orders', []);
-			for (let seed = 1; seed <= 40; seed++) {
-				const { order, standing } = await runGatedOrder(p, seed);
-				expect(standing, `seed ${seed}: ${order}`).toEqual({ member: standing.room, room: standing.room, tap: standing.room, waiting: 0 });
+		// The calls of the hook that wait are named in the order they came.
+		async function room(topic) {
+			const p = await peer(topic, []);
+			let asked = 0;
+			const look = async () => {
+				const { calls, member, room, tap, cursors } = await standing(p, topic, 'look ' + asked++);
+				return { calls, has: Object.entries({ member, room, tap, cursors }).filter(([, has]) => has).map(([name]) => name) };
+			};
+			return {
+				p,
+				/** What the connection has of the room. */
+				has: async () => (await look()).has,
+				/** Send a frame, and name the calls of the hook it starts. */
+				async send(frame, order = {}) {
+					const before = (await look()).calls.map((call) => call.id);
+					p.send({ type: 'gate-order', ...order });
+					await look();
+					p.send({ type: frame.type, topic, ...frame });
+					return (await look()).calls.map((call) => call.id).filter((id) => !before.includes(id));
+				},
+				/** Let a call go on, and name the ones it starts. */
+				async answer(call, admit = true, after) {
+					const before = (await look()).calls.map((waiting) => waiting.id);
+					p.send({ type: 'gate', call, admit, after });
+					return (await look()).calls.map((waiting) => waiting.id).filter((id) => !before.includes(id));
+				},
+				answered: async (ref) => (await p.waitFor((f) => f?.type?.startsWith('subscribe') && f.ref === ref && f.topic === topic, 3000))?.parsed.type
+			};
+		}
+		const everything = ['member', 'room', 'tap'];
+
+		it('keeps a member whose hook has joined while a later subscribe is refused', async () => {
+			const { has, send, answer, answered } = await room('gated-refused-in-between');
+			const [left] = await send({ type: 'subscribe', ref: 1 });
+			await send({ type: 'unsubscribe' });
+			const [back] = await send({ type: 'subscribe', ref: 2 }, { early: true });
+			await answer(left);
+			await send({ type: 'subscribe', ref: 3 }, { limited: true });
+			expect(await answered(3)).toBe('subscribe-denied');
+			await answer(back);
+			expect(await answered(2)).toBe('subscribed');
+			expect(await has()).toEqual(everything);
+		}, 30_000);
+
+		it('keeps a member whose batch still waits while another plugin checks a snapshot request', async () => {
+			const { has, send, answer, answered } = await room('gated-batch-in-between');
+			const [left] = await send({ type: 'subscribe', ref: 1 });
+			await send({ type: 'unsubscribe' });
+			const [back, other] = await send({ type: 'subscribe-batch', topics: ['gated-batch-in-between', 'gated-batch-other'], ref: 2 });
+			await answer(left);
+			await answer(back);
+			await send({ type: 'plugin-snapshot' });
+			await answer(other);
+			expect(await answered(2)).toBe('subscribed');
+			expect(await has()).toEqual(everything);
+		}, 30_000);
+
+		it('refuses a subscribe whose hook had joined before the member was taken back', async () => {
+			const { has, send, answer, answered } = await room('gated-joined-before');
+			const [first] = await send({ type: 'subscribe', ref: 1 });
+			await send({ type: 'remove' });
+			const [second] = await send({ type: 'subscribe', ref: 2 });
+			await answer(first);
+			const [third] = await send({ type: 'subscribe', ref: 3 }, { early: true });
+			await answer(second, false);
+			const [fourth] = await send({ type: 'subscribe', ref: 4 }, { early: true });
+			await answer(third, false);
+			expect(await has()).toEqual([]);
+			await answer(fourth);
+			expect(await answered(4)).toBe('subscribe-denied');
+			expect(await has()).toEqual([]);
+		}, 30_000);
+
+		const forgetHookRuns = () => { const runs = globalThis[Symbol.for('adapter-uws.subscribe-hook-runs')]; if (runs) runs.storage = null; };
+		it.each([
+			['subscribe', 'the first attach of the process'], ['subscribe', 'a later one'],
+			['subscribe-batch', 'a later one'], ['server-subscribe', 'a later one']
+		])('gives a removed member no cursors when the hook of a %s attaches them afterwards (%s)', async (type, which) => {
+			if (which !== 'a later one') forgetHookRuns();
+			const topic = 'gated-removed-cursors-' + type + which.length;
+			const { p, has, send, answer } = await room(topic);
+			const [joined] = await send({ type: 'subscribe', ref: 1 });
+			for (const check of await answer(joined)) await answer(check);
+			expect(await has()).toEqual([...everything, 'cursors']);
+			await send({ type: 'remove' });
+			const [removed] = await send({ type, topics: [topic], ref: 2 });
+			await send({ type: 'remove' });
+			for (const check of await answer(removed)) await answer(check);
+			expect((await p.waitFor((f) => f?.event === 'server-subscribed' || f?.ref === 2, 3000))?.parsed).toMatchObject(type === 'server-subscribe' ? { data: 'FORBIDDEN' } : { type: 'subscribe-denied', reason: 'FORBIDDEN' });
+			expect(await has()).toEqual([]);
+		}, 30_000);
+
+		it.each(['the first attach of the process', 'a later one'])('gives a member who came back the cursors while the hook of the removed one runs (%s)', async (which) => {
+			if (which !== 'a later one') forgetHookRuns();
+			const { has, send, answer, answered } = await room('gated-back-cursors-' + which.length);
+			const [removed] = await send({ type: 'subscribe', ref: 1 });
+			await send({ type: 'remove' });
+			const [back] = await send({ type: 'subscribe', ref: 2 });
+			for (const check of await answer(back)) await answer(check);
+			expect(await answered(2)).toBe('subscribed');
+			expect(await has()).toEqual([...everything, 'cursors']);
+			for (const check of await answer(removed)) await answer(check);
+			expect(await has()).toEqual([...everything, 'cursors']);
+		}, 30_000);
+
+		it.each([['attach', 1], ['attach', 3], ['server-subscribe', 1], ['server-subscribe', 3]])('lets a page back in that every check admits while a check of server code ends in between (%s, page left %i times)', async (type, times) => {
+			// The first attach of a process counts as the hook's own, see hookOpening().
+			globalThis[Symbol.for('adapter-uws.subscribe-hook-runs')].storage ??= new AsyncLocalStorage();
+			const { has, send, answer, answered } = await room('gated-in-between-' + type + times);
+			let [page] = await send({ type: 'subscribe', ref: 0 });
+			for (let n = 1; n <= times; n++) {
+				await send({ type: 'unsubscribe' });
+				const [server] = await send({ type, id: type + n });
+				await answer(page);
+				[page] = await send({ type: 'subscribe', ref: n });
+				await answer(server, type === 'attach');
 			}
-		}, 60_000);
+			await answer(page);
+			expect(await answered(times)).toBe('subscribed');
+			await expect.poll(has).toEqual(type === 'attach' ? [...everything, 'cursors'] : everything);
+		}, 30_000);
+
+		it.each(['before', 'after'])('leaves a removed member the cursors that server code attaches %s the hook does', async (when) => {
+			const { p, has, send, answer } = await room('gated-watching-cursors-' + when);
+			const attach = async () => {
+				const [check] = await send({ type: 'attach', id: when });
+				await answer(check);
+				expect((await p.waitFor((f) => f?.event === 'attached', 3000))?.parsed.data.refused).toBeNull();
+			};
+			const [removed] = await send({ type: 'subscribe', ref: 1 });
+			await send({ type: 'remove' });
+			if (when === 'before') await attach();
+			const [back, check] = await send({ type: 'subscribe', ref: 2 }, { early: true });
+			await answer(check ?? back);
+			if (when === 'after') await attach();
+			await answer(removed);
+			await answer(back, false);
+			expect(await has()).toEqual(['cursors']);
+		}, 30_000);
+
+		it('takes back what the check of an attach sets up after the member was removed', async () => {
+			const { has, send, answer } = await room('gated-check-cursors-loose-direct');
+			const [joined] = await send({ type: 'subscribe', ref: 1 });
+			const [check] = await answer(joined);
+			expect(await has()).toEqual(everything);
+			await send({ type: 'remove' });
+			await answer(check);
+			expect(await has()).toEqual([]);
+		}, 30_000);
+
+		it('takes the cursors back whose room the adapter refused for capacity', async () => {
+			const { p, has, send, answer, answered } = await room('gated-full-cursors');
+			p.send({ type: 'hold', count: 65_536 - 2 });
+			expect(await p.waitFor((f) => f?.event === 'held', 15_000)).not.toBeNull();
+			const [joined] = await send({ type: 'subscribe', ref: 1 });
+			for (const check of await answer(joined)) await answer(check);
+			expect(await answered(1)).toBe('subscribe-denied');
+			expect(await has()).toEqual([]);
+		}, 30_000);
+
+		it('keeps a room, its presence list and its channels together in every order', async () => {
+			// GATED_ORDERS=from-to runs other orders than these.
+			const [from, to] = (process.env.GATED_ORDERS ?? '1-60').split('-').map(Number);
+			let p, rooms = [];
+			for (let seed = from; seed <= to; seed++) {
+				// A connection may join 100 presence rooms.
+				if ((seed - from) % 40 === 0) p = await peer('gated-orders-' + seed, []);
+				const { order, topics, waiting, broken } = await runGatedOrder(p, seed);
+				expect.soft(waiting + broken.length, `seed ${seed} leaves ${broken.join(' and ')} after ${order}`).toBe(0);
+				rooms.push(...topics);
+				if (rooms.length < 80 && seed < to) continue;
+				expect.soft(await brokenLater(p, rooms), 'what came later').toEqual([]);
+				rooms = [];
+			}
+		}, 600_000);
 	});
 }

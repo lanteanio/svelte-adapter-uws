@@ -1283,7 +1283,8 @@ describe('every socket surface routes its subscribe decisions through the shared
 	// and stays green otherwise.
 	//
 	// The shared row is the enrolment that lives OUTSIDE the surfaces: the
-	// observer authorization and pending tap installation each begin a token.
+	// observer authorization and pending tap installation each begin a token, and
+	// a second one for a subscribe hook that they ask in full.
 	// Both use closeEnrolment to settle and read denial provenance. trackedUnsubscribe
 	// tombstones there. The per-surface rows cannot see it, so it is counted
 	// where it lives. The derived lane also records the tap it is asked for, so
@@ -1294,7 +1295,8 @@ describe('every socket surface routes its subscribe decisions through the shared
 	// The test server final gate now settles without granting, as production
 	// does; the dev lane keeps that refusal in its shared landing branch.
 	const ENROLMENT = [
-		{ fn: 'beginPendingSubscribe', production: 3, testing: 3, dev: 3, shared: 3 },
+		{ fn: 'beginPendingSubscribe', production: 3, testing: 3, dev: 3, shared: 2 },
+		{ fn: 'beginPendingCheck', production: 0, testing: 0, dev: 0, shared: 3 },
 		// Each surface also settles a denial when strict policy arms during awaited resume,
 		// and settles batch pending tokens early when a socket closes mid-await in a prefix gate.
 		// Production and createTestServer add 3 pending-close abort exits (platform, wire
@@ -1302,9 +1304,10 @@ describe('every socket surface routes its subscribe decisions through the shared
 		// close frame is waiting for backpressure drain (Vite dev uses `ws`, not uWS).
 		// All three platform paths also settle when the registry closes during authorization.
 		// Dev also settles a single subscription when the socket closes during a hook.
+		// The shared lanes settle plainly where nothing can be left.
 		{ fn: 'settlePendingSubscribe', production: 5, testing: 5, dev: 4, shared: 3 },
 		{ fn: 'settleHeldSubscribe', production: 4, testing: 4, dev: 4, shared: 1 },
-		{ fn: 'settleDeniedSubscribe', production: 9, testing: 9, dev: 8, shared: 2 },
+		{ fn: 'settleDeniedSubscribe', production: 9, testing: 9, dev: 8, shared: 4 },
 		{ fn: 'landPendingSubscribe', production: 3, testing: 3, dev: 4, shared: 0 },
 		{ fn: 'tombstonePendingSubscribe', production: 2, testing: 2, dev: 2, shared: 2 }
 	];

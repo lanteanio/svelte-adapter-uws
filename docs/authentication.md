@@ -265,6 +265,11 @@ import { upgradeResponse } from "svelte-adapter-uws/upgrade-response";
 export function upgrade() {
   return upgradeResponse({ userId: "u-1" }, { "x-session-version": "2" });
 }
+
+// Behind an upgrade hook, clients get only the topics that something allows.
+export function subscribe(ws, topic) {
+  return topic === `user:${ws.getUserData().userId}`;
+}
 ```
 
 ## Refreshing session cookies on WebSocket connect
@@ -302,6 +307,11 @@ export async function upgrade({ cookies }) {
   const session = await getSession(cookies.session);
   if (!session) return false;
   return { userId: session.userId, role: session.role };
+}
+
+// So does your subscribe() hook, which decides the topics of each user.
+export function subscribe(ws, topic) {
+  return topic === `user:${ws.getUserData().userId}`;
 }
 ```
 

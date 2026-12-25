@@ -97,6 +97,8 @@ const TOPIC_PREFIX = '__cursor:';
 // frames. Nothing is published here. As a name under the tap prefix it cannot be
 // subscribed over the wire past the cursor's subscribe hook.
 const MOVE_PREFIX = TOPIC_PREFIX + '__move:';
+/** Its name in the snapshot limit, which names a request after the tap. */
+const MOVE_REQUEST = MOVE_PREFIX.slice(TOPIC_PREFIX.length);
 // One decoder for the process, like every other decode site in the runtime
 // (handler/config.js, wire.js, relay-ring.js). Only the fallback path below
 // uses it; the pre-parsed envelope needs no decode at all.
@@ -1393,7 +1395,8 @@ export function createCursor(options = {}) {
 	/**
 	 * Authorize `topic`, subscribe the socket to its tap channel and send the
 	 * snapshot, or only its own key when it asked to move without the frames.
-	 * Resolves to null once the socket holds the tap, otherwise to the refusal:
+	 * Resolves to null once the socket holds the tap, or in the hook of a subscribe
+	 * that has been withdrawn, which gets nothing. Otherwise to the refusal:
 	 * the check's denial reason (FORBIDDEN when it gives none or the Platform
 	 * cannot check), RATE_LIMITED at the subscription cap, or WS_CLOSED when the
 	 * socket is gone. Authorization runs first, so a refused socket is never
@@ -1426,13 +1429,13 @@ export function createCursor(options = {}) {
 		// (trackedUnsubscribe of the tap) or a revocation of the base topic at
 		// any point before the lane closes cancels the attach, and the lane
 		// releases a tap it already installed.
-		const { allowed, live } = await pendingSubscribe(ws, tap, async ({ cancelled, install }) => {
+		const { allowed, live, withdrawn } = await pendingSubscribe(ws, tap, async ({ cancelled, install }) => {
 			const authorized = await authorizeDerivedSubscribe(ws, topic, async () => {
 				if (limited && snapshots && (reason = await snapshots.request(ws, request)) !== null) return reason;
 				passed = limited;
 				reason = await platform.checkSubscribe(ws, topic, check);
 				return reason;
-			});
+			}, { runsHook: check === undefined });
 			// A detach, or a revocation of the base topic, since the lane
 			// opened: nothing is installed.
 			if (!authorized || cancelled()) return false;
@@ -1448,8 +1451,8 @@ export function createCursor(options = {}) {
 			}
 			refusedInstall = true;
 			return false;
-		});
-		if (allowed && live) return null;
+		}, { inHook: !limited });
+		if ((allowed && live) || withdrawn) return null;
 		if (passed) snapshots?.unserved(ws, request);
 		const closed = () => {
 			if (typeof ws.getBufferedAmount !== 'function') return false;
@@ -1532,6 +1535,9 @@ export function createCursor(options = {}) {
 		const refused = await admitTap(ws, room, platform, OBSERVER_CHECK, limited, feed ? TOPIC_PREFIX : MOVE_PREFIX);
 		return refused === 'WS_CLOSED' ? 'FORBIDDEN' : refused;
 	}
+
+	/** The data of the last move that a connection made in a room, if its cursor is there. */
+	const lastMove = (ws, topic) => topics.get(topic)?.get(wsState.get(ws)?.key)?.data;
 
 	function forgetRoom(topic) {
 		topics.delete(topic);
@@ -2049,15 +2055,28 @@ export function createCursor(options = {}) {
 					if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return;
 				}
 				if (parsed.type === 'cursor' && typeof parsed.topic === 'string') {
-					if (!holds(ws, TOPIC_PREFIX, parsed.topic) && !holds(ws, MOVE_PREFIX, parsed.topic)) return true;
+					if (!holds(ws, TOPIC_PREFIX, parsed.topic) && !holds(ws, MOVE_PREFIX, parsed.topic)) {
+						// Somebody who comes back to a topic waits for the snapshot limit. The last
+						// move until then is kept, from a frame that the runtime has parsed: those
+						// have at most 8 KiB.
+						const turn = parsed === msg ? snapshots?.waiting(ws, parsed.topic) ?? snapshots?.waiting(ws, MOVE_REQUEST + parsed.topic) : undefined;
+						if (turn) turn.early = { data: msg.data ?? msg.position, after: lastMove(ws, parsed.topic) };
+						return true;
+					}
 					tracker.update(ws, parsed.topic, parsed.data ?? parsed.position, platform);
 					return true;
 				}
 				if (parsed.type === 'cursor-snapshot' && typeof parsed.topic === 'string') {
+					const { topic } = parsed, feed = parsed.feed !== false, prefix = feed ? TOPIC_PREFIX : MOVE_PREFIX;
 					// The snapshot installs the tap. Keep message dispatch synchronous
 					// even if the request has to wait for the next refresh.
-					afterServerGrant(ws, parsed.topic, () => observe(ws, parsed.topic, platform, true, parsed.feed !== false),
-						(parsed.feed !== false ? TOPIC_PREFIX : MOVE_PREFIX) + parsed.topic).catch(() => {});
+					afterServerGrant(ws, topic, async () => {
+						const served = observe(ws, topic, platform, true, feed);
+						const turn = snapshots?.waiting(ws, feed ? topic : MOVE_REQUEST + topic);
+						await served;
+						// A connection that something else has let in may have moved since.
+						if (turn?.early && holds(ws, prefix, topic) && lastMove(ws, topic) === turn.early.after) tracker.update(ws, topic, turn.early.data, platform);
+					}, prefix + topic).catch(() => {});
 					return true;
 				}
 				if (parsed.type === 'cursor-viewport' && typeof parsed.topic === 'string') {

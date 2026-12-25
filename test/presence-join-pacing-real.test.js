@@ -3,29 +3,18 @@
 // gone by then stays out.
 
 import { afterEach, describe, expect, it } from 'vitest';
-import { createPresence } from '../src/plugins/presence/server.js';
+import * as handler from './fixture/src/hooks.ws.presence.js';
 import { hasUWS, connectRealClient, startRealRuntime } from './helpers/real-runtime.js';
 import { bootViteDev } from './helpers/vite-dev.js';
-
-function handler() {
-	const presence = createPresence({ heartbeat: 0, select: (user) => ({ id: user.token }) });
-	return {
-		upgrade: ({ cookies }) => ({ token: cookies.token }),
-		subscribe: presence.hooks.subscribe,
-		unsubscribe: presence.hooks.unsubscribe,
-		message: presence.hooks.message,
-		close: presence.hooks.close
-	};
-}
 
 const surfaces = {
 	testing: async () => {
 		const { createTestServer } = await import('../src/testing.js');
-		const server = await createTestServer({ authorizeWireSubscribe: false, handler: handler() });
+		const server = await createTestServer({ authorizeWireSubscribe: false, handler });
 		return { url: server.wsUrl, stop: () => server.close() };
 	},
 	vite: async () => {
-		const dev = await bootViteDev({ handler: handler(), pluginOptions: { authorizeWireSubscribe: false } });
+		const dev = await bootViteDev({ handler, pluginOptions: { authorizeWireSubscribe: false } });
 		return { url: 'ws://127.0.0.1:' + dev.port + '/ws', headers: { origin: 'http://127.0.0.1:' + dev.port }, stop: () => dev.close() };
 	},
 	built: async () => {
@@ -44,15 +33,16 @@ for (const [name, start] of Object.entries(surfaces)) {
 			server = null;
 		});
 
+		const connect = async (token) => {
+			const client = await connectRealClient(server.url, { headers: { ...server.headers, cookie: 'token=' + token } });
+			clients.push(client);
+			return client;
+		};
+		const parsed = (client) => client.frames.map((raw) => JSON.parse(raw));
+		const rosters = (client) => parsed(client).filter((frame) => frame.event === 'state');
+
 		it('paces the joins of one client and keeps the room right', async () => {
 			server = await start();
-			const connect = async (token) => {
-				const client = await connectRealClient(server.url, { headers: { ...server.headers, cookie: 'token=' + token } });
-				clients.push(client);
-				return client;
-			};
-			const parsed = (client) => client.frames.map((raw) => JSON.parse(raw));
-			const rosters = (client) => parsed(client).filter((frame) => frame.event === 'state');
 			const peer = await connect('peer');
 			peer.send({ type: 'subscribe', topic: 'pace', ref: 1 });
 			expect(await peer.waitFor((frame) => frame?.event === 'state', 3000)).not.toBeNull();
@@ -84,6 +74,30 @@ for (const [name, start] of Object.entries(surfaces)) {
 			late.send({ type: 'subscribe', topic: 'pace', ref: 1 });
 			expect(await late.waitFor((frame) => frame?.event === 'state', 3000)).not.toBeNull();
 			expect(Object.keys(rosters(late)[0].data).sort()).toEqual(['late', 'peer']);
+		}, 30000);
+
+		it.each(['the client', 'server code'])('shows what %s said about a visitor whose join was still waiting', async (who) => {
+			server = await start();
+			const topic = 'said-' + name + '-' + who.replace(' ', '-');
+			const peer = await connect('peer');
+			peer.send({ type: 'subscribe', topic, ref: 1 });
+			expect(await peer.waitFor((frame) => frame?.event === 'state', 3000)).not.toBeNull();
+			const client = await connect('back');
+			const enter = async (status, ref) => {
+				if (who === 'server code') return client.send({ type: 'let-in', topic, fields: { status } });
+				client.send({ type: 'subscribe', topic, ref });
+				expect(await client.waitFor((frame) => frame?.type === 'subscribed' && frame.ref === ref, 3000)).not.toBeNull();
+				client.send({ type: 'presence-update', topic, fields: { status } });
+			};
+			const last = () => parsed(peer).filter((frame) => frame.event === 'diff').at(-1)?.data;
+			await enter('first', 1);
+			await expect.poll(() => JSON.stringify(last())).toContain('first');
+			client.send({ type: 'unsubscribe', topic });
+			await enter('second', 2);
+			await expect.poll(() => last().joins.back).toEqual({ id: 'back', status: 'second' });
+			const late = await connect('late');
+			late.send({ type: 'subscribe', topic, ref: 1 });
+			expect((await late.waitFor((frame) => frame?.event === 'state', 3000))?.parsed.data.back).toEqual({ id: 'back', status: 'second' });
 		}, 30000);
 	});
 }

@@ -135,6 +135,29 @@ for (const surface of surfaces) {
 			const xs = positionFrames(watcher, 'queue').map(frame => frame.map(entry => entry.data.x));
 			expect(xs).toEqual([[1], [21], [30]]);
 		}, 30_000);
+
+		it('shows the last move of a visitor who came back while the request for the cursors waited', async () => {
+			const watcher = await connect();
+			await join(watcher, 'back');
+			const visitor = await connect();
+			const enter = async (ref) => {
+				visitor.send({ type: 'subscribe', topic: 'back', ref });
+				expect(await visitor.waitFor(f => f?.type === 'subscribed' && f.ref === ref, 3000)).not.toBeNull();
+				visitor.send({ type: 'cursor-snapshot', topic: 'back' });
+			};
+			const move = (x) => visitor.send({ type: 'cursor', topic: 'back', data: { x, y: 0 } });
+			await enter(1);
+			expect(await visitor.waitFor(f => f?.topic === '__cursor:back' && f.event === 'bulk', 3000)).not.toBeNull();
+			move(1);
+			await expect.poll(() => positionFrames(watcher, 'back').flat().length, { timeout: 3000 }).toBe(1);
+
+			visitor.send({ type: 'unsubscribe', topic: 'back' });
+			await enter(2);
+			move(2);
+			await moveAndFence(visitor, 'back', 3);
+			await expect.poll(() => positionFrames(watcher, 'back').flat().length, { timeout: 3000 }).toBe(2);
+			expect(positionFrames(watcher, 'back').flat().map(entry => entry.data.x)).toEqual([1, 3]);
+		}, 30_000);
 	});
 }
 
