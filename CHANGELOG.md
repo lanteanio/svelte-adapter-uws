@@ -644,6 +644,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An open CRDT document no longer sends all its deletions both ways with every background
+  sync. For a rich text after 5,000 edits that is 234 bytes instead of 11 KB, every 30
+  seconds and for each tab.
 - A replay buffer whose first row was sent before the publish threw no longer gives a later
   row the same epoch and number, when another row was published during that call. A client
   with the first row was told that it had everything.
