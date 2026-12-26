@@ -404,10 +404,13 @@ jobs:
           cache-dependency-path: |
             heads/svelte-adapter-uws/package-lock.json
             heads/svelte-adapter-uws-extensions/package-lock.json
-      - name: Install adapter and extensions dependencies
+            heads/svelte-realtime/package-lock.json
+      # The erasure and revocation tests start servers from the realtime checkout.
+      - name: Install dependencies
         run: |
           npm ci --prefix heads/svelte-adapter-uws
           npm ci --prefix heads/svelte-adapter-uws-extensions
+          npm ci --prefix heads/svelte-realtime
       - name: Pack heads for extensions integration overlay
         shell: pwsh
         run: |
@@ -421,12 +424,13 @@ jobs:
             --require-clean --strict --clean 2>&1 |
             Tee-Object -FilePath logs/extensions-integration-pack.log
           exit $LASTEXITCODE
-      - name: Overlay packed adapter into extensions
+      - name: Overlay packed heads into extensions and realtime
         shell: pwsh
         run: |
           & node heads/svelte-adapter-uws/scripts/install-cross-repo-overlays.js `
             --tarballs cross-repo-gate/tarballs `
-            --target heads/svelte-adapter-uws-extensions=svelte-adapter-uws 2>&1 |
+            --target heads/svelte-adapter-uws-extensions=svelte-adapter-uws `
+            --target heads/svelte-realtime=svelte-adapter-uws,svelte-adapter-uws-extensions 2>&1 |
             Tee-Object -FilePath logs/extensions-integration-overlays.log
           exit $LASTEXITCODE
       - name: Verify Docker daemon

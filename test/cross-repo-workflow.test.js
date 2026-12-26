@@ -549,7 +549,7 @@ describe('cross-repo heads workflow', () => {
 			'Pack heads for realtime overlays',
 			'Overlay packed heads into realtime and its fixture',
 			'Pack heads for extensions integration overlay',
-			'Overlay packed adapter into extensions'
+			'Overlay packed heads into extensions and realtime'
 		]) expect(workflow).toContain(label);
 		expect(workflow).toContain('--target heads/svelte-adapter-uws-extensions=svelte-adapter-uws');
 		expect(workflow).toContain('--target heads/svelte-realtime=svelte-adapter-uws,svelte-adapter-uws-extensions');
@@ -566,12 +566,22 @@ describe('cross-repo heads workflow', () => {
 		});
 	});
 
-	it('checks out realtime with its full history for its unit suite', () => {
-		const start = workflow.indexOf('\n  own-tree-check-unit:\n');
+	const jobOf = (name) => {
+		const start = workflow.indexOf(`\n  ${name}:\n`);
 		expect(start).toBeGreaterThan(-1);
 		const rest = workflow.slice(start + 1);
 		const next = rest.search(/\n  [a-z0-9-]+:\n/);
-		const job = next === -1 ? rest : rest.slice(0, next);
+		return next === -1 ? rest : rest.slice(0, next);
+	};
+
+	it('installs realtime for the integration tests that start servers from its checkout', () => {
+		const job = jobOf('extensions-integration');
+		expect(job).toContain('npm ci --prefix heads/svelte-realtime\n');
+		expect(job).toContain('--target heads/svelte-realtime=svelte-adapter-uws,svelte-adapter-uws-extensions');
+	});
+
+	it('checks out realtime with its full history for its unit suite', () => {
+		const job = jobOf('own-tree-check-unit');
 		const step = job.slice(job.indexOf('- name: Check out realtime revision'));
 		const checkout = step.slice(0, step.indexOf('\n      - ', 1));
 		expect(checkout).toContain('repository: lanteanio/svelte-realtime');
