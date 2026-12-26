@@ -26,7 +26,7 @@
  * defect this module exists to make impossible.
  */
 
-import { WS_UPGRADE_GRANTS, isAuthorizationHook, isPluginOwnedTopic, hasMatchingPrefixSubscribeGate } from './ws-symbols.js';
+import { WS_UPGRADE_GRANTS, isAuthorizationHook, isPluginOwnedTopic, hasMatchingPrefixSubscribeGate, observableSubscriptions } from './ws-symbols.js';
 
 /**
  * Both subscription hooks as exported right now. A frame reads them once, so
@@ -344,16 +344,34 @@ export function exceedsPendingResumeCap({ pending, max }) {
 	return pending >= max;
 }
 
+/** What a plugin puts in front of a topic to name its channel, such as `__cursor:`. */
+const CHANNEL_PREFIX = /^__[A-Za-z][A-Za-z0-9_-]*:$/;
+
+/** @param {any} ws @param {string} topic @param {unknown} tap */
+function holdsChannel(ws, topic, tap) {
+	return typeof tap === 'string' && tap.endsWith(topic) && CHANNEL_PREFIX.test(tap.slice(0, tap.length - topic.length)) &&
+		observableSubscriptions(ws, tap)?.has(tap) === true;
+}
+
 /**
  * An observer requires confirmed membership under an armed grant policy, a
  * matching prefix gate, or a subscription hook without the observer opt-in.
  * An open application can serve an unheld observer when every exported hook
- * agrees to answer an authorization-only observer check.
+ * agrees to answer an authorization-only observer check. The plugin's own
+ * channel of the topic, `options.tap`, counts like the topic: the server put the
+ * connection there, and it receives everything that the snapshot summarizes.
+ * `options.tapOnly` tells the plugin when the answer rests on that alone.
  * @param {boolean} armed
  * @param {boolean} requiresMembership
  * @param {unknown} grants
  * @param {string} topic
+ * @param {any} [ws]
+ * @param {{ tap?: string, tapOnly?: boolean }} [options]
  */
-export function deniesUngrantedObserve(armed, requiresMembership, grants, topic) {
-	return (armed || requiresMembership || hasMatchingPrefixSubscribeGate(topic)) && (!(grants instanceof Set) || !grants.has(topic));
+export function deniesUngrantedObserve(armed, requiresMembership, grants, topic, ws, options) {
+	if (!armed && !requiresMembership && !hasMatchingPrefixSubscribeGate(topic)) return false;
+	if (grants instanceof Set && grants.has(topic)) return false;
+	if (!holdsChannel(ws, topic, options?.tap)) return true;
+	options.tapOnly = true;
+	return false;
 }

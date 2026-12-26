@@ -18,12 +18,12 @@ describe('presence/cursor observer lanes fail closed', () => {
 		expect(presencePlatform.checkSubscribeCalls).toEqual([{
 			ws: presenceWs,
 			topic: 'presence-room',
-			options: { requireGrant: true }
+			options: { requireGrant: true, tap: '__presence:presence-room' }
 		}]);
 		expect(cursorPlatform.checkSubscribeCalls).toEqual([{
 			ws: cursorWs,
 			topic: 'cursor-room',
-			options: { requireGrant: true }
+			options: { requireGrant: true, tap: '__cursor:cursor-room' }
 		}]);
 	});
 

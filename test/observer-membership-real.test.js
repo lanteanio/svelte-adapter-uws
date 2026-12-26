@@ -125,6 +125,108 @@ for (const [name, enabled, start] of surfaces) {
 			}
 		});
 
+		// The server has put the connection in the room, and the page asks for the lists afterwards.
+		const ask = (client, topic) => {
+			for (const type of ['presence-snapshot', 'cursor-snapshot']) client.send({ type, topic });
+		};
+		const enter = async (client, topic, type = 'enter') => {
+			client.send({ type, topic });
+			expect(await client.waitFor((f) => f?.event === 'entered' && f.data.topic === topic, 4000)).toBeTruthy();
+		};
+		const takeOut = async (client, topic) => {
+			client.send({ type: 'take-out', topic });
+			expect(await client.waitFor((f) => f?.event === 'taken-out' && f.data.topic === topic, 4000)).toBeTruthy();
+		};
+		const checked = (client, topic) => client.frames.filter((raw) => raw.includes('"late-check"') && raw.includes('"' + topic + '"')).length;
+
+		it.each([0, 1000])('shows the people of a room to stores mounted %s ms after the server put the page in it', async (wait) => {
+			const originalWindow = globalThis.window;
+			globalThis.window = /** @type {any} */ ({ location: new URL(server.url.replace('ws:', 'http:')) });
+			const topic = 'late-stores-' + wait;
+			const other = await connectRealClient(server.url + '?id=other');
+			await enter(other, topic);
+			other.send({ type: 'cursor', topic, data: { x: 3, y: 4 } });
+			const connection = client.connect({ url: server.url + '?id=page' });
+			let open = false;
+			let entered = false;
+			let people;
+			let cursors;
+			const stops = [client.on('probe').subscribe((f) => { if (f?.event === 'entered' && f.data.topic === topic) entered = true; })];
+			try {
+				stops.push(connection.status.subscribe((value) => { open = value === 'open'; }));
+				await expect.poll(() => open, { timeout: 4000 }).toBe(true);
+				connection.send({ type: 'enter', topic });
+				await expect.poll(() => entered, { timeout: 4000 }).toBe(true);
+				await new Promise((resolve) => setTimeout(resolve, wait));
+				stops.push(presence(topic).subscribe((value) => { people = value; }), cursor(topic).subscribe((value) => { cursors = value; }));
+				await expect.poll(() => [people?.map((p) => p.id).sort(), [...cursors.values()].map((c) => c.data)], { timeout: 1000 })
+					.toEqual([['other', 'page'], [{ x: 3, y: 4 }]]);
+			} finally {
+				for (const stop of stops) stop();
+				connection.close();
+				other.close();
+				if (originalWindow === undefined) delete globalThis.window;
+				else globalThis.window = originalWindow;
+			}
+		}, 15_000);
+
+		it('answers a late request only for the channel of that very topic, and only while the hook allows it', async () => {
+			const client = await connectRealClient(server.url + '?id=late');
+			try {
+				await enter(client, 'late-held');
+				await enter(client, 'late-raw', 'enter-raw');
+				await enter(client, 'late-refused-room');
+				for (const [topic, first, checks, answered] of [
+					['late-held', 2, 2, 2], ['late-other', 0, 0, 0], ['ate-held', 0, 0, 0], ['late-raw', 0, 0, 0], ['late-refused-room', 2, 2, 0]
+				]) {
+					expect(lists(client, topic), topic).toHaveLength(first);
+					ask(client, topic);
+					await expect.poll(() => checked(client, topic), { timeout: 4000 }).toBe(checks);
+					await taps(client, topic);
+					expect(lists(client, topic), topic).toHaveLength(first + answered);
+				}
+			} finally {
+				client.close();
+			}
+		});
+
+		it.each(['presence-snapshot', 'cursor-snapshot'])('sends no list when the channel goes while a %s waits for the hook', async (type) => {
+			const topic = 'late-wait-' + type;
+			const client = await connectRealClient(server.url + '?id=late');
+			try {
+				await enter(client, topic);
+				client.send({ type, topic });
+				await expect.poll(() => checked(client, topic), { timeout: 4000 }).toBe(1);
+				await takeOut(client, topic);
+				client.send({ type: 'allow-presence-base' });
+				expect(await taps(client, topic)).toEqual([false, false]);
+				expect(lists(client, topic)).toHaveLength(2);
+			} finally {
+				client.close();
+			}
+		});
+
+		it('sends nothing more to a member that asked for the lists and was taken out of the room', async () => {
+			const topic = 'late-out';
+			const client = await connectRealClient(server.url + '?id=late');
+			const other = await connectRealClient(server.url + '?id=other');
+			try {
+				await enter(client, topic);
+				ask(client, topic);
+				await expect.poll(() => lists(client, topic).length, { timeout: 4000 }).toBe(4);
+				await takeOut(client, topic);
+				expect(await taps(client, topic)).toEqual([false, false]);
+				const before = client.frames.length;
+				await enter(other, topic);
+				expect(await other.waitFor((f) => f?.topic === '__presence:' + topic && f.event === 'diff', 4000)).toBeTruthy();
+				await taps(client, topic);
+				expect(client.frames.slice(before).filter((raw) => raw.includes('__presence:') || raw.includes('__cursor:'))).toEqual([]);
+			} finally {
+				client.close();
+				other.close();
+			}
+		});
+
 		it.each(['before open', 'after the base ACK'])('refreshes a presence tap mounted %s across an asynchronous base grant and reconnect', async (mount) => {
 			const originalWindow = globalThis.window;
 			globalThis.window = /** @type {any} */ ({ location: new URL(server.url.replace('ws:', 'http:')) });

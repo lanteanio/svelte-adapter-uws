@@ -177,8 +177,11 @@ export class SubscribeDeniedError extends Error {
 	}
 }
 
-/** Observer-lane authorization: the connection must already hold the topic when the gate is armed. */
-const OBSERVER_CHECK = Object.freeze({ requireGrant: true });
+/**
+ * Observer-lane authorization: when the gate is armed the connection must already hold
+ * the topic, or the tap that attach() has given it. Holding the move topic is not enough.
+ */
+const observerCheck = (topic) => ({ requireGrant: true, tap: TOPIC_PREFIX + topic });
 
 /**
  * The attach() calls whose check is around the running code. attach() asks the
@@ -1493,7 +1496,7 @@ export function createCursor(options = {}) {
 	 * @param {any} ws
 	 * @param {string} topic
 	 * @param {any} platform
-	 * @param {{ requireGrant: true } | undefined} check
+	 * @param {{ requireGrant: true, tap: string } | undefined} check
 	 * @param {boolean} [limited] - a client asked: wait for the snapshot limit
 	 * @param {string} [prefix] - what the socket is subscribed to, the tap by default
 	 * @returns {Promise<string | null>}
@@ -1619,7 +1622,7 @@ export function createCursor(options = {}) {
 	async function observe(ws, topic, platform, limited = false, feed = true) {
 		if (invalidTopicReason(topic) !== null) return 'INVALID_TOPIC';
 		const room = /** @type {string} */ (topic);
-		const refused = await admitTap(ws, room, platform, OBSERVER_CHECK, limited, feed ? TOPIC_PREFIX : MOVE_PREFIX);
+		const refused = await admitTap(ws, room, platform, observerCheck(room), limited, feed ? TOPIC_PREFIX : MOVE_PREFIX);
 		return refused === 'WS_CLOSED' ? 'FORBIDDEN' : refused;
 	}
 

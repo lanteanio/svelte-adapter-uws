@@ -4717,6 +4717,13 @@ export interface Platform {
 	 * Observer mode uses the configured client wire-topic alphabet. Ordinary
 	 * server checks may authorize a topic before establishing membership.
 	 *
+	 * A plugin that puts connections on a channel of its own passes it as
+	 * `tap`: `__name:` followed by `topic`. Confirmed membership of it then
+	 * counts like that of the topic, before and after the hook. A name of
+	 * another form, or for another topic, is ignored. When the answer rests on
+	 * the channel alone, the call sets `tapOnly` on the options object: do not
+	 * keep the connection on the channel longer than whoever put it there.
+	 *
 	 * @example
 	 * ```js
 	 * // Inside a stream-RPC handler that gates before running the
@@ -4733,7 +4740,7 @@ export interface Platform {
 	checkSubscribe(
 		ws: PortableWebSocket<any>,
 		topic: string,
-		options?: { requireGrant?: boolean }
+		options?: { requireGrant?: boolean; tap?: string; tapOnly?: boolean }
 	): Promise<string | null>;
 
 	/**

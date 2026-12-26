@@ -2514,7 +2514,7 @@ export default function uws(options = {}) {
 					observerRequiresMembership = requiresObserverMembership(handlers.subscribe, handlers.subscribeBatch);
 					const granted = observableSubscriptions(ws, topic);
 					if (granted === undefined) { closedWsAbortsV++; return 'FORBIDDEN'; }
-					if (deniesUngrantedObserve(wireSubscribeArmed(SUBSCRIBE_AUTHZ_V, ws.getUserData()), observerRequiresMembership, granted, topic)) {
+					if (deniesUngrantedObserve(wireSubscribeArmed(SUBSCRIBE_AUTHZ_V, ws.getUserData()), observerRequiresMembership, granted, topic, ws, opts)) {
 						noticeUnheldSnapshot(ws, topic, SUBSCRIBE_AUTHZ_V);
 						return 'FORBIDDEN';
 					}
@@ -2533,7 +2533,7 @@ export default function uws(options = {}) {
 					// not produce an allow answer after it is gone.
 					const granted = observableSubscriptions(ws, topic);
 					if (granted === undefined) { closedWsAbortsV++; return 'FORBIDDEN'; }
-					if (deniesUngrantedObserve(wireSubscribeArmed(SUBSCRIBE_AUTHZ_V, ws.getUserData()), observerRequiresMembership, granted, topic)) {
+					if (deniesUngrantedObserve(wireSubscribeArmed(SUBSCRIBE_AUTHZ_V, ws.getUserData()), observerRequiresMembership, granted, topic, ws, opts)) {
 						return 'FORBIDDEN';
 					}
 				}
