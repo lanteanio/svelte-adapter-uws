@@ -280,10 +280,11 @@ minute for each hook.
 
 Decide in the hook itself. `platform.subscribe` and `platform.checkSubscribe`
 ask the hook, so calling one for the topic the hook is deciding runs the hook
-again, thousands of times for one request. Once 4096 of these calls wait on one
-connection, its further ones answer `RATE_LIMITED` until all have answered, and
-the server [says so once](./errors.md#adapter-err-subscribe-hook-loop). Calling
-them for another topic is fine unless the rule for that topic asks back.
+again, thousands of times for one request, also when the hook does not wait for
+the answer. Once 4096 of these calls wait on one connection, or 16384 started
+without a pause, its further ones answer `RATE_LIMITED` until none waits, and the
+server [says so once](./errors.md#adapter-err-subscribe-hook-loop). Calling them
+for another topic is fine unless the rule for that topic asks back.
 
 The client automatically retries only `RATE_LIMITED` by default (see
 [Capacity model](./adapter-options.md#capacity-model)). If a temporary database or session-store

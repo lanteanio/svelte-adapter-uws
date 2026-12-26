@@ -56,9 +56,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   every 250 ms. A `subscribe` hook that calls `group.hooks.subscribe` has to
   return its result, which can now be a promise.
 - A `subscribe` hook that calls `platform.checkSubscribe` for the topic it is
-  deciding no longer runs itself until the server is out of memory. The call
-  answers `RATE_LIMITED` once 4096 are waiting on one connection, until all of
-  them have answered. The server
+  deciding no longer runs itself until the server is out of memory or, without
+  `await`, forever. The call answers `RATE_LIMITED` once 4096 are waiting on one
+  connection or 16384 started without a pause, until none waits. The server
   [names the cause once](./docs/errors.md#adapter-err-subscribe-hook-loop), also
   for a hook that calls `platform.subscribe`.
 - Every way to publish now reaches exactly the connections that are on the

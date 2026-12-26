@@ -1,6 +1,6 @@
 // A subscribe hook that asks the platform about the topic it is deciding runs
-// itself. On every server surface the runs of one connection end at the budget
-// for pending checks, also when the hook asks twice, and the server says once
+// itself. On every server surface the runs of one connection end at a limit,
+// also when the hook asks twice or does not wait for the answer, and the server says once
 // which hook does it.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -17,6 +17,7 @@ function handler() {
 		async subscribe(ws, topic, { platform }) {
 			// A loop without an end would never let the test time out.
 			if (++runs > 10 * LIMIT) return new Promise(() => {});
+			if (topic === 'loose:check') { await null; platform.checkSubscribe(ws, topic); return; }
 			if (topic === 'loop:check') return await platform.checkSubscribe(ws, topic);
 			if (topic.startsWith('twice:')) {
 				const ask = topic === 'twice:check' ? 'checkSubscribe' : 'subscribe';
@@ -84,7 +85,7 @@ for (const [name, start] of Object.entries(surfaces)) {
 			expect(await subscribe('loop:check')).toEqual([LIMIT + 1, 'RATE_LIMITED']);
 			expect(notices()).toHaveLength(1);
 			expect(notices()[0]).toMatch(/subscribe or subscribeBatch hook that calls platform\.subscribe or platform\.checkSubscribe/);
-			expect(notices()[0]).toContain('A connection has ' + LIMIT + ' subscribe checks');
+			expect(notices()[0]).toContain('A connection has ' + LIMIT + ' subscribe checks waiting for their hook, or started ' + 4 * LIMIT + ' ');
 			expect(await subscribe('loop:subscribe')).toEqual([LIMIT, 'subscribed']);
 			expect(notices()).toHaveLength(1);
 			// Every run was counted out again.
@@ -97,6 +98,14 @@ for (const [name, start] of Object.entries(surfaces)) {
 			expect(answer).toBe('RATE_LIMITED');
 			expect(runs).toBeGreaterThan(LIMIT);
 			expect(runs).toBeLessThanOrEqual(2 * LIMIT + 1);
+			expect(await subscribe('plain')).toEqual([1, 'subscribed']);
+		}, 60000);
+
+		it('ends the loop of a hook that does not wait for its check', async () => {
+			const [runs, answer] = await subscribe('loose:check');
+			expect([runs, answer]).toEqual([4 * LIMIT + 1, 'subscribed']);
+			expect(notices()).toHaveLength(1);
+			expect(await subscribe('loose:check:2')).toEqual([1, 'subscribed']);
 			expect(await subscribe('plain')).toEqual([1, 'subscribed']);
 		}, 60000);
 
@@ -136,6 +145,19 @@ describe('the count of checks in flight', () => {
 		expect(beginSubscribeCheck(ws)).toBeNull();
 		endSubscribeCheck(counted);
 		expect(beginSubscribeCheck(ws)).not.toBeNull();
+	});
+
+	it('lets checks that overlap start without end while the event loop turns', async () => {
+		const ws = connection();
+		let held = beginSubscribeCheck(ws);
+		for (let i = 0; i < 10 * LIMIT; i++) {
+			if (i % LIMIT === 0) await new Promise(setImmediate);
+			const next = beginSubscribeCheck(ws);
+			expect(next).not.toBeNull();
+			endSubscribeCheck(held);
+			held = next;
+		}
+		endSubscribeCheck(held);
 	});
 
 	it.each([['closed meanwhile', () => { throw new Error('closed'); }], ['has no user data', () => undefined]])('ends a loop on a socket that %s', (_, getUserData) => {

@@ -30,6 +30,7 @@
 // alternative was a silent cluster-routing break in production.
 
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { setImmediateTimer } from '../runtime.js';
 import { MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_SUBSCRIPTIONS_PER_CONNECTION, LEASE_SUB_CONTRIBUTION_CAP } from './caps.js';
 import { CLOSE_PENDING_SUBSCRIBE, isClosePending } from './close-frame.js';
 // Cyclic with subscribe-policy.js, which imports isPluginOwnedTopic from here.
@@ -86,11 +87,18 @@ export const WS_PENDING_SUBSCRIBES = Symbol.for('adapter-uws.ws.pending-subscrib
  */
 export const WS_PENDING_SUBSCRIBES_TOTAL = Symbol.for('adapter-uws.ws.pending-subscribes-total');
 
-/** Per-connection count of server-side checks and subscribes whose hook has not answered yet. */
+/**
+ * Per-connection count of server-side checks and subscribes. The low bits count those
+ * whose hook has not answered yet, the bits above them those started since none waited
+ * or, past the limit, since the last turn of the event loop. Zero while none waits.
+ */
 const WS_PENDING_CHECKS = Symbol.for('adapter-uws.ws.pending-checks');
 
-// Added to the count from the moment it reaches the limit until it is back at zero.
-const CHECKS_REFUSED = 2 ** 20;
+const CHECK_STARTED = 2 ** 13;
+const CHECKS_RUNNING = CHECK_STARTED - 1;
+// Set from the moment a limit is reached until no check waits.
+const CHECKS_REFUSED = 2 ** 29;
+const MAX_CHECKS_STARTED = 4 * MAX_PENDING_SUBSCRIBES_PER_CONNECTION;
 
 // A closed socket has no user data. Checks for all of them share one count.
 const CLOSED_CHECKS = { [WS_PENDING_CHECKS]: 0 };
@@ -134,7 +142,9 @@ export function pendingSubscribeTotal(ud) {
  * application's hook. A hook that asks about its own topic runs itself, and
  * nothing else ends that. One that asks twice would start a new round after each
  * answer, twice as many with every level, so once the limit is reached all are
- * refused until those that run have answered.
+ * refused until those that run have answered. One that does not wait for its answer
+ * leaves one or two waiting at any time and never lets the event loop turn, so those
+ * started in one turn are limited as well.
  *
  * @param {any} ws
  * @param {number} [pending] - subscribes of the connection in flight, held to the same limit
@@ -143,19 +153,28 @@ export function pendingSubscribeTotal(ud) {
 export function beginSubscribeCheck(ws, pending = 0) {
 	let ud;
 	try { ud = ws.getUserData() ?? CLOSED_CHECKS; } catch { ud = CLOSED_CHECKS; }
-	const running = ud[WS_PENDING_CHECKS] ?? 0;
-	if (exceedsPendingSubscribeCap({ pending: Math.max(running, pending), max: MAX_PENDING_SUBSCRIBES_PER_CONNECTION })) {
+	const count = ud[WS_PENDING_CHECKS] ?? 0;
+	const running = count & CHECKS_RUNNING;
+	if (!(count < MAX_CHECKS_STARTED * CHECK_STARTED) ||
+		exceedsPendingSubscribeCap({ pending: Math.max(running, pending), max: MAX_PENDING_SUBSCRIBES_PER_CONNECTION })) {
 		// Without one that runs, nothing would end the refusal.
-		if (running > 0 && running < CHECKS_REFUSED) ud[WS_PENDING_CHECKS] = running + CHECKS_REFUSED;
+		if (running > 0) ud[WS_PENDING_CHECKS] = count | CHECKS_REFUSED;
 		return null;
 	}
-	ud[WS_PENDING_CHECKS] = running + 1;
+	if (count - running === MAX_PENDING_SUBSCRIBES_PER_CONNECTION * CHECK_STARTED) setImmediateTimer(forgetStartedChecks, ud);
+	ud[WS_PENDING_CHECKS] = count + CHECK_STARTED + 1;
 	return ud;
+}
+
+/** @param {any} counted */
+function forgetStartedChecks(counted) {
+	if (counted[WS_PENDING_CHECKS] < CHECKS_REFUSED) counted[WS_PENDING_CHECKS] &= CHECKS_RUNNING;
 }
 
 /** @param {any} counted - what {@link beginSubscribeCheck} returned */
 export function endSubscribeCheck(counted) {
-	if (--counted[WS_PENDING_CHECKS] === CHECKS_REFUSED) counted[WS_PENDING_CHECKS] = 0;
+	const count = counted[WS_PENDING_CHECKS] - 1;
+	counted[WS_PENDING_CHECKS] = (count & CHECKS_RUNNING) === 0 ? 0 : count;
 }
 
 /**
