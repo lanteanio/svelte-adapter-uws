@@ -1329,24 +1329,13 @@ function scanStateVector(u8) {
 }
 
 /**
- * Canonical parent identity for an integrated Item on `doc`: distinguishes
- * root types by object identity and nested types by their creating item
- * together with `parentSub`.
+ * The container of an integrated Item on `doc`. Yjs has one object for each.
  * @param {Y.Item} item
- * @returns {{ parentKey: string | Y.AbstractType, parentSub: string | null } | null}
+ * @returns {StructEntry['parentInfo']}
  */
 function resolveDocItemParent(item) {
 	const p = item.parent;
-	if (!(p instanceof Y.AbstractType)) return null;
-	if (p._item !== null) {
-		return {
-			parentKey: 'i:' + p._item.id.client + ':' + p._item.id.clock,
-			parentSub: item.parentSub
-		};
-	}
-	// Yjs interns the current root type in doc.share. Comparing the object
-	// avoids searching the entire root map for every integrated anchor.
-	return { parentKey: p, parentSub: item.parentSub };
+	return p instanceof Y.AbstractType ? { parentKey: p, parentSub: item.parentSub } : null;
 }
 
 /**
@@ -1649,7 +1638,8 @@ function listBound(doc, first, types, keyed) {
  * between; document items have neither. `above` counts the document structs of
  * the same client from this one on. `front` is what a frame put directly behind
  * the last unit of one of its own structs. `last` is false for a value of a map
- * key that another one may come behind.
+ * key that another one may come behind. `depth` says how deep a container that
+ * comes with the frame is nested.
  * @typedef {{
  *   client: number,
  *   clock: number,
@@ -1657,7 +1647,7 @@ function listBound(doc, first, types, keyed) {
  *   isItem: boolean,
  *   isContentType: boolean,
  *   isDeletedContent: boolean,
- *   parentInfo: { parentKey: string | Y.AbstractType, parentSub: string | null } | null,
+ *   parentInfo: { parentKey: ContainerKey, parentSub: string | null } | null,
  *   origin: AnchorId | null,
  *   rightOrigin: AnchorId | null,
  *   docItem: Y.Item | null,
@@ -1666,8 +1656,14 @@ function listBound(doc, first, types, keyed) {
  *   right: AnchorId | null,
  *   above: number,
  *   front?: AnchorId,
- *   last?: boolean
+ *   last?: boolean,
+ *   depth: number
  * }} StructEntry
+ */
+/**
+ * What a container is known by: its type in the document, the entry of one that
+ * comes with the frame, or the name of a root the document does not have yet.
+ * @typedef {Y.AbstractType<any> | StructEntry | string} ContainerKey
  */
 
 /**
@@ -2368,32 +2364,9 @@ const EMPTY_UPDATE_ANALYSIS = Object.freeze({ valid: true, noop: true, createsPe
 
 const TEXT_INSERT_ANALYSIS = Object.freeze({ valid: true, noop: false, createsPending: false, touchesPending: false });
 
-/**
- * Look up an already-integrated `Y.AbstractType` container on `doc` from a
- * root object or an unresolved root or nested item key. Returns `null`
- * when the container is not yet present on `doc`.
- * @param {string | Y.AbstractType} parentKey
- * @param {Y.Doc} doc
- * @returns {Y.AbstractType | null}
- */
-function resolveLiveType(parentKey, doc) {
-	if (typeof parentKey !== 'string') return parentKey;
-	if (parentKey.startsWith('r:')) {
-		return doc.share.get(parentKey.slice(2)) ?? null;
-	}
-	if (parentKey.startsWith('i:')) {
-		const sep = parentKey.indexOf(':', 2);
-		if (sep < 0) return null;
-		const client = Number(parentKey.slice(2, sep));
-		const clock = Number(parentKey.slice(sep + 1));
-		const existing = doc.store.clients.get(client);
-		if (!existing || existing.length === 0 || clock < existing[0].id.clock || clock >= Y.getState(doc.store, client)) {
-			return null;
-		}
-		const st = existing[Y.findIndexSS(existing, clock)];
-		if (st instanceof Y.Item && st.content instanceof Y.ContentType) return st.content.type;
-	}
-	return null;
+/** The type with this key if the document has it. @param {ContainerKey} parentKey @returns {Y.AbstractType<any> | null} */
+function typeOf(parentKey) {
+	return parentKey instanceof Y.AbstractType ? parentKey : null;
 }
 
 /**
@@ -2402,7 +2375,7 @@ function resolveLiveType(parentKey, doc) {
  * an entry in the delete set. With garbage collection Yjs keeps the number of
  * units of every item in them and nothing else. Nothing is counted for
  * containers nested deeper than Yjs can delete.
- * @param {Map<Y.AbstractType<any> | string, SizeChange>} goes takes the containers in these, with what each counts towards
+ * @param {Map<ContainerKey, SizeChange>} goes takes the containers in these, with what each counts towards
  * @param {Map<number, Array<{ clock: number, len: number }>>} named the deletes of the update
  * @param {Y.Doc} doc
  * @returns {number} how deep they are nested in each other
@@ -2414,14 +2387,14 @@ function countContainers(goes, named, doc) {
 		for (const value of type._map.values()) for (let item = value; item !== null; item = item.left) visit(item, size);
 	};
 	// A Map takes in what is added while it is walked, so each one is read once.
-	for (const [type, size] of goes) if (typeof type !== 'string') visitItems(type, ({ deleted, content }) => {
+	for (const [type, size] of goes) if (type instanceof Y.AbstractType) visitItems(type, ({ deleted, content }) => {
 		if (!deleted && content instanceof Y.ContentType && !goes.has(content.type)) goes.set(content.type, size);
 	}, size);
 	let deepest = 0;
 	/** @type {Map<Y.AbstractType<any>, number>} */
 	const depths = new Map();
 	for (const type of goes.keys()) {
-		if (typeof type === 'string') continue;
+		if (!(type instanceof Y.AbstractType)) continue;
 		const path = [];
 		let above = type;
 		for (; goes.has(above) && !depths.has(above); above = /** @type {any} */ (above._item).parent) path.push(above);
@@ -2431,7 +2404,7 @@ function countContainers(goes, named, doc) {
 	}
 	if (deepest > MAX_ANY_DEPTH) return deepest;
 	for (const [type, size] of goes) {
-		if (typeof type === 'string') continue;
+		if (!(type instanceof Y.AbstractType)) continue;
 		/** The units counted last. One entry holds all that follow each other. */
 		let of = -1;
 		let from = 0;
@@ -2573,7 +2546,7 @@ function textInsertGrowth(u8, doc) {
  * @param {StructEntry[] | null} placed the items of the frame that integrate, null for a frame without structs
  * @param {Map<number, StructEntry[]> | null} brought what the frame integrates, by client in clock order
  * @param {SizeChange} size
- * @param {Map<Y.AbstractType<any> | string, SizeChange>} goes takes the containers that go: by type in the document, by key in the frame
+ * @param {Map<ContainerKey, SizeChange>} goes takes the containers that go
  */
 function readDeletes(dsClients, doc, afterClockOf, placed, brought, size, goes) {
 	let createsPending = false;
@@ -2631,7 +2604,7 @@ function readDeletes(dsClients, doc, afterClockOf, placed, brought, size, goes) 
 					const entry = own[i];
 					if (!entry.isItem || entry.isDeletedContent) continue;
 					for (const at of [clock, end]) if (at > entry.clock && at < entry.end) size.adds += cutBytes({ client, clock: at }, entry.rightOrigin, entry.end - entry.clock);
-					if (entry.isContentType) goes.set('i:' + client + ':' + entry.clock, size);
+					if (entry.isContentType) goes.set(entry, size);
 					const { content, contentClock } = /** @type {NormalizedStruct} */ (entry.struct);
 					if (doc.gc) size.frees += freedBytes(content, Math.max(clock, entry.clock) - contentClock, Math.min(end, entry.end) - contentClock);
 				}
@@ -2951,8 +2924,9 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 	/** Where the structs so far cut items of the document. @type {Map<number, number[]>} */
 	const docCuts = new Map();
 	let numDocCuts = 0;
-	/** The last place that was charged. Many items can name one, mostly one after the other. */
-	let lastCut = '';
+	/** The last place that was cut. Many items can name one, mostly one after the other. */
+	let lastCutClient = -1;
+	let lastCutClock = -1;
 	/** Whether what Yjs copies is counted. */
 	const counting = maxCopies < Infinity && (decoded.structs.length + numDeleteRanges > FEW_PLACES || doc.store.pendingDs !== null);
 	/** What Yjs copies for the structs so far, in array values. The next two are only there for a count. */
@@ -2967,7 +2941,7 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 	const values = new Map();
 	/** The keys whose stored value is a container and gets a rival. @type {ReturnType<typeof createListOrder> | null} */
 	let rivals = null;
-	/** How deep containers are nested, by type or by the key of one that comes with the frame. @type {Map<any, number>} */
+	/** How deep containers of the document are nested. @type {Map<Y.AbstractType<any> | null, number>} */
 	const depths = new Map();
 	/** How deep a client may nest them. Not given for a document that is built, whose size is read afterwards. */
 	const maxDepth = limits?.maxDepth;
@@ -2978,9 +2952,9 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 	/** @type {SizeChange} */
 	const size = { adds: 0, frees: 0, known: 0 };
 	/**
-	 * Containers that go, by type in the document and by key in the frame, with
-	 * what they count towards. One that may stay has a count of its own.
-	 * @type {Map<Y.AbstractType<any> | string, SizeChange>}
+	 * Containers that go, with what they count towards. One that may stay has a
+	 * count of its own.
+	 * @type {Map<ContainerKey, SizeChange>}
 	 */
 	const goes = new Map();
 	/** @param {number} client */
@@ -3019,7 +2993,8 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 					struct: null,
 					left: null,
 					right: null,
-					above: existing.length - index
+					above: existing.length - index,
+					depth: 0
 				};
 			}
 			return {
@@ -3036,7 +3011,8 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 				struct: null,
 				left: null,
 				right: null,
-				above: 0
+				above: 0,
+				depth: 0
 			};
 		}
 		return frameEntry(client, clock);
@@ -3081,7 +3057,7 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 		let next = behind?.get(at);
 		if (next === undefined) {
 			if (origin === null) {
-				const type = resolveLiveType(parentKey, doc);
+				const type = typeOf(parentKey);
 				if (type !== null && parentSub !== null && type._map.has(parentSub)) return false;
 				next = type !== null && parentSub === null && type._start !== null ? type._start.id : null;
 			} else if (origin.clock < left.end - 1) {
@@ -3140,7 +3116,7 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 	/** @param {AnchorId} id */
 	const holderOf = (id) => id.clock < Y.getState(doc.store, id.client) ? getDocItem(doc, id) : frameEntry(id.client, id.clock);
 	/** @param {StructEntry} entry */
-	const containerOf = (entry) => resolveLiveType(entry.parentInfo.parentKey, doc);
+	const containerOf = (entry) => typeOf(entry.parentInfo.parentKey);
 
 	/**
 	 * The lists with the items integrated so far in place, once an item needs
@@ -3226,7 +3202,7 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 			// gone it was of another list, or dropped here, and the item goes into
 			// the list of its left one, as it does where the right one still is.
 			const list = left?.isItem ? left.parentInfo : null;
-			const type = list && resolveLiveType(list.parentKey, doc);
+			const type = list && typeOf(list.parentKey);
 			const gone = list === null || (type !== null && isTypeOrAncestorDeleted(type, deletedParents));
 			return { ok: gone, resolvedParent: gone ? null : list, left, right };
 		}
@@ -3240,7 +3216,7 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 			return { ok, resolvedParent: (left ?? right)?.parentInfo ?? null, left, right };
 		}
 		if (typeof s.parent === 'string') {
-			return { ok: true, resolvedParent: { parentKey: doc.share.get(s.parent) ?? 'r:' + s.parent, parentSub: s.parentSub }, left, right };
+			return { ok: true, resolvedParent: { parentKey: doc.share.get(s.parent) ?? s.parent, parentSub: s.parentSub }, left, right };
 		}
 		const parentSt = vLookupStruct(s.parent.client, s.parent.clock);
 		if (!parentSt) return { ok: false, resolvedParent: null, left, right };
@@ -3250,7 +3226,7 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 		if (!parentSt.isContentType) return { ok: false, resolvedParent: null, left, right };
 		return {
 			ok: true,
-			resolvedParent: { parentKey: 'i:' + s.parent.client + ':' + s.parent.clock, parentSub: s.parentSub },
+			resolvedParent: { parentKey: parentSt.docItem !== null ? parentSt.docItem.content.type : parentSt, parentSub: s.parentSub },
 			left,
 			right
 		};
@@ -3332,10 +3308,11 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 		if (!entry.isItem || clock <= entry.clock || clock > entry.end || (clock === entry.end && (docItem !== null || !stays))) return;
 		const key = docItem ?? entry;
 		const content = docItem !== null ? docItem.content : struct.content;
-		const at = entry.client + ':' + clock;
-		if (sized && clock < entry.end && at !== lastCut) {
-			size.adds += cutBytes({ client: entry.client, clock }, entry.rightOrigin, entry.end - entry.clock);
-			lastCut = at;
+		const again = clock === lastCutClock && entry.client === lastCutClient;
+		if (clock < entry.end && !again) {
+			if (sized) size.adds += cutBytes({ client: entry.client, clock }, entry.rightOrigin, entry.end - entry.clock);
+			lastCutClient = entry.client;
+			lastCutClock = clock;
 		}
 		if (docItem === null && stays && isValues(content) && entry.parentInfo.parentSub === null) {
 			const id = entry.client + ':' + struct.clock;
@@ -3346,7 +3323,7 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 			return;
 		}
 		if (clock === entry.end) return;
-		if (docItem !== null) {
+		if (docItem !== null && !again) {
 			const known = docCuts.get(entry.client);
 			if (known === undefined) docCuts.set(entry.client, [clock]);
 			else known.push(clock);
@@ -3358,6 +3335,8 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 			copies += copiesForCut(content, clock - (docItem !== null ? entry.clock : struct.contentClock), entry.end - entry.clock);
 			return;
 		}
+		if (again && docItem !== null) return;
+		const at = entry.client + ':' + clock;
 		if (cuts.has(at)) return;
 		cuts.add(at);
 		let before = cutsOf.get(key);
@@ -3419,7 +3398,7 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 	function gcEntry(client, clock, end) {
 		return {
 			client, clock, end, isItem: false, isContentType: false, isDeletedContent: false,
-			parentInfo: null, origin: null, rightOrigin: null, docItem: null, struct: null, left: null, right: null, above: 0
+			parentInfo: null, origin: null, rightOrigin: null, docItem: null, struct: null, left: null, right: null, above: 0, depth: 0
 		};
 	}
 
@@ -3472,7 +3451,7 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 			const goesWith = wins ? size : { adds: 0, frees: 0, known: 0 };
 			if (own !== undefined) {
 				goesUnnamed(own.client, own.clock, own.end);
-				if (own.isContentType) goes.set('i:' + own.client + ':' + own.clock, goesWith);
+				if (own.isContentType) goes.set(own, goesWith);
 			} else if (!stored.deleted) {
 				goesUnnamed(stored.id.client, stored.id.clock, stored.id.clock + stored.length);
 				if (stored.content instanceof Y.ContentType) goes.set(stored.content.type, goesWith);
@@ -3481,15 +3460,17 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 			if (entry.last) return;
 		}
 		goesUnnamed(client, clock, end);
-		if (entry.isContentType) goes.set('i:' + client + ':' + clock, wins === false ? size : { adds: 0, frees: 0, known: 0 });
+		if (entry.isContentType) goes.set(entry, wins === false ? size : { adds: 0, frees: 0, known: 0 });
 	}
 
-	/** How deep an item in this container is nested. @param {string | Y.AbstractType} parentKey */
+	/** How deep an item in this container is nested. @param {ContainerKey} parentKey */
 	function depthIn(parentKey) {
+		if (!(parentKey instanceof Y.AbstractType)) return typeof parentKey === 'string' ? 0 : parentKey.depth;
 		const known = depths.get(parentKey);
 		if (known !== undefined) return known;
 		const path = [];
-		let type = resolveLiveType(parentKey, doc);
+		/** @type {Y.AbstractType<any> | null} */
+		let type = parentKey;
 		for (; type?._item && !depths.has(type); type = type._item.parent) path.push(type);
 		let depth = depths.get(type) ?? 0;
 		while (path.length > 0) depths.set(path.pop(), ++depth);
@@ -3571,7 +3552,8 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 			struct: st,
 			left: null,
 			right: null,
-			above: 0
+			above: 0,
+			depth: 0
 		};
 		let origin = st.origin;
 		let changed = lastOnly;
@@ -3604,11 +3586,10 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 			measureItem(entry, offset > 0);
 		}
 		placed.push(entry);
-		const liveType = resolveLiveType(parentInfo.parentKey, doc);
-		if (sized && st.content instanceof Y.ContentType) {
-			const depth = depthIn(parentInfo.parentKey) + 1;
-			depths.set('i:' + client + ':' + clock, depth);
-			if (!parked && depth > maxDepth) tooNested = Math.max(tooNested, depth);
+		const liveType = typeOf(parentInfo.parentKey);
+		if (sized && st.isContentType) {
+			entry.depth = depthIn(parentInfo.parentKey) + 1;
+			if (!parked && entry.depth > maxDepth) tooNested = Math.max(tooNested, entry.depth);
 		}
 		if (parentInfo.parentSub !== null) {
 			const before = offset === 0 ? left?.docItem : null;
@@ -3918,7 +3899,7 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 				}
 				for (let k = entryEndingAfter(own, clock); k < own.length && own[k].clock < clock + len; k++) {
 					const entry = own[k];
-					if (entry.isContentType) goes.set('i:' + client + ':' + entry.clock, size);
+					if (entry.isContentType) goes.set(entry, size);
 					// What the frame deletes as well was taken off with its own deletes.
 					if (!doc.gc || !entry.isItem || entry.isDeletedContent || !isRangeUntouched(decoded.ds.clients.get(client), entry.clock, entry.end)) continue;
 					const { content, contentClock } = /** @type {NormalizedStruct} */ (entry.struct);
@@ -3929,15 +3910,15 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 		if (goes.size > 0) {
 			let depth = countContainers(goes, decoded.ds.clients, doc);
 			// What the frame puts into them goes too. A container comes before what lies in it.
-			for (const { client, clock, end, origin, rightOrigin, struct, isContentType, parentInfo: { parentKey } } of placed) {
-				const key = 'i:' + client + ':' + clock;
-				const goesWith = goes.get(resolveLiveType(parentKey, doc) ?? parentKey);
+			for (const entry of placed) {
+				const { client, clock, end, origin, rightOrigin, struct, isContentType } = entry;
+				const goesWith = goes.get(entry.parentInfo.parentKey);
 				if (goesWith !== undefined) {
 					goesUnnamed(client, clock, end);
 					if (doc.gc) goesWith.frees += placeBytes(origin, rightOrigin, struct.parent, struct.parentSub);
-					if (isContentType && !goes.has(key)) goes.set(key, goesWith);
+					if (isContentType && !goes.has(entry)) goes.set(entry, goesWith);
 				}
-				if (isContentType && goes.has(key)) depth = Math.max(depth, depths.get(key));
+				if (isContentType && goes.has(entry)) depth = Math.max(depth, entry.depth);
 			}
 			if (depth > MAX_ANY_DEPTH) return tooDeepToDelete(depth);
 			for (const part of new Set(goes.values())) if (part !== size) size.adds += Math.max(0, part.adds - part.frees);
