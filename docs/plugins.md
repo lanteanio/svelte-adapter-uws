@@ -1695,6 +1695,8 @@ Pull mode schedules no frame loop or fallback command timer. Keep sampling even 
 
 **Why:** Reconciliation replays commands. The first-time guard prevents duplicate effects, while the command-seeded RNG makes the client replay and authority choose the same values. The client's key remains `null` until its first sync announces its identity.
 
+**Limits:** The page knows the numbers of `ctx.rng` before it sends a command, because it has to predict with them. A changed page can send only the commands whose draw it likes. Use them for spread or sparks. Draw dice, loot, damage or cards on the server, outside `apply`, and send the result.
+
 **Required action:** Monitor both `onOverflow(cb)` and `onStall(cb)`. Overflow means the local prediction window stopped receiving acknowledgements; stall means no authority frame arrived for `stallMs` (default 1000) on a still-open socket while a remote entity was moving. A room in which everybody is known to rest is not stalled. That needs numeric `x` and `y`: while an entity without them is in the room, any silence past `stallMs` is reported. A server that repeats unchanged positions on every tick makes them read as rest, so an outage right after such a repeat is not reported.
 
 **Required action:** Read `state[SMOOTH_FRESHNESS]` when the renderer must distinguish `'live'`, `'coasting'`, and `'stale'` remote states. An entity at rest reads `'live'`, one that went quiet while it was moving reads `'stale'`. The same stall state is available synchronously through `channel.stalled` and `stats().stalled`.
@@ -2119,7 +2121,7 @@ export async function message(ws, { data, platform }) {
 | `concurrency`     | `1`         | Max concurrent tasks per key                                                                                                                                                                                                                                                                                          |
 | `maxSize`         | `1_000_000` | Max waiting tasks per key (rejects with `QUEUE_FULL` when exceeded). Pass `Infinity` to disable the cap (not recommended at uWS scale)                                                                                                                                                                                |
 | `maxKeys`         | `1_000_000` | Max keys with live work. A key is live from its first accepted `push()` until it has no waiting and no running task, so draining a key frees its slot. A `push()` for a key that is not live rejects with `QUEUE_TOO_MANY_KEYS`; pushes to already-live keys are unaffected. Pass `Infinity` to disable               |
-| `maxPendingTotal` | `1_000_000` | Max waiting tasks summed across all keys. Rejects with `QUEUE_BACKLOG_FULL` regardless of how much room the selected key still has under `maxSize`. Pass `Infinity` to disable                                                                                                                                        |
+| `maxPendingTotal` | `1_000_000` | Max waiting tasks summed across all keys. Rejects with `QUEUE_BACKLOG_FULL` regardless of how much room the selected key still has under `maxSize`. Set `maxSize` well below it, or one key can take every place. Pass `Infinity` to disable                                                                                                                                        |
 | `maxRunningTotal` | `1_000_000` | Max tasks in flight summed across all keys. A scheduling bound, not an admission bound: work above it waits its turn (and is then subject to `maxPendingTotal`) rather than being rejected. Pass `Infinity` to disable                                                                                                |
 | `maxKeyLength`    | `256`       | Reject keys longer than this at `push()` entry                                                                                                                                                                                                                                                                        |
 | `onDrop`          | `null`      | Called with `{ key, task, reason }` when a bound rejects a task; `reason` is `'maxSize'`, `'maxKeys'` or `'maxPendingTotal'`. A throw or a rejection from it is contained and counted as `stats().onDropErrorsTotal`, so a broken metrics sink cannot change the shed decision or turn `push()`'s rejection into a synchronous throw |
@@ -2131,13 +2133,14 @@ Different keys are independent - `push('room-a', ...)` and `push('room-b', ...)`
 ```js
 export const queue = createQueue({
   concurrency: 4,
+  maxSize: 1000, // waiting tasks of one doc, well below maxPendingTotal
   maxKeys: 10_000, // how many docs can be mid-flight
   maxPendingTotal: 50_000, // total backlog you are willing to hold
   maxRunningTotal: 64, // total work you are willing to run at once
 });
 ```
 
-Once `maxRunningTotal` binds, keys are serviced round-robin - one task per key per turn - so a saturated key cannot hold the whole budget and starve keys that arrived later.
+Once `maxRunningTotal` binds, keys are serviced round-robin - one task per key per turn - so a busy key cannot hold every running slot. The waiting places are first come, first served across all keys. Without `maxSize`, one key can take all of them, and a push for any other key is then refused with `QUEUE_BACKLOG_FULL`.
 
 #### Shedding
 
