@@ -54,7 +54,7 @@ import { closeResumeBuffer, openResumeBuffer, settleResumeBuffer } from './runti
 import { authorizeResumeTopics, replayDeniedFrame, replayTruncatedFrame, resumedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
 import { createOpenContext, getMountedMessageHook, runOpenHook, runDrainHook, runCloseHook } from './runtime/utils/hook-boundary.js';
 import { subscribeRecorded, unsubscribeRecorded, guardSocketTopics, receivedTopics, receivesTopic, subscribeToCohort } from './runtime/utils/subscription-topics.js';
-import { guardSocketReceiver, markSocketClosed, openUserData } from './runtime/utils/socket-receiver.js';
+import { guardSocketReceiver, isSocketClosed, markSocketClosed, openUserData } from './runtime/utils/socket-receiver.js';
 import { flushWireRetirements, retirementsFull, sendWireRetirement } from './runtime/utils/wire-retirement.js';
 import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, beforeOpenHook, corkUpgrade, guardCloseFrames, endWithCloseGuard, closeFrameReason, isClosePending, flushPendingClose, clearPendingClose, getCloseDeadlineIntent, isDeferredRecoveryClose } from './runtime/utils/close-frame.js';
 import { LEAVE_CLOSE_CODE } from './runtime/utils/close-contract.js';
@@ -1048,7 +1048,7 @@ export async function createTestServer(input = {}) {
 		const pending = userData[WS_COALESCED];
 		if (!pending) return;
 		// Any flush ends the wait, an empty one too (see production).
-		pending.awaitingDrain = false;
+		pending.startFlush();
 		if (pending.size === 0) return;
 		let callerError = null;
 		let pressured = false;
@@ -1317,7 +1317,11 @@ export async function createTestServer(input = {}) {
 		if (!wire.state) return null;
 		let m = ud[WS_WIRE_STATE];
 		if (m === null) return null;
-		if (!m) { m = new Map(); ud[WS_WIRE_STATE] = m; }
+		if (!m) {
+			m = new Map();
+			// On frozen user data as production: that connection reads JSON.
+			if (!Reflect.set(ud, WS_WIRE_STATE, m)) return null;
+		}
 		let entry = m.get(wire.capability);
 		if (entry === undefined) {
 			let state = null;
@@ -1367,7 +1371,10 @@ export async function createTestServer(input = {}) {
 	function poisonWireStateT(ws, ud, capability) {
 		let m = ud[WS_WIRE_STATE];
 		if (m === null) return;
-		if (!m) { m = new Map(); ud[WS_WIRE_STATE] = m; }
+		if (!m) {
+			m = new Map();
+			if (!Reflect.set(ud, WS_WIRE_STATE, m)) return;
+		}
 		const entry = m.get(capability);
 		if (entry !== undefined && entry.poisoned === true) return;
 		const detach = entry && typeof entry.detach === 'function' ? entry.detach : null;
@@ -1498,6 +1505,11 @@ export async function createTestServer(input = {}) {
 			json: topic + '\0json'
 		};
 	}
+	/** The connections a publish still reaches: production's index has let go of a closing one. */
+	function* openConnectionsT() {
+		for (const ws of wsConnections) if (!isClosePending(ws) && !isSocketClosed(ws)) yield ws;
+	}
+
 	/**
 	 * Establish membership before deciding whether a cold publish needs JSON.
 	 * A refused wire-id moves the subscriber to the JSON cohort. A full table
@@ -1602,8 +1614,7 @@ export async function createTestServer(input = {}) {
 		const capability = isEntry ? entryOrCap.capability : entryOrCap;
 		const names = isEntry ? entryOrCap : cohortTopicsT(topic);
 		const { bin, json } = names;
-		if (caps && caps.has(capability) && !wireStatePoisonedT(ud, capability)) {
-			openSharedRecords(ud);
+		if (caps && caps.has(capability) && !wireStatePoisonedT(ud, capability) && openSharedRecords(ud)) {
 			const held = ud[WS_SHARED_COHORTS];
 			if (held && held.has(topic)) {
 				const announced = ud[WS_ANNOUNCED_SHARED_IDS];
@@ -1696,7 +1707,7 @@ export async function createTestServer(input = {}) {
 			const { topic, entry } = items[i];
 			if (seen.has(topic)) continue;
 			seen.add(topic);
-			if (!caps.has(entry.capability) || wireStatePoisonedT(ud, entry.capability) || (held && held.has(topic))) {
+			if (!caps.has(entry.capability) || wireStatePoisonedT(ud, entry.capability) || (held && held.has(topic)) || !openSharedRecords(ud)) {
 				joinCohortT(ws, ud, topic, entry);
 				if (isClosePending(ws) || (subs && isSettledSubscriptionRegistry(subs))) {
 					releasePending(0);
@@ -1704,7 +1715,6 @@ export async function createTestServer(input = {}) {
 				}
 				continue;
 			}
-			openSharedRecords(ud);
 			const liveId = sharedWireIds.get(topic);
 			if (liveId !== undefined && announced !== undefined && announced.get(topic) === liveId) {
 				const id = sharedWireIds.acquire(topic);
@@ -2606,7 +2616,9 @@ export async function createTestServer(input = {}) {
 					const cohortNoSeq = seqOnWire === 0 && capCountsT.count(WIRE_NO_SEQ_CAP) >= wsConnections.size;
 					const id = sharedWireIds.get(topic);
 					if (!isRelay) {
-						const binCount = Math.min(sharedWireIds.refs(topic), recipients);
+						// A closing socket keeps its shared id, as production.
+						const refs = sharedWireIds.refs(topic);
+						const binCount = Math.min(refs + sharedWireIds.jsonRefs(topic) > recipients ? app.numSubscribers(bin) : refs, recipients);
 						const jsonCount = recipients - binCount;
 						chargeEgressT(topic, egressTenant, 1, recipients,
 							binaryFrameChargeBytes(payload.length, seqOnWire, cohortNoSeq, id, epoch) * binCount +
@@ -2652,7 +2664,7 @@ export async function createTestServer(input = {}) {
 					topic, envelope: env,
 					getEnvelope: env !== null ? undefined : fallbackEnv,
 					epoch,
-					seq: seqOnWire, excludeWs, connections: wsConnections,
+					seq: seqOnWire, excludeWs, connections: openConnectionsT(),
 					ensureId: ensureWireIdT, isPoisoned: wireStatePoisonedT,
 					poison: poisonWireStateT, send: sendWireFanoutT,
 					cache: deliveryAuthorization.cache()
@@ -3224,7 +3236,7 @@ export async function createTestServer(input = {}) {
 				userData[WS_COALESCED] = pending;
 			}
 			if (pending.size >= MAX_COALESCED_KEYS_PER_CONNECTION && !pending.has(key)) {
-				pending.delete(pending.keys().next().value);
+				pending.dropOldest();
 				skippedEvents.lost(ws, userData);
 			}
 			const entry = { topic, event, data, prefix };

@@ -355,9 +355,10 @@ describeMaybe('SSR dynamic compression ceiling and strong-ETag weakening', () =>
 				expect(headerOf(rec, 'etag')).toBe('"app-pre"');
 			}
 
-			// 6. 206 Partial Content, and Content-Range on any status
+			// 6. 206 Partial Content, and a Content-Range in bytes on any status
 			const range = { 'content-range': `bytes 0-${html.length - 1}/${html.length}` };
-			for (const [status, extra] of /** @type {[number, Record<string, string>][]} */ ([[206, range], [206, {}], [200, range]])) {
+			const rows = { 'content-range': 'posts 0-24/319' };
+			for (const [status, extra] of /** @type {[number, Record<string, string>][]} */ ([[206, range], [206, {}], [206, rows], [200, range], [200, { 'content-range': 'Bytes */9' }]])) {
 				const rec = createRecorder();
 				await writeResponse(
 					rec.res,
@@ -367,6 +368,13 @@ describeMaybe('SSR dynamic compression ceiling and strong-ETag weakening', () =>
 				);
 				expect(headerOf(rec, 'content-encoding')).toBeUndefined();
 				expect(headerOf(rec, 'etag')).toBe('"partial"');
+			}
+			// A list says with the same field which rows it has.
+			for (const value of ['posts 0-24/319', '0-24/319', 'bytes-of-rows 0-24/319']) {
+				const rec = createRecorder();
+				await writeResponse(rec.res, singleChunkResponse(html, { 'content-type': 'application/json', 'content-range': value }), { aborted: false }, 'br');
+				expect(headerOf(rec, 'content-encoding'), value).toBe('br');
+				expect(headerOf(rec, 'content-range')).toBe(value);
 			}
 
 			// 7. HEAD request (headOnly = true)

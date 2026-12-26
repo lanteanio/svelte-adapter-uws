@@ -229,7 +229,8 @@ import { createCursor } from '../src/plugins/cursor/server.js';
 		const [mover, slow, all] = [await join(), await join(), await join()];
 		await settle(all, mover, 1);
 		await expect.poll(() => slow.at.get(mover.key)).toBe(1);
-		slow.socket.pause();
+		// The connection underneath: the oldest supported ws has no pause() of its own.
+		slow.socket._socket.pause();
 		const slowPeer = peers[1];
 		const junk = 'x'.repeat(1 << 20);
 		for (let i = 0; i < 64 && server.platform.bufferedAmount(slowPeer) <= 1024; i++) server.platform.send(slowPeer, 'junk', 'junk', junk);
@@ -237,7 +238,7 @@ import { createCursor } from '../src/plugins/cursor/server.js';
 		await settle(all, mover, 2);
 		await settle(all, mover, 3);
 		expect(cursors.stats().bpSkips).toBe(2);
-		slow.socket.resume();
+		slow.socket._socket.resume();
 		await expect.poll(() => server.platform.bufferedAmount(slowPeer), { interval: 1 }).toBeLessThanOrEqual(1024);
 		const since = performance.now();
 		await expect.poll(() => slow.at.get(mover.key), { interval: 5 }).toBe(3);

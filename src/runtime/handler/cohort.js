@@ -156,8 +156,7 @@ export function joinSharedCohort(ws, ud, topic, entryOrCap) {
 	const names = isEntry ? entryOrCap : cohortTopics(topic);
 	const { bin, json } = names;
 	const caps = ud[WS_CAPS];
-	if (caps && caps.has(capability) && !wireStatePoisoned(ud, capability)) {
-		openSharedRecords(ud);
+	if (caps && caps.has(capability) && !wireStatePoisoned(ud, capability) && openSharedRecords(ud)) {
 		const held = ud[WS_SHARED_COHORTS];
 		if (held && held.has(topic)) {
 			const announced = ud[WS_ANNOUNCED_SHARED_IDS];
@@ -280,7 +279,7 @@ export function joinSharedCohortsBatch(ws, ud, items) {
 		const { topic, entry } = items[i];
 		if (seen.has(topic)) continue;
 		seen.add(topic);
-		if (!caps.has(entry.capability) || wireStatePoisoned(ud, entry.capability) || (held && held.has(topic))) {
+		if (!caps.has(entry.capability) || wireStatePoisoned(ud, entry.capability) || (held && held.has(topic)) || !openSharedRecords(ud)) {
 			joinSharedCohort(ws, ud, topic, entry);
 			if (isClosePending(ws) || (subs && isSettledSubscriptionRegistry(subs))) {
 				releasePending(0);
@@ -288,7 +287,6 @@ export function joinSharedCohortsBatch(ws, ud, items) {
 			}
 			continue;
 		}
-		openSharedRecords(ud);
 		const liveId = getSharedWireId(topic);
 		if (liveId !== undefined && announced !== undefined && announced.get(topic) === liveId) {
 			const id = acquireSharedWireId(topic);

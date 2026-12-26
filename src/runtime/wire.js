@@ -702,7 +702,9 @@ export function allocWireId(ud, slotKey, topic) {
 	let slot = ud[slotKey];
 	if (!slot) {
 		slot = { byName: new Map(), next: 2 };
-		ud[slotKey] = slot;
+		// User data the application froze takes no table: no id, as for an
+		// announcement that did not go out.
+		if (!Reflect.set(ud, slotKey, slot)) return { id: -1, isNew: false };
 	}
 	const existing = slot.byName.get(topic);
 	// A room that lost a compact game frame keeps its JSON fallback on the

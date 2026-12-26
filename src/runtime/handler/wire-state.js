@@ -80,7 +80,9 @@ export function ensureWireState(ws, ud, wire) {
 	if (m === null) return null;
 	if (!m) {
 		m = new Map();
-		ud[WS_WIRE_STATE] = m;
+		// A connection whose user data the application froze reads JSON. A throw
+		// from here would take the publish from everybody else.
+		if (!Reflect.set(ud, WS_WIRE_STATE, m)) return null;
 	}
 	let entry = m.get(wire.capability);
 	if (entry === undefined) {
@@ -141,7 +143,7 @@ export function poisonWireState(ws, ud, capability) {
 	if (m === null) return;
 	if (!m) {
 		m = new Map();
-		ud[WS_WIRE_STATE] = m;
+		if (!Reflect.set(ud, WS_WIRE_STATE, m)) return;
 	}
 	const entry = m.get(capability);
 	if (entry !== undefined && entry.poisoned === true) return;
