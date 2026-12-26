@@ -374,4 +374,4 @@ up to 64 KiB before pausing input for at most ten seconds.
 
   Authentication `OPTIONS` requests receive `405 Method Not Allowed` without CORS approval in production and Vite development, including when Vite enables CORS for other application routes.
 
-  Native (non-browser) clients that need to reach this endpoint without those headers can opt out via `websocket.authPathRequireOrigin: false`. See [Security configuration](./adapter-options.md#security-configuration).
+  Native (non-browser) clients that need to reach this endpoint without those headers can opt out via `websocket.authPathRequireOrigin: false`. A request that names an `Origin` still has to pass `allowedOrigins`. See [Security configuration](./adapter-options.md#security-configuration).

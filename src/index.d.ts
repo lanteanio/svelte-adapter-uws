@@ -1897,8 +1897,10 @@ export interface WebSocketOptions {
 	 * absent, with `x-requested-with: XMLHttpRequest`, which the adapter
 	 * client always stamps.
 	 *
-	 * Set `false` to accept native (non-browser) clients without those
-	 * headers.
+	 * Set `false` to accept native (non-browser) clients that send neither.
+	 * A request that names an `Origin` still has to pass `allowedOrigins`, and
+	 * `Sec-Fetch-Site: cross-site` without an `Origin` is refused. List the
+	 * origin of a webview or of a page on another site that uses the endpoint.
 	 *
 	 * @default true
 	 */

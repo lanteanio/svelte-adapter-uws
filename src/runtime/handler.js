@@ -774,7 +774,8 @@ if (WS_ENABLED) {
 	// `Sec-Fetch-Site` is also absent) `x-requested-with: XMLHttpRequest` is
 	// accepted. Apps that need to accept this endpoint from native
 	// (non-browser) clients without these headers can set
-	// `websocket.authPathRequireOrigin: false` in svelte.config.js.
+	// `websocket.authPathRequireOrigin: false` in svelte.config.js; a request
+	// that names an `Origin` still has to pass `allowedOrigins`.
 	const AUTH_PATH_REQUIRE_ORIGIN = wsOptions.authPathRequireOrigin !== false;
 
 	// Wire-level subscribes to `__`-prefixed system topics are blocked by
@@ -1730,7 +1731,7 @@ if (WS_ENABLED) {
 
 			// A refusal before the body is read is written once a body still
 			// coming has been read and discarded, within the drain limit.
-			if (AUTH_PATH_REQUIRE_ORIGIN && !isAuthOriginAccepted(authHeaders, {
+			if (!isAuthOriginAccepted(authHeaders, {
 				allowedOrigins,
 				hostHeader: host_header,
 				protocolHeader: protocol_header,
@@ -1740,7 +1741,7 @@ if (WS_ENABLED) {
 				pinnedOrigin: origin,
 				isTls: is_tls,
 				hasUpgradeHook: false
-			})) {
+			}, AUTH_PATH_REQUIRE_ORIGIN)) {
 				refuseHeaders(res, authHeaders, (close) => res.cork(() => {
 					res.writeStatus('403 Forbidden');
 					res.writeHeader('content-type', 'text/plain');

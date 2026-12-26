@@ -953,8 +953,9 @@ export default function uws(options = {}) {
 	// Same opt-out shape as the production handler: pass
 	// `authPathRequireOrigin: false` to the dev plugin to accept native
 	// (non-browser) clients without `x-requested-with` / `Sec-Fetch-Site`
-	// / matching `Origin`.
+	// / `Origin`. Beside `devSkipOriginCheck` it accepts any `Origin` too.
 	const AUTH_PATH_REQUIRE_ORIGIN_V = options.authPathRequireOrigin !== false;
+	const AUTH_PATH_SKIP_ORIGIN_V = !AUTH_PATH_REQUIRE_ORIGIN_V && options.devSkipOriginCheck === true;
 	const ALLOWED_ORIGINS_V = canonicalizeAllowedOrigins(/** @type {'*' | 'same-origin' | string[]} */ (options.allowedOrigins ?? 'same-origin'));
 	// The ORIGIN env pin, read the same way production reads it. Under
 	// `same-origin` without a pin the check compares the request Origin against
@@ -5348,7 +5349,7 @@ export default function uws(options = {}) {
 
 				const headers = http1Headers(req);
 
-				if (AUTH_PATH_REQUIRE_ORIGIN_V && !isAuthOriginAccepted(headers, {
+				if (!AUTH_PATH_SKIP_ORIGIN_V && !isAuthOriginAccepted(headers, {
 					allowedOrigins: ALLOWED_ORIGINS_V,
 					// Same ORIGIN-env pin as production. Without it the `same-origin`
 					// mode compares the request Origin against the Host header, which
@@ -5361,7 +5362,7 @@ export default function uws(options = {}) {
 					// under SSL_CERT, and a same-origin Origin is then `https://`.
 					isTls: !!req.socket?.encrypted,
 					hasUpgradeHook: false
-				})) {
+				}, AUTH_PATH_REQUIRE_ORIGIN_V)) {
 					refuseBeforeBody(403, 'Origin not allowed', { 'content-type': 'text/plain' });
 					return;
 				}

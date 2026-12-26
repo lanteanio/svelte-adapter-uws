@@ -181,16 +181,19 @@ export function isOriginAllowed(reqOrigin, headers, ctx) {
  *   - `Sec-Fetch-Site` is absent and `x-requested-with: XMLHttpRequest` is
  *     present (fallback signal for the adapter client and legacy browsers).
  *
- * Apps that need to accept this endpoint from native (non-browser) clients
- * without these headers can opt out at the call site.
+ * With `required` false, for native (non-browser) clients, a request without an
+ * `Origin` passes unless `Sec-Fetch-Site` is `cross-site`. One that names an
+ * `Origin` comes from a page: the policy alone decides, and an origin it lists
+ * may be cross-site.
  *
  * @param {Record<string, string | undefined>} headers - request headers (lowercased keys)
  * @param {OriginCheckContext} originCtx - same shape consumed by `isOriginAllowed`
+ * @param {boolean} [required]
  * @returns {boolean}
  */
-export function isAuthOriginAccepted(headers, originCtx) {
+export function isAuthOriginAccepted(headers, originCtx, required = true) {
 	const sfs = (headers['sec-fetch-site'] || '').trim().toLowerCase();
-	if (sfs === 'cross-site') return false;
+	if (sfs === 'cross-site' && (required || headers['origin'] === undefined)) return false;
 
 	if (headers['origin'] !== undefined) {
 		return isOriginAllowed(headers['origin'], /** @type {Record<string, string>} */ (headers), {
@@ -205,7 +208,7 @@ export function isAuthOriginAccepted(headers, originCtx) {
 		});
 	}
 
-	if (originCtx.allowedOrigins === '*') return true;
+	if (!required || originCtx.allowedOrigins === '*') return true;
 	if (sfs === 'same-origin') return true;
 	if (sfs !== '') return false;
 	const xrw = (headers['x-requested-with'] || '').trim().toLowerCase();

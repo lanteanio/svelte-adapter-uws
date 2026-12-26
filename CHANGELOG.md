@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- `websocket.authPathRequireOrigin: false` lets in clients that send no `Origin`, as
+  documented, and no longer pages of any other site. A request to the auth path that names
+  an `Origin` has to pass `allowedOrigins`. If a webview or a page on another site uses the
+  endpoint, [list its origin](./docs/migrations/0.5-to-0.6.md#authpathrequireorigin-false-keeps-foreign-pages-out).
 - Files, pages and endpoint answers of up to 64 KiB wait for the socket, as larger ones
   do. What a visitor has not read yet used to be kept for the connection without a limit.
   A client that sends further requests on the same connection and does not read the
