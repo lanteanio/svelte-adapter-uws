@@ -188,10 +188,10 @@ function createTopicPlane(connection, link) {
 		if (ack.ref === undefined) return !link.retryInternalError;
 		return subscribeRefs.get(ack.topic) === ack.ref;
 	}
-	/** @type {Set<(ack: { type: 'subscribed' | 'subscribe-denied', topic: string, reason?: string, retrying?: boolean }) => void>} */
+	/** @type {Set<(ack: { type: 'subscribed' | 'subscribe-denied' | 'left', topic: string, reason?: string, retrying?: boolean }) => void>} */
 	const subscribeAckListeners = new Set();
 
-	/** @param {{ type: 'subscribed' | 'subscribe-denied', topic: string, reason?: string, retrying?: boolean }} ack */
+	/** @param {{ type: 'subscribed' | 'subscribe-denied' | 'left', topic: string, reason?: string, retrying?: boolean }} ack */
 	function notifySubscribeAck(ack) {
 		if (subscribeAckListeners.size === 0) return;
 		for (const listener of [...subscribeAckListeners]) {
@@ -468,11 +468,12 @@ function createTopicPlane(connection, link) {
 		if (topics.length === 0) return;
 		if (topics.length === 1) {
 			ws.send(JSON.stringify({ type: 'unsubscribe', topic: topics[0] }));
-			return;
+		} else {
+			for (const { topics: chunk } of chunkSubscriptions(topics, false)) {
+				ws.send(JSON.stringify({ type: 'unsubscribe-batch', topics: chunk }));
+			}
 		}
-		for (const { topics: chunk } of chunkSubscriptions(topics, false)) {
-			ws.send(JSON.stringify({ type: 'unsubscribe-batch', topics: chunk }));
-		}
+		for (const topic of topics) notifySubscribeAck({ type: 'left', topic });
 	}
 
 	// Keep attempt counts separate from scheduled work. An outstanding
@@ -702,6 +703,7 @@ function createTopicPlane(connection, link) {
 				pendingUnsubscribes.push(topic);
 			} else {
 				ws.send(JSON.stringify({ type: 'unsubscribe', topic }));
+				notifySubscribeAck({ type: 'left', topic });
 			}
 		}
 	}
@@ -894,7 +896,8 @@ function createTopicPlane(connection, link) {
 		},
 		// Internal-only subscription to per-topic subscribe acks (`subscribed`
 		// and `subscribe-denied`) so plugins such as replay can react when a
-		// delayed or retried subscribe lands on the active connection.
+		// delayed or retried subscribe lands on the active connection. `left`
+		// follows an unsubscribe of the page.
 		_onSubscribeAck(cb) {
 			if (typeof cb !== 'function') return () => {};
 			subscribeAckListeners.add(cb);

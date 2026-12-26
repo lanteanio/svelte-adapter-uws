@@ -217,6 +217,57 @@ describe.each(surfaces)('leaving a page with an open socket on %s', (name, start
 			expect([released(), frameless(), peer.events(topic, 'remove')]).toEqual([[], [], []]);
 		});
 
+		describe('when the last reader of the topic itself goes', () => {
+			it.each(['cursors and users', 'cursors', 'users'])('keeps the list of %s', async which => {
+				const topic = newRoom(), peer = await watch(topic);
+				const room = client.on(topic).subscribe(() => {}), stores = lists(topic), seen = {};
+				if (which.startsWith('cursors')) onTestFinished(stores[0].subscribe(value => { seen.cursors = value; }));
+				if (which.endsWith('users')) onTestFinished(stores[1].subscribe(value => { seen.users = value; }));
+				await wait(() => {
+					peer.move(topic, 1);
+					expect([seen.cursors?.size ?? 1, seen.users?.length ?? 1]).toEqual([1, 1]);
+				});
+
+				// Read again at once: the page never leaves the topic.
+				room();
+				const again = client.on(topic).subscribe(() => {});
+				await sleep(50);
+				expect(released()).toEqual([]);
+
+				again();
+				await wait(() => expect(released()).toEqual([topic]));
+				peer.send({ type: 'presence-join', topic });
+				await wait(() => {
+					peer.move(topic, 2);
+					if (seen.cursors) expect([...seen.cursors.values()][0]?.data.x).toBe(2);
+					if (seen.users) expect(seen.users.length).toBe(2);
+				});
+				if (!seen.cursors) return;
+				cursors.move(topic, { x: 7, y: 5 });
+				await wait(() => expect(peer.events(topic, 'update').some(frame => frame.data.data.x === 7)).toBe(true));
+			});
+
+			it('does not give a list back that the hook now refuses, until the page reads the topic again', async () => {
+				const topic = newRoom(), peer = await watch(topic);
+				const room = client.on(topic).subscribe(() => {});
+				let shown;
+				onTestFinished(cursors.cursor(topic).subscribe(value => { shown = value; }));
+				const x = () => [...shown.values()][0]?.data.x;
+				await wait(() => { peer.move(topic, 1); expect(x()).toBe(1); });
+				peer.send({ type: 'hold', topic });
+				await sleep(50);
+				room();
+				await wait(() => expect(received.filter(name => name === 'rpc')).toHaveLength(1));
+				peer.send({ type: 'release', topic, answer: false });
+				await sleep(50);
+				peer.move(topic, 2);
+				await sleep(300);
+				expect(x()).toBe(1);
+				onTestFinished(client.on(topic).subscribe(() => {}));
+				await wait(() => { peer.move(topic, 3); expect(x()).toBe(3); });
+			});
+		});
+
 		// A component reads its store when it shows the list: long after it asked for
 		// the store, or again after the list was closed.
 		it.each([

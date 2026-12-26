@@ -1114,6 +1114,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   first time no longer leaves HTTP routes and a framework that had already
   imported the module on two instances of the same modules. On Vite 6 this also
   happened when a plugin invalidated a module and imported it right away.
+- The `cursor(topic)` and `presence(topic)` lists of a page go on when its last
+  `on(topic)` closes. They used to stand still, and its own cursor moves were lost,
+  until the page was loaded again.
 - `snapshotRateLimit` also covers wire subscribes to `__presence:*` and
   `__cursor:*`, which used to get a snapshot each time. Unsubscribing a topic
   drops its waiting request at once instead of letting it use up the next slot.
