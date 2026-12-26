@@ -2,6 +2,7 @@ import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 import * as enc from 'lib0/encoding';
+import { installFakeRuntimeClock, releaseRuntimeClock } from './_helpers.js';
 
 const counters = vi.hoisted(() => ({
 	shareSteps: 0,
@@ -355,6 +356,42 @@ describe('CRDT authority clockless O(1) root lookup and O(frame) cap refusal', (
 			seed.destroy();
 		}
 	}
+
+	it('encodes a document once, however often its store refuses it, and lets it go afterwards', async () => {
+		vi.useFakeTimers();
+		installFakeRuntimeClock();
+		let attempts = 0;
+		const auth = createCrdtAuthority({ persist: { store: async () => {
+			if (++attempts < 15) throw Object.assign(new Error('lease held'), { retryAfterMs: 100 });
+		} } });
+		/** @type {WeakRef<object>[]} */
+		const docs = counters.docRefs = [];
+		try {
+			await auth.acquire('t');
+			auth.applyUpdate('t', largeFrame(1));
+			counters.encodeCalls = 0;
+			counters.countingEnabled = true;
+			auth.release('t');
+			const flushed = auth.persistNow();
+			await vi.advanceTimersByTimeAsync(2000);
+			expect(await flushed).toMatchObject({ ok: true });
+			expect(attempts).toBe(15);
+			expect(counters.encodeCalls).toBe(2); // the first write keeps no copy
+		} finally {
+			counters.countingEnabled = false;
+			counters.docRefs = null;
+			releaseRuntimeClock();
+			vi.useRealTimers();
+		}
+		setFlagsFromString('--expose-gc');
+		const gc = runInNewContext('gc');
+		expect(docs.length).toBeGreaterThan(0);
+		await expect.poll(() => {
+			gc();
+			return docs.some((ref) => ref.deref());
+		}).toBe(false);
+		auth.destroy();
+	});
 
 	it('does not scale doc.share iterations with root-type count between R=200 and R=400', async () => {
 		const steps200 = await measureShareStepsForRootCount(200);

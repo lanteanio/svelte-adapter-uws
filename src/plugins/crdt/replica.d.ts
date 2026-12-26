@@ -91,12 +91,19 @@ export interface CrdtPersist {
 	load?: (topic: string, info: CrdtLoadInfo) => Promise<Uint8Array | number[] | null | undefined> | Uint8Array | number[] | null | undefined;
 	/**
 	 * Store the compacted full-state blob. Called on the debounce schedule,
-	 * never inline on the message path. Resolve `false` to decline the write
-	 * without failing it (e.g. a cluster instance that does not hold the
-	 * per-topic persist lease): the topic stays dirty and is re-probed at the
-	 * `debounceMaxWait` cadence until a write succeeds, and the replica may
-	 * still unload (the data is durable wherever the write does land). Throw
-	 * (or reject) to signal a genuine I/O failure, which retries via `onError`.
+	 * never inline on the message path.
+	 *
+	 * Throw (or reject) when the bytes are not stored: the replica stays loaded
+	 * and the write is repeated every `debounceMaxWait` (at least 1000 ms), each
+	 * failure reported through `onError`. An error with a numeric `retryAfterMs`
+	 * (at least 100) asks for an earlier retry once the last reference is
+	 * released, and `persistNow()` then repeats the write within its budget.
+	 * Use it when the write only has to wait, such as for a persist lease that
+	 * another instance holds.
+	 *
+	 * Resolve `false` only when the data is known to be safe elsewhere: a
+	 * replica without references is unloaded then. An instance that did not get
+	 * the lease does not know that, its holder may have missed the last edit.
 	 */
 	store?: (topic: string, bytes: Uint8Array, info: CrdtStoreInfo) => Promise<void | boolean> | void | boolean;
 }
@@ -120,7 +127,7 @@ export interface CrdtFlushResult {
 	/**
 	 * True when nothing is left unconfirmed - exactly `dirty.length === 0`, so
 	 * `if (result.ok) authority.destroy()` can never discard bytes. A decline
-	 * is not necessarily data loss (in a cluster the lease holder writes it),
+	 * is not data loss when the host is right that the data is safe elsewhere,
 	 * but it is not durable at THIS authority, so it still clears `ok`; so does
 	 * a topic edited while the flush ran, and so does any topic holding edits
 	 * on an authority with no `store` hook, which has nothing to make them
@@ -135,7 +142,11 @@ export interface CrdtFlushResult {
 	durable: string[];
 	/** Topics whose store resolved `false` (declined the write). */
 	declined: string[];
-	/** Topics whose store rejected. The error itself is reported through `onError`. */
+	/**
+	 * Topics whose store rejected, also on the last try the budget allowed when
+	 * it asked for one with `retryAfterMs`. The error itself is reported through
+	 * `onError`.
+	 */
 	failed: string[];
 	/**
 	 * Topics whose store had not settled when the budget expired. The write is
@@ -151,9 +162,9 @@ export interface CrdtFlushResult {
 	 * `persistNow()` abandons it. Editing does NOT clear the stall: the edit's
 	 * own write is captured behind the wedged one in the topic's store chain
 	 * and is never dispatched, so a deployment that can wedge a write needs a
-	 * periodic `persistNow()`, not traffic. The flush result is where a caller
-	 * learns that, which is why a shutdown path should act on `dirty` rather
-	 * than flush and exit.
+	 * periodic `persistNow()`, such as one every minute, not traffic. The flush
+	 * result is where a caller learns that, which is why a shutdown path should
+	 * act on `dirty` rather than flush and exit.
 	 *
 	 * A write another flush with a longer budget is still waiting on is NOT
 	 * abandoned: this flush reports the topic as timed out and leaves the write
@@ -361,7 +372,14 @@ export interface CrdtAuthority {
 	/**
 	 * Drop one reference. The last release runs the final on-empty store and
 	 * unloads the replica once the store settled; a re-acquire meanwhile keeps
-	 * the replica live (flap-safe).
+	 * the replica live (flap-safe). While the store fails the replica stays.
+	 * Replicas that are still not stored a minute after their last release take
+	 * a 128th of the heap limit (encoded) at most, all authorities of a thread
+	 * together, or twice the largest one if that is more. Past that the largest are
+	 * dropped with their unsaved edits and reported through `onError`, or in the
+	 * log without it. One that is being written goes when that write has
+	 * failed or was given up.
+	 * A `store` call that never answers keeps its replica.
 	 */
 	release(topic: string): void;
 	/**
@@ -429,11 +447,13 @@ export interface CrdtAuthority {
 	stateVector(topic: string): Uint8Array | null;
 	/**
 	 * Force persistence of one topic (or every topic) now, bounded by
-	 * `timeout` / the authority's `flushTimeout`. Resolves - never rejects -
-	 * to what happened per topic, so a caller cannot mistake a flush in which
-	 * every store rejected for a durable one; a store still running when the
-	 * budget expires is reported in `timedOut` rather than hanging the flush,
-	 * and has its signal aborted unless another flush is still waiting on it.
+	 * `timeout` / the authority's `flushTimeout`. Waits for the edits made before
+	 * the call; later ones are in `dirty` as long as they are not stored.
+	 * Resolves - never rejects - to what happened per topic, so a caller cannot
+	 * mistake a flush in which every store rejected for a durable one; a store
+	 * still running when the budget expires is reported in `timedOut` rather
+	 * than hanging the flush, and has its signal aborted unless another flush is
+	 * still waiting on it.
 	 *
 	 * The first argument is a topic name or an options bag, and nothing else:
 	 * `persistNow(['a', 'b'])` throws rather than being read as an every-topic

@@ -10,7 +10,7 @@ import { clientWritable as writable } from './client-store.js';
 import { parseBinaryFrame } from './runtime/wire.js';
 import { parseWireWelcome, WIRE_REVISION } from './runtime/utils/wire-revision.js';
 import { decodeValueExact } from './runtime/wire-value.js';
-import { now, monotonicNow, randomFloat, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, nextReconnectDelay, dispersedReconnectDelay, classifyCloseCode, UNAUTHORIZED_CLOSE_CODE, drainAdvisory } from './client-runtime.js';
+import { now, monotonicNow, randomFloat, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, nextReconnectDelay, dispersedReconnectDelay, classifyCloseCode, UNAUTHORIZED_CLOSE_CODE, drainAdvisory, MAX_TIMER_MS } from './client-runtime.js';
 import { formatDiagnostic } from './client-diagnostic.js';
 import { LEAVE_CLOSE_CODE, REVOCATION_CLOSE_CODE } from './runtime/utils/close-contract.js';
 
@@ -755,6 +755,9 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 
 	/** @type {ReturnType<typeof setTimer> | null} */
 	let reconnectTimer = null;
+	/** The socket whose close began here, not on the server.
+	 * @type {any} */
+	let droppedSocket = null;
 	// Coalesce a burst of wake events into one deadline and one reservation.
 	let wakePending = false;
 	// A scheduled or in-flight retry is refundable until it has an outcome.
@@ -1099,6 +1102,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	function disconnectSocket() {
 		const sock = ws;
 		if (!sock) return;
+		droppedSocket = sock;
 		sock.close();
 		if (ws === sock && !paused()) statusStore.set('disconnected');
 	}
@@ -1596,6 +1600,9 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		if (attemptInFlight()) return;
 		if (wakePending) return rearmAfterWake();
 		const charge = retry && !reconnectAttemptReserved;
+		const exhausted = maxReconnectAttempts <= 0 || (charge && attempt >= maxReconnectAttempts);
+		// The close event of a server that hung up is on its way with the reason.
+		if (exhausted && ws && ws !== droppedSocket) return;
 		clearReconnect();
 		if (ws) {
 			// Retire the closing socket before its late close can spend
@@ -1606,7 +1613,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 			statusStore.set('disconnected');
 			if (paused()) return;
 		}
-		if (maxReconnectAttempts <= 0 || (charge && attempt >= maxReconnectAttempts)) {
+		if (exhausted) {
 			exhaustReconnect();
 			return;
 		}
@@ -1655,7 +1662,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 
 	/** @param {number} delay */
 	function armReconnectTimer(delay) {
-		stamp(reconnectDue, delay);
+		stamp(reconnectDue, delay = Math.min(delay, MAX_TIMER_MS));
 		const generation = connectionGeneration;
 		reconnectTimer = setTimer(() => {
 			if (generation !== connectionGeneration) return;

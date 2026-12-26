@@ -55,7 +55,7 @@
  * @module svelte-adapter-uws/plugins/cursor/cursor-worker
  */
 
-import { monotonicNow, setTimer, clearTimer, setIntervalTimer, clearIntervalTimer, randomFloat, nextReconnectDelay, dispersedReconnectDelay, classifyCloseCode, drainAdvisory, scheduleFrame, cancelFrame } from '../../client-runtime.js';
+import { monotonicNow, setTimer, clearTimer, setIntervalTimer, clearIntervalTimer, randomFloat, nextReconnectDelay, dispersedReconnectDelay, classifyCloseCode, drainAdvisory, scheduleFrame, cancelFrame, MAX_TIMER_MS } from '../../client-runtime.js';
 import { parseBinaryFrame } from '../../runtime/wire.js';
 import { parseWireWelcome, WIRE_REVISION } from '../../runtime/utils/wire-revision.js';
 import { LEAVE_CLOSE_CODE } from '../../runtime/utils/close-contract.js';
@@ -164,7 +164,7 @@ export function attachCursorWorker(scope) {
 	let decodeDict = null;
 	// Wire-frame viewport throttle: change-gated AND time-gated.
 	let viewportWireSig = '';
-	let viewportWireAt = 0;
+	let viewportWireAt = -Infinity;
 	let viewportWireTimer = null;
 
 	function markDirty() { dirty = true; }
@@ -194,7 +194,7 @@ export function attachCursorWorker(scope) {
 				viewportWireTimer = null;
 			}
 			viewportWireSig = '';
-			viewportWireAt = 0;
+			viewportWireAt = -Infinity;
 			sendViewportWire();
 		}
 	}
@@ -317,7 +317,7 @@ export function attachCursorWorker(scope) {
 		const delay = advisory && monotonicNow() < advisory.deadline
 			? dispersedReconnectDelay(advisory.afterMs, advisory.windowMs)
 			: nextReconnectDelay(RECONNECT_BASE_MS, RECONNECT_MAX_MS, attempt++);
-		reconnectTimer = setTimer(() => { reconnectTimer = null; connect(); }, delay);
+		reconnectTimer = setTimer(() => { reconnectTimer = null; connect(); }, Math.min(delay, MAX_TIMER_MS));
 	}
 
 	function connect() {
@@ -411,7 +411,7 @@ export function attachCursorWorker(scope) {
 			// Re-establish the viewport so a reconnecting worker is not culled
 			// to a stale slice (or whole-board fanout) until the next pan.
 			viewportWireSig = '';
-			viewportWireAt = 0;
+			viewportWireAt = -Infinity;
 			sendViewportWire();
 		}
 		sock.onclose = (ev) => {
@@ -589,7 +589,7 @@ export function attachCursorWorker(scope) {
 		closeSocket(closeCode);
 		attempt = 0;
 		viewportWireSig = '';
-		viewportWireAt = 0;
+		viewportWireAt = -Infinity;
 		wireIdMap.clear();
 		decodeDict = null;
 		clearCursorState();

@@ -25,7 +25,8 @@ import {
 	INLINE_STR_BASE,
 	INLINE_ARR_BASE,
 	INLINE_INT_BIAS,
-	MAX_VALUE_BYTES
+	MAX_VALUE_BYTES,
+	MAX_VALUE_NODES
 } from '../src/runtime/wire-value.js';
 import { ByteWriter, ByteReader } from '../src/runtime/wire.js';
 
@@ -641,4 +642,13 @@ describe('wire-value opt-in shape interning (TAG_SHAPE_DEF / TAG_SHAPE_REF)', ()
 		expect(readValue(multiR)).toEqual([{ a: 1 }, { a: 2 }]);
 		expect(readValue(multiR)).toEqual([{ b: 3 }, { b: 4 }]);
 	});
+});
+
+it('stops collecting shape fields as soon as the remaining write budget is exhausted', () => {
+	const writer = new ByteWriter(64);
+	writer.valueNodes = MAX_VALUE_NODES - 2;
+	let reads = 0;
+	const row = { x: 1, y: 2, get z() { reads++; return 3; } };
+	expect(() => writeValue(writer, row, { shapeIntern: true })).toThrow(CompactValueLimitError);
+	expect(reads).toBe(0);
 });
