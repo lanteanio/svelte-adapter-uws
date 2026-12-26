@@ -1,6 +1,6 @@
 import { responseConnectionHeaders, responseContentLength, isResponseHopHeader, responseHeaderBytes } from '../utils/response-headers.js';
 import { origin, get_origin, resolveTransportAddress, isTrustedProxyPeer, bodyLimitFor, ADMIN_PATH } from './config.js';
-import { onHttpAborted, METHODS, FORBIDDEN_METHODS, send405, endBodyless, bodylessCanClose, assertResponseStatus, declaresBody, refuseRequest, refuseHeaders, deferFramingRefusal, settleEscapedRequest } from './http-helpers.js';
+import { onHttpAborted, METHODS, FORBIDDEN_METHODS, send405, endBodyless, bodylessCanClose, assertResponseStatus, declaresBody, refuseRequest, refuseHeaders, deferFramingRefusal, settleEscapedRequest, endBody } from './http-helpers.js';
 import { readBody, answerBody } from './ssr.js';
 import { openRequestSignal, closeRequestSignal } from './state-pool.js';
 import { collectRequestHeaders, createRequest, isFramingHeader } from '../utils/request-headers.js';
@@ -149,7 +149,8 @@ async function writeAdminResponse(res, response, state, headOnly = false) {
 		}
 		if (body && body.byteLength) {
 			if (headOnly) res.endWithoutBody(body.byteLength);
-			else res.end(body, close);
+			else if (close) res.end(body, true);
+			else endBody(res, body);
 		} else {
 			endBodyless(res, response.status, responseContentLength(response.headers), headOnly, close);
 		}

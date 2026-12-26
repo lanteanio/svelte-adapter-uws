@@ -1,5 +1,7 @@
 import { runClosingHook, whenAborted } from '../utils/closing-hook.js';
 import { takeWaitingConnections } from '../utils/accept-queue.js';
+import { createConnectionCeiling, peerKey } from '../utils/connection-ceiling.js';
+import { countOpenFds, readFdLimits, LOW_FD_SOFT_LIMIT } from '../utils/fd-limit.js';
 // Substituted by the adapter's build step; a free identifier until then.
 /* global ENV_PREFIX */
 /* global WS_ENABLED */
@@ -13,7 +15,7 @@ import { receivesTopic } from '../utils/subscription-topics.js';
 import { advertiseReplayAuthority, releaseAdvertisedReplayAuthority } from '../utils/epoch.js';
 import { monotonicNow, processMonotonicNow, wallEpoch, setTimer, setImmediateTimer, setIntervalTimer, clearTimer, clearIntervalTimer } from '../runtime.js';
 import { captureResumeFrame, counters, failedOpenPendingCloses, hasRetiredRelaySequence, maxSeenSeq, originStreams, recordOriginStream, recordSeen, relayAttach, requestSignals, resumeBuffers, streamTracking, subscribeAuth, topicSubscribers, wsConnections } from './state.js';
-import { app, is_tls, _t_app, WS_COMPRESSION_ON, reconnect_dispersal_ms, ssl_cert, ssl_key, ssl_cipher_policy, ssl_watch, ssl_reload_debounce_ms, ssl_sni_hosts, boot_cert_fingerprint } from './config.js';
+import { address_header, proxy_protocol, trusted_proxies, app, is_tls, _t_app, WS_COMPRESSION_ON, reconnect_dispersal_ms, ssl_cert, ssl_key, ssl_cipher_policy, ssl_watch, ssl_reload_debounce_ms, ssl_sni_hosts, boot_cert_fingerprint } from './config.js';
 import { batchDelivery, deliveryObserver, platform, publishJsonFanout, relayPublishWire } from './platform.js';
 import { relayWatch } from './relay.js';
 import { isReplayGenerationEpoch } from '../replay-generation.js';
@@ -570,6 +572,7 @@ export async function start(host, port, opts) {
 	const serves = opts?.serves ?? doListen;
 	/** @type {number | undefined} */
 	let boundPort;
+	if (serves) trackAppSockets();
 	if (doListen) {
 		await new Promise((resolve) => {
 			app.listen(host, port, (socket) => {
@@ -819,24 +822,90 @@ export function forceCloseApp() {
 // one: its thread teardown would abort the whole process. uWS reports every
 // HTTP socket it opens and closes through `filter`; a socket upgraded to a
 // WebSocket leaves the HTTP context without a close there, so its WebSocket
-// close is what counts it out. Off until a worker or a shutdown turns it on.
+// close is what counts it out. Off until the start or a worker turns it on.
 let socketTracking = false;
 let liveSocketCount = 0;
 let openedSocketCount = 0;
+
+/** @type {ReturnType<typeof createConnectionCeiling> | null} null without a limit to read */
+let connectionCeiling = null;
+/** The address of WebSockets that were counted by it. They have none left when they close. @type {Map<object, number | string>} */
+const webSocketPeers = new Map();
+/** @type {number | string | null} */
+let upgradingPeer = null;
+const REFUSAL_LOG_MS = 60000;
+let refusalLoggedAt = -Infinity;
+
+function createCeiling() {
+	const shared = workerData?.connections;
+	// Threads share one table, so the primary reads the limit for all of them.
+	const limit = shared ? shared.limit : readFdLimits()?.soft ?? null;
+	if (limit === null || !Number.isFinite(limit)) return null;
+	return createConnectionCeiling({
+		limit,
+		// The reserve covers them where there are many. Counting is slow there.
+		own: limit < LOW_FD_SOFT_LIMIT ? Math.max(0, (countOpenFds() ?? 0) - (shared ? Atomics.load(shared.total, 0) : 0)) : 0,
+		workers: workerData?.ioWorkers,
+		proxied: address_header !== '' || proxy_protocol || trusted_proxies !== null,
+		total: shared?.total,
+		mine: shared?.mine
+	});
+}
+
+function reportRefusedConnection(scope) {
+	const at = monotonicNow();
+	if (at - refusalLoggedAt < REFUSAL_LOG_MS) return;
+	refusalLoggedAt = at;
+	emitOperationalEvent({
+		source: 'svelte-adapter-uws',
+		component: 'runtime.connection',
+		event: 'runtime.connection.descriptors-low',
+		severity: 'warn',
+		dataClass: 'operational',
+		message: 'New connections are closed because the process has nearly no file descriptors left.',
+		attributes: { errorId: ADAPTER_ERROR_IDS.DESCRIPTORS_LOW, scope, ceiling: connectionCeiling?.ceiling ?? null, threadId }
+	});
+}
 
 /** Count this App's sockets from now on. The count of open ones needs the call before the first opens. */
 export function trackAppSockets() {
 	if (socketTracking) return;
 	socketTracking = true;
-	app.filter((_res, count) => {
+	connectionCeiling = createCeiling();
+	app.filter((res, count) => {
 		liveSocketCount += count;
-		if (count > 0) openedSocketCount++;
+		if (count < 0) {
+			connectionCeiling?.closed(res);
+			return;
+		}
+		openedSocketCount++;
+		const refused = connectionCeiling !== null ? connectionCeiling.opened(res) : null;
+		if (refused === null) return;
+		reportRefusedConnection(refused);
+		res.close();
 	});
 }
 
+/** Called right before `res.upgrade`, which opens the WebSocket at once. */
+export function noteUpgrading(res) {
+	upgradingPeer = connectionCeiling?.counting ? peerKey(res.getRemoteAddress()) : null;
+}
+
+export function noteUpgraded(ws) {
+	if (upgradingPeer === null) return;
+	webSocketPeers.set(ws, upgradingPeer);
+	upgradingPeer = null;
+}
+
 /** A WebSocket closed; its HTTP socket was counted in at open and never out. */
-export function noteUpgradedSocketClosed() {
-	if (socketTracking) liveSocketCount--;
+export function noteUpgradedSocketClosed(ws) {
+	if (!socketTracking) return;
+	liveSocketCount--;
+	connectionCeiling?.closed(null);
+	const peer = webSocketPeers.get(ws);
+	if (peer === undefined) return;
+	webSocketPeers.delete(ws);
+	connectionCeiling?.left(peer);
 }
 
 /** @returns {number} sockets still open in this App, when tracking is on */

@@ -15,7 +15,7 @@ import { revalidationHeaders } from '../utils/revalidation-headers.js';
 import { monotonicNow, now } from '../runtime.js';
 import { emitOperationalEvent } from '../diagnostic.js';
 import { staticCache, prerenderedDirStyle, decodeCache } from './state.js';
-import { onHttpAborted, send400 } from './http-helpers.js';
+import { onHttpAborted, send400, endBody } from './http-helpers.js';
 import { onWritable } from '../utils/writable-wait.js';
 import { staticLastModifiedTime } from './static-last-modified.js';
 import { MAX_STATIC_MEMORY_FILE_BYTES, MAX_STATIC_MEMORY_TOTAL_BYTES, readStaticFile, resolveConfinedFile, walk } from './static-files.js';
@@ -585,44 +585,8 @@ export function staticPreconditions(entry, repEtag, ifMatch, ifUnmodifiedSince, 
 	return 0;
 }
 
-// Small bodies keep the single-call path. Large bodies stay in the shared
-// static cache while each socket advances its own write offset; tryEnd never
-// copies the unsent remainder into a per-connection native buffer.
-// Bounded memory takes precedence over HTTP/1.1 pipelining: if another request
-// is parsed while tryEnd is pending, uWS closes the connection and may truncate
-// this response. Non-pipelined clients retain complete delivery.
-const STATIC_BACKPRESSURE_THRESHOLD = 64 * 1024;
-
-/** @param {import('uWebSockets.js').HttpResponse} res @param {Buffer} body */
-function endStaticBody(res, body) {
-	if (body.byteLength <= STATIC_BACKPRESSURE_THRESHOLD) {
-		res.end(body);
-		return;
-	}
-	const total = body.byteLength;
-	/** @type {Buffer | null} */
-	let pending = body;
-	onHttpAborted(res, () => { pending = null; });
-	const [, done] = res.tryEnd(body, total);
-	if (done || pending === null) {
-		pending = null;
-		return;
-	}
-	onWritable(res, (offset) => {
-		if (pending === null) return true;
-		let writable = false;
-		res.cork(() => {
-			if (pending === null) {
-				writable = true;
-				return;
-			}
-			const [ok, finished] = res.tryEnd(pending.subarray(offset), total);
-			writable = ok || pending === null;
-			if (finished) pending = null;
-		});
-		return writable;
-	});
-}
+// How much of a file from the disk is read and written at a time.
+const DISK_CHUNK_BYTES = 64 * 1024;
 
 /** The indexed files already reported as changed. @type {WeakSet<import('node:fs').Stats>} */
 const reportedChanges = new WeakSet();
@@ -674,7 +638,7 @@ function streamDiskStatic(res, status, contentType, headers, contentRange, fileP
 
 	/** @type {number | null} */
 	let fd = null;
-	const firstLen = Math.min(total, STATIC_BACKPRESSURE_THRESHOLD);
+	const firstLen = Math.min(total, DISK_CHUNK_BYTES);
 	const firstBuf = Buffer.allocUnsafe(firstLen);
 	let firstRead = 0;
 	try {
@@ -804,7 +768,7 @@ function streamDiskStatic(res, status, contentType, headers, contentRange, fileP
 			start: start + firstRead,
 			end,
 			autoClose: true,
-			highWaterMark: Math.ceil(rest / Math.ceil(rest / STATIC_BACKPRESSURE_THRESHOLD))
+			highWaterMark: Math.ceil(rest / Math.ceil(rest / DISK_CHUNK_BYTES))
 		});
 
 		stream.on('data', (chunk) => {
@@ -1037,7 +1001,7 @@ export function serveStatic(res, entry, acceptEncoding, ifNoneMatch, headOnly = 
 				res.writeHeader(headers[i][0], headers[i][1]);
 			}
 			if (headOnly) res.endWithoutBody(slice.byteLength);
-			else endStaticBody(res, slice);
+			else endBody(res, slice);
 		});
 		return;
 	}
@@ -1068,7 +1032,7 @@ export function serveStatic(res, entry, acceptEncoding, ifNoneMatch, headOnly = 
 		if (headOnly) {
 			res.endWithoutBody(body.byteLength);
 		} else {
-			endStaticBody(res, body);
+			endBody(res, body);
 		}
 	});
 }

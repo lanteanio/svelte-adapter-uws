@@ -9,6 +9,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Connections no longer take all file descriptors of the process. The server used to hang
+  then, for everybody and on a full core. Now it closes the connections that are too many,
+  and when three quarters of the room are taken, a public address that holds more than a
+  quarter by itself gets no more. See
+  [near the limit](./docs/tuning.md#what-happens-near-the-limit), which also has a
+  firewall rule.
+- A refused WebSocket upgrade closes its connection. It stayed open and kept its
+  descriptor, also past `maxConnections`.
+- A WebSocket that sends faster than its frames are handled, so that nobody else gets
+  an answer, is closed with `4429` once that has lasted 250 ms and more than 8 MiB went
+  by. If your app sends imports of that size at once to a slow `message` hook, send them in
+  parts and wait for an answer to each. The log names such a connection with
+  [`ADAPTER-ERR-LOOP-HELD`](./docs/errors.md#adapter-err-loop-held).
+- `websocket.authPathRequireOrigin: false` lets in clients that send no `Origin`, as
+  documented, and no longer pages of any other site. A request to the auth path that names
+  an `Origin` has to pass `allowedOrigins`. If a webview or a page on another site uses the
+  endpoint, [list its origin](./docs/migrations/0.5-to-0.6.md#authpathrequireorigin-false-keeps-foreign-pages-out).
+- Files, pages and endpoint answers of up to 64 KiB wait for the socket, as larger ones
+  do. What a visitor has not read yet used to be kept for the connection without a limit.
+  A client that sends several requests on one connection before it has read the answers
+  can now be disconnected, also one that reads as fast as it can. Browsers and proxies do
+  not do that; a client of your own should wait for each answer. Answers without a body still have
+  no such limit. See [HTTP pipelining](./docs/architecture.md#http-pipelining).
 - The `subscribe` hooks printed in the guides and type comments refuse the topics they
   do not know. Returning nothing admits, and the older examples for presence, seeding
   and the game lane did that for every topic. If you copied one, return `false` at the
@@ -792,6 +815,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A graceful stop waits for the rest of answers of up to 64 KiB too. A visitor on a
+  slow line got them cut off, while larger ones arrived whole.
+- `http_requests_total` and `http_request_duration_seconds` count files, pages and
+  endpoint answers over 64 KiB and streams with a `Content-Length`. Only the ones a
+  visitor broke off were counted, so error shares read too high.
 - The queue example that sets `maxPendingTotal` also sets `maxSize`. Without it one key
   could take every waiting place, and pushes for all other keys were refused.
 - The guide for `ctx.rng` in smooth entities says that the page knows its numbers in

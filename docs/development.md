@@ -22,7 +22,7 @@ If `init` throws or rejects in development and cleanup succeeds, the next authen
 
 In development, unpinned `allowedOrigins: 'same-origin'` checks the host of WebSocket upgrades and authentication requests against Vite's configured host policy, including localhost, its subdomains, and IP literals. If a custom development hostname falls outside this policy, add it to `server.allowedHosts` even if the HTTPS page already loads, or set `ORIGIN` to pin the canonical origin.
 
-`devSkipOriginCheck: true` skips the host policy on both routes and the origin check on WebSocket upgrades. Values other than `true`, `false` and `undefined` are refused. The authentication route uses `authPathRequireOrigin` for its origin check.
+`devSkipOriginCheck: true` skips the host policy on both routes and the origin check on WebSocket upgrades. Values other than `true`, `false` and `undefined` are refused. The authentication route keeps its origin check unless `authPathRequireOrigin` is `false` as well.
 
 The dev server also serves a built-in, loopback-only diagnostics dashboard at `/__uws/dashboard` - live connections, topics, presence and versions over Server-Sent Events, with a downloadable static report for bug reports. See [docs/dev-dashboard.md](./dev-dashboard.md) for the access-control design, the `dashboard` plugin option, and the extension-section registry.
 

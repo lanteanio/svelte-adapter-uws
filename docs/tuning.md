@@ -65,6 +65,44 @@ each of these can lower it as well:
 
 The server warns at the start when its limit is below 8192. With the [`metrics`](./adapter-options.md#backpressure-and-connection-limits) option configured, the `open_fds` and `fd_soft_limit` gauges chart the live headroom.
 
+### What happens near the limit
+
+The server never takes the last descriptors for connections. It keeps an eighth of the
+limit, at least 32 and at most 1,024, for files, databases and itself. A connection past
+that is closed at once, HTTP and WebSocket alike, and the others go on. At a limit of 1,024
+that leaves room for about 870 connections.
+
+Once three quarters of that room are taken, a public address that holds more than a quarter
+by itself gets no further connection. The rest stays free for everybody else. An IPv6
+address counts as its /64 network. The share does not apply to loopback and private addresses, or
+when `ADDRESS_HEADER`, `TRUSTED_PROXIES` or `PROXY_PROTOCOL` is set, because a proxy brings all
+visitors from one address.
+
+[`ADAPTER-ERR-DESCRIPTORS-LOW`](./errors.md#adapter-err-descriptors-low) says in the log when
+connections are closed for this reason. The server reads the limit on Linux and macOS. On
+Windows there is none.
+
+### Limit one address in the firewall
+
+The server cannot hold off a visitor who comes from many addresses, and it sees a
+connection only after the kernel has taken it. If the app is reachable without a proxy,
+let the firewall limit each address. With nftables, for an app on port 3000:
+
+```text
+table inet app_guard {
+  set held4 { type ipv4_addr; flags dynamic; size 65535; }
+  set held6 { type ipv6_addr; flags dynamic; size 65535; }
+  chain input {
+    type filter hook input priority 0; policy accept;
+    tcp dport 3000 ct state new add @held4 { ip saddr ct count over 600 } reject with tcp reset
+    tcp dport 3000 ct state new add @held6 { ip6 saddr and ffff:ffff:ffff:ffff:: ct count over 600 } reject with tcp reset
+  }
+}
+```
+
+600 connections are far above what a browser or an office opens. Behind a proxy, set its own
+limit instead, such as `limit_conn` in nginx, and close the port of the app to everybody else.
+
 For a deeper walkthrough, see [Millions of active WebSockets with Node.js](https://unetworkingab.medium.com/millions-of-active-websockets-with-node-js-7dc575746a01) from the uWebSockets.js authors.
 
 ## Stress testing: run it from the server

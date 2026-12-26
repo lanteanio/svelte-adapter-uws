@@ -123,13 +123,15 @@ export function createTransportMetricHooks(instruments, clock) {
 				const started = instruments.httpDuration === undefined ? 0 : clock();
 				let done = false;
 				let status = 200;
+				/** When a body was handed over whole; the rest of the time is the client's line. */
+				let answered = -1;
 				const finish = (outcome) => {
 					if (done) return;
 					done = true;
 					const labels = HTTP_LABELS[method][outcome];
 					instruments.httpRequests?.inc(labels);
 					if (instruments.httpDuration !== undefined) {
-						instruments.httpDuration.observe(labels, Math.max(0, clock() - started) / 1000);
+						instruments.httpDuration.observe(labels, Math.max(0, (answered < 0 ? clock() : answered) - started) / 1000);
 					}
 				};
 
@@ -146,6 +148,17 @@ export function createTransportMetricHooks(instruments, clock) {
 					res.end = function measuredEnd(...args) {
 						finish(httpOutcome(status));
 						return end.apply(res, args);
+					};
+				}
+				// Files, pages and bodies of a declared length complete through
+				// tryEnd, which reports whether this call finished the response.
+				if (typeof res?.tryEnd === 'function') {
+					const tryEnd = res.tryEnd;
+					res.tryEnd = function measuredTryEnd(body, total) {
+						const result = tryEnd.call(res, body, total);
+						if (result[1]) finish(httpOutcome(status));
+						else if (answered < 0 && body.byteLength === total) answered = clock();
+						return result;
 					};
 				}
 				// endWithoutBody is a terminal call too: every redirect, 204,

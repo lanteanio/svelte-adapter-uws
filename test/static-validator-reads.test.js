@@ -15,7 +15,7 @@ vi.mock('../src/runtime/handler/state.js', () => ({
 	staticCache: new Map(), decodeCache: new Map(), prerenderedDirStyle: new Set()
 }));
 vi.mock('../src/runtime/handler/config.js', () => ({ ADMIN_PATH: false }));
-vi.mock('../src/runtime/handler/http-helpers.js', () => ({ METHODS: { get: 'GET', head: 'HEAD' } }));
+vi.mock('../src/runtime/handler/http-helpers.js', () => ({ METHODS: { get: 'GET', head: 'HEAD' }, endBody: (res, body) => res.tryEnd(body, body.byteLength) }));
 vi.mock('../src/runtime/handler/canonical-host.js', () => ({ canonicalRedirectEnabled: false }));
 vi.mock('../src/runtime/handler/admin.js', () => ({}));
 vi.mock('../src/runtime/handler/state-pool.js', () => ({}));
@@ -38,6 +38,7 @@ function request(url, method, headers) {
 		writeStatus(value) { this.status = Number(value.slice(0, 3)); },
 		writeHeader(key, value) { this.headers[key] = value; },
 		end(body) { this.body = body; },
+		tryEnd(body) { this.body = body; return [true, true]; },
 		endWithoutBody() {}
 	};
 	handleRequest(res, {

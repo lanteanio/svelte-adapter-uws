@@ -48,6 +48,7 @@ import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, i
 import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe } from './runtime/handler/liveness.js';
 import { registerGameIngress, relayClientGame, GAME_FANOUT_CAP, GAME_FANOUT_SCHEMA_VERSION, gameRoomUsesJson, markGameRoomJson, gameAnnouncementReceipt, gameDeliveryReceipt, hasGameFanoutRecipient, encodeGameCompact, prepareGamePublish } from './runtime/handler/game-ingress.js';
 import { WS_CURSOR_MOVE_DISPATCH, dispatchCursorMoveToMessageHook, registerCursorMoveIngress } from './runtime/handler/cursor-ingress.js';
+import { createLoopHold, LOOP_HOLD_CLOSE_REASON, PING_BYTES } from './runtime/utils/loop-hold.js';
 import { containMessageWorkFailure, createMessageAdmission, runAdmittedMessageHook, runAdmittedMessageWork } from './runtime/utils/message-admission.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { closeResumeBuffer, openResumeBuffer, settleResumeBuffer } from './runtime/utils/resume-buffers.js';
@@ -523,6 +524,11 @@ export async function createTestServer(input = {}) {
 	}
 	const ADMISSION_PER_TICK_BUDGET = upgradeAdmission?.perTickBudget || 0;
 	const messageAdmission = createMessageAdmission(messageAdmissionOptions);
+	const loopHold = createLoopHold();
+	const refuseLoopHold = (ws) => { ws.end(CONTROL_FLOOD_CLOSE_CODE, LOOP_HOLD_CLOSE_REASON); };
+	const countTransportFrame = (ws, message) => {
+		if (!isClosePending(ws) && loopHold.holds(ws, message.byteLength + PING_BYTES)) refuseLoopHold(ws);
+	};
 	// Publish-egress ledger and ceilings, mirroring the production wiring: the
 	// section rides `options.egress` (already judged by the shared guard
 	// above), the tenant resolver is the handler module's `egressTenantOf`
@@ -4176,8 +4182,8 @@ export async function createTestServer(input = {}) {
 			const startedAt = processMonotonicNow();
 			// Ahead of every capacity answer below, as production does it: the
 			// handshake takes an options object rather than a handler, so the
-			// route wrapper never sees it, and the capacity refusals keep their
-			// connections.
+			// route wrapper never sees it, and a request parsed behind a capacity
+			// refusal keeps the connection open.
 			if (framingRefusal(req.getHeader('transfer-encoding') || undefined, undefined) !== null) {
 				mUpgradeRejectedT?.inc({ reason: 'ambiguous_framing' });
 				sendFramingRefusal(res);
@@ -4218,7 +4224,7 @@ export async function createTestServer(input = {}) {
 					res.writeStatus('503 Service Unavailable');
 					res.writeHeader('content-type', 'text/plain');
 					res.writeHeader('retry-after', String(retryAfter));
-					res.end(text);
+					res.end(text, true);
 				});
 			};
 			const refuseShutdownUpgrade = (onRefuse) => {
@@ -4356,7 +4362,7 @@ export async function createTestServer(input = {}) {
 					res.cork(() => {
 						res.writeStatus('429 Too Many Requests');
 						res.writeHeader('content-type', 'text/plain');
-						res.end('Too many upgrade requests');
+						res.end('Too many upgrade requests', true);
 					});
 					return;
 				}
@@ -4436,7 +4442,7 @@ export async function createTestServer(input = {}) {
 						res.cork(() => {
 							res.writeStatus('401 Unauthorized');
 							res.writeHeader('content-type', 'text/plain');
-							res.end('Unauthorized');
+							res.end('Unauthorized', true);
 						});
 						releaseInFlight();
 						return;
@@ -4518,7 +4524,7 @@ export async function createTestServer(input = {}) {
 							res.writeStatus('500 Internal Server Error');
 							res.writeHeader('content-type', 'text/plain');
 							res.writeHeader('x-request-id', wsRequestId);
-							res.end('Internal Server Error');
+							res.end('Internal Server Error', true);
 						});
 					}
 				});
@@ -4603,6 +4609,10 @@ export async function createTestServer(input = {}) {
 		async message(ws, message, isBinary) {
 			try {
 				if (isClosePending(ws) || failedOpenConnections.has(ws)) return;
+				if (loopHold.holds(ws, message.byteLength)) {
+					refuseLoopHold(ws);
+					return;
+				}
 				if (firstMessage?.size) firstMessage.cancel(ws);
 				bumpInT(ws, message);
 				const binaryBytes = isBinary ? new Uint8Array(message) : null;
@@ -5490,6 +5500,9 @@ export async function createTestServer(input = {}) {
 
 		dropped(ws) { skippedEvents.lost(ws, openUserData(ws)); },
 
+		ping: countTransportFrame,
+		pong: countTransportFrame,
+
 		drain(ws) {
 			// A backpressure-deferred close drains ahead of every other lane so no
 			// further application or control frames are queued before the close frame.
@@ -5514,6 +5527,7 @@ export async function createTestServer(input = {}) {
 			deliveryAuthorization.closed(ws);
 			skippedEvents.closed(ws);
 			messageAdmission.close(ws);
+			loopHold.closed(ws);
 			const failedOpen = failedOpenConnections.has(ws);
 			releaseFailedOpenTeardown(ws);
 			if (failedOpen) return;

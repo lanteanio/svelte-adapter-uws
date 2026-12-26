@@ -73,6 +73,9 @@ export async function readUpgradeRefusal(response, holder) {
 }
 
 /**
+ * The connection is closed with the answer. Only one that says nothing about its
+ * length cannot carry that, see endBodyless.
+ *
  * @param {import('uWebSockets.js').HttpResponse} res
  * @param {UpgradeRefusal} refusal
  */
@@ -80,7 +83,7 @@ export function writeUpgradeRefusal(res, refusal) {
 	res.cork(() => {
 		res.writeStatus(String(refusal.status));
 		for (const [name, value] of refusal.headers) res.writeHeader(name, responseHeaderBytes(value));
-		if (refusal.body !== null) res.end(refusal.body);
-		else endBodyless(res, refusal.status, refusal.declaredLength, false);
+		if (refusal.body !== null) res.end(refusal.body, true);
+		else endBodyless(res, refusal.status, refusal.declaredLength, false, true);
 	});
 }

@@ -3,7 +3,7 @@ import { setImmediateTimer } from '../runtime.js';
 import { diagnosticError } from '../diagnostic.js';
 import { assert } from '../utils/assertions.js';
 import { framingRefusal } from '../utils/request-headers.js';
-import { stopWaiting } from '../utils/writable-wait.js';
+import { onWritable, stopWaiting } from '../utils/writable-wait.js';
 
 // In normal operation a synchronous route answers or yields without installing
 // any wrappers. During shutdown, and for a client that asked for the close, it
@@ -143,13 +143,61 @@ function bindHttp(res) {
  * to a body drain), so carry the same completion state into the new one.
  * @param {any} res
  * @param {() => void} callback
+ * @param {boolean} [started] The first bytes are out already: no header may be
+ *   written into the response later.
  */
-export function onHttpAborted(res, callback) {
+export function onHttpAborted(res, callback, started = false) {
 	const pending = bindHttp(res);
 	pending.async = true;
+	if (started) pending.started = true;
 	res.onAborted(() => {
 		finishHttp(pending);
 		callback();
+	});
+}
+
+const SMALL_BODY_BYTES = 64 * 1024;
+
+/**
+ * Finish a response whose whole body is in hand and does not change any more.
+ *
+ * It goes out by tryEnd: what the socket does not take stays in `body`, which
+ * many connections may share, and the response stays open until the rest is out.
+ * res.end() would copy the rest into a buffer of the connection and report the
+ * response as finished, so every further request of the connection would add its
+ * answer there. A request parsed behind an open response makes uWS close the
+ * connection, which can cut the answer short.
+ *
+ * Takes the response's abort callback, for a small body only when a part has to
+ * wait: it nearly always fits, and then costs one native call. tryEnd cannot carry
+ * the native close flag.
+ *
+ * @param {import('uWebSockets.js').HttpResponse} res
+ * @param {Uint8Array} body
+ */
+export function endBody(res, body) {
+	const total = body.byteLength;
+	const small = total <= SMALL_BODY_BYTES;
+	/** @type {Uint8Array | null} */
+	let pending = body;
+	const abort = () => { pending = null; };
+	if (!small) onHttpAborted(res, abort);
+	if (res.tryEnd(body, total)[1]) pending = null;
+	if (pending === null) return;
+	if (small) onHttpAborted(res, abort, true);
+	onWritable(res, (offset) => {
+		if (pending === null) return true;
+		let writable = false;
+		res.cork(() => {
+			if (pending === null) {
+				writable = true;
+				return;
+			}
+			const [ok, finished] = res.tryEnd(pending.subarray(offset), total);
+			writable = ok || pending === null;
+			if (finished) pending = null;
+		});
+		return writable;
 	});
 }
 

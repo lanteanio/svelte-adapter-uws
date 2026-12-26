@@ -158,7 +158,7 @@ connection when it fires. A refusal that closes because its body ran past a drai
 limit is written when the read in progress is over, with the response pending until
 then, so uWebSockets closes the connection rather than serve a request pipelined
 behind that body. A request without a body is answered at once and keeps its
-connection.
+connection. A refused WebSocket handshake closes it.
 
 A framing with two readings - a Transfer-Encoding naming anything but chunked, both
 framing headers at once, or a Content-Length or Transfer-Encoding sent twice or sent

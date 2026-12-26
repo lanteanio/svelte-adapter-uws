@@ -644,6 +644,30 @@ describe('mirror update ordering and histogram guards', () => {
 	});
 });
 
+describe('the measured time of an answer that waits for its socket', () => {
+	const run = (writes) => {
+		const requests = recorder();
+		const duration = recorder();
+		let time = 0;
+		const res = { tryEnd: () => [false, writes.length === 0] };
+		createTransportMetricHooks({ httpRequests: requests.counter, httpDuration: duration.histogram }, () => time)
+			.instrumentHttp((measured) => {
+				while (writes.length > 0) {
+					const [at, bytes, total] = writes.shift();
+					time = at;
+					measured.tryEnd(new Uint8Array(bytes), total);
+				}
+			}, 'get')(res, { getMethod: () => 'get' });
+		expect(requests.calls.map((call) => call.labels.outcome)).toEqual(['ok']);
+		return duration.calls.map((call) => call.value * 1000);
+	};
+
+	it('ends when a body is handed over whole, and with the last piece otherwise', () => {
+		expect(run([[7, 100, 100], [9000, 60, 100]])).toEqual([7]);
+		expect(run([[7, 40, 100], [9000, 60, 100]])).toEqual([9000]);
+	});
+});
+
 describe('transportMeasuredMessage synchronous fast path', () => {
 	it('returns synchronously without Promises/microtasks on sync handlers and records metrics immediately', () => {
 		const messages = recorder();

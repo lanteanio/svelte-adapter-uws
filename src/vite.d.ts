@@ -45,8 +45,8 @@ export interface UWSPluginOptions extends SharedAdapterOptions {
 	 * `allowedOrigins: 'same-origin'`, the Host policy allows localhost, its
 	 * subdomains, IP literals, and hosts allowed by Vite, including under HTTPS.
 	 * Set `server.allowedHosts` for a custom hostname or `ORIGIN` to pin the
-	 * canonical origin. Authentication uses `authPathRequireOrigin` for its
-	 * Origin check.
+	 * canonical origin. Authentication keeps its Origin check unless
+	 * `authPathRequireOrigin` is `false` as well.
 	 *
 	 * @default false
 	 */

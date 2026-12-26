@@ -94,5 +94,9 @@ describeUWS('production transport RED metrics', () => {
 		const after = (await scrape(server.httpUrl)).get('http_requests_total');
 		expect(after, 'a no-body static HEAD completion must increment http_requests_total')
 			.toBeGreaterThanOrEqual(before + 2);
+
+		// A body that waits for its socket completes in a later tryEnd.
+		expect((await (await fetch(server.httpUrl + '/big-buffer')).arrayBuffer()).byteLength).toBe(32 * 1024 * 1024);
+		expect((await scrape(server.httpUrl)).get('http_requests_total'), 'a large answer must count').toBe(after + 2);
 	}, 15_000);
 });

@@ -39,7 +39,7 @@ import { DIVERGENCE_TOPIC_LIMIT, summarizeTopicSequences } from './divergence-di
 import { createConsistencyAuditor } from './auditor.js';
 import { buildConnectionAuditSnapshot } from './audit-snapshot.js';
 import { structuralResourceProbes, createResourceGrowthAuditor } from './leak-probes.js';
-import { trackHttp, onHttpAborted, METHODS, send400, send413, send500, endText, endBodyless, bodylessCanClose, sendHandshakeRefusal, assertResponseStatus, declaresBody, refuseRequest, refuseHeaders, scanFraming, sendFramingRefusal, settleEscapedRequest } from './handler/http-helpers.js';
+import { trackHttp, onHttpAborted, endBody, METHODS, send400, send413, send500, endText, endBodyless, bodylessCanClose, sendHandshakeRefusal, assertResponseStatus, declaresBody, refuseRequest, refuseHeaders, scanFraming, sendFramingRefusal, settleEscapedRequest } from './handler/http-helpers.js';
 import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readUwsHandshake, readUwsUpgradeRequest } from './utils/ws-handshake.js';
 import { invalidRequestTarget } from './utils/request-target.js';
 import { acquireState, releaseState, openRequestSignal, closeRequestSignal } from './handler/state-pool.js';
@@ -74,6 +74,8 @@ import { hasMultipleWorkers } from './handler/cluster-sequence-policy.js';
 import { isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './utils/upgrade-headers.js';
 import { collectRequestHeaders, createRequest, declareSingleValuedProxyHeaders, framingRefusal, isFramingHeader } from './utils/request-headers.js';
 import { createSlidingWindowLimiter, MAX_RATE_KEY_LEN } from './utils/rate-limiter.js';
+import { createLoopHold, LOOP_HOLD_CLOSE_REASON, LOOP_HOLD_MS, PING_BYTES } from './utils/loop-hold.js';
+import { CONTROL_FLOOD_CLOSE_CODE } from './utils/byte-budget.js';
 import { containMessageWorkFailure, createMessageAdmission, runAdmittedMessageHook, runAdmittedMessageWork } from './utils/message-admission.js';
 import { installAttribution, createAttributionFailureReporter } from './utils/attribution.js';
 import { configureEgress } from './handler/egress-budget.js';
@@ -252,7 +254,7 @@ import { platform, resolveSharedTopicOnSubscribe, cancelRequestTimer } from './h
 import { readBody, handleSSR, answerBody } from './handler/ssr.js';
 import { readResponseBytes, discardResponseBody } from './handler/response-body.js';
 import { upgradeRefusalResponse, readUpgradeRefusal, writeUpgradeRefusal, discardUpgradeRefusal } from './handler/upgrade-refusal.js';
-import { requestDone, trackPendingResponse, isDraining, refusesUpgrades, lifecycleState, noteUpgradedSocketClosed } from './handler/lifecycle.js';
+import { requestDone, trackPendingResponse, isDraining, refusesUpgrades, lifecycleState, noteUpgrading, noteUpgraded, noteUpgradedSocketClosed } from './handler/lifecycle.js';
 // The lifecycle module's whole public surface, re-exported here because
 // handler.js is the module the built runtime imports: a caller reaching into
 // handler/lifecycle.js directly depends on the file split rather than on the
@@ -452,6 +454,9 @@ const guardFraming = (handler, checkTarget) => (res, req) => {
 	}
 	handler(res, req);
 };
+
+/** @param {import('uWebSockets.js').HttpResponse} res */
+const endPage = (res) => (/** @type {string} */ body) => endBody(res, Buffer.from(body));
 
 const route = (method, ...args) => {
 	// Ahead of the metric wrapper, so a refusal is counted like any other
@@ -771,7 +776,8 @@ if (WS_ENABLED) {
 	// `Sec-Fetch-Site` is also absent) `x-requested-with: XMLHttpRequest` is
 	// accepted. Apps that need to accept this endpoint from native
 	// (non-browser) clients without these headers can set
-	// `websocket.authPathRequireOrigin: false` in svelte.config.js.
+	// `websocket.authPathRequireOrigin: false` in svelte.config.js; a request
+	// that names an `Origin` still has to pass `allowedOrigins`.
 	const AUTH_PATH_REQUIRE_ORIGIN = wsOptions.authPathRequireOrigin !== false;
 
 	// Wire-level subscribes to `__`-prefixed system topics are blocked by
@@ -925,6 +931,23 @@ if (WS_ENABLED) {
 	});
 	const ADMISSION_PER_TICK_BUDGET = wsOptions.upgradeAdmission?.perTickBudget ?? 0;
 	const messageAdmission = createMessageAdmission(wsOptions.messageAdmission);
+	const loopHold = createLoopHold();
+	const refuseLoopHold = (/** @type {import('uWebSockets.js').WebSocket<any>} */ ws) => {
+		emitOperationalEvent({
+			source: 'svelte-adapter-uws',
+			component: 'runtime.websocket',
+			event: 'ws.loop-held',
+			severity: 'warn',
+			dataClass: 'pseudonymous',
+			message: 'A connection sent faster than its frames could be handled, kept everything else waiting and was closed.',
+			attributes: { errorId: ADAPTER_ERROR_IDS.LOOP_HELD, requestId: ws.getUserData()[WS_PLATFORM]?.requestId ?? null, limitMs: LOOP_HOLD_MS }
+		});
+		ws.end(CONTROL_FLOOD_CLOSE_CODE, LOOP_HOLD_CLOSE_REASON);
+	};
+	// uWebSockets.js answers a ping by itself, but its cost counts like any frame's.
+	const countTransportFrame = (/** @type {import('uWebSockets.js').WebSocket<any>} */ ws, /** @type {ArrayBuffer} */ message) => {
+		if (!isClosePending(ws) && loopHold.holds(ws, message.byteLength + PING_BYTES)) refuseLoopHold(ws);
+	};
 	// Publish-egress ledger and ceilings: the account is configured from the
 	// serialized option section, and the tenant resolver comes from the handler
 	// module (the one carrier that reaches the runtime as a function). A
@@ -1727,7 +1750,7 @@ if (WS_ENABLED) {
 
 			// A refusal before the body is read is written once a body still
 			// coming has been read and discarded, within the drain limit.
-			if (AUTH_PATH_REQUIRE_ORIGIN && !isAuthOriginAccepted(authHeaders, {
+			if (!isAuthOriginAccepted(authHeaders, {
 				allowedOrigins,
 				hostHeader: host_header,
 				protocolHeader: protocol_header,
@@ -1737,7 +1760,7 @@ if (WS_ENABLED) {
 				pinnedOrigin: origin,
 				isTls: is_tls,
 				hasUpgradeHook: false
-			})) {
+			}, AUTH_PATH_REQUIRE_ORIGIN)) {
 				refuseHeaders(res, authHeaders, (close) => res.cork(() => {
 					res.writeStatus('403 Forbidden');
 					res.writeHeader('content-type', 'text/plain');
@@ -1907,7 +1930,10 @@ if (WS_ENABLED) {
 							}
 							for (const c of nominated?.has('set-cookie') ? [] : result.headers.getSetCookie()) res.writeHeader('set-cookie', responseHeaderBytes(c));
 							for (const c of cookies._serialize()) res.writeHeader('set-cookie', c);
-							if (buf) res.end(buf, close);
+							if (buf) {
+								if (close) res.end(buf, true);
+								else endBody(res, buf);
+							}
 							// Bodyless: what a 204 or 304 may say about its length is
 							// endBodyless's rule; `end()` would write a zero.
 							else endBodyless(res, result.status, responseContentLength(result.headers), false, close);
@@ -2048,7 +2074,7 @@ if (WS_ENABLED) {
 				currentQueueDepth(),
 				createWaitingRoomRequest(req)
 			);
-			sendWaitingRoomPage(res, page);
+			sendWaitingRoomPage(res, page, undefined, endPage(res));
 		});
 	}
 
@@ -2083,10 +2109,10 @@ if (WS_ENABLED) {
 			const startedAt = processMonotonicNow();
 			// AHEAD of every capacity answer below. The handshake does not go
 			// through the route wrapper - uWS takes an options object here, not
-			// a handler - and a refusal written by the siege, over-capacity or
-			// connection-capacity paths keeps its connection, so an ambiguous
-			// handshake arriving while the gate is full would be answered 503
-			// on a connection whose remaining bytes are the ones in dispute.
+			// a handler - and the close flag of a refusal written inside this read
+			// is reset by a request parsed behind it, so an ambiguous handshake
+			// arriving while the gate is full would be answered 503 on a
+			// connection whose remaining bytes are the ones in dispute.
 			//
 			// One lookup, the same one every route pays; the whole rule is
 			// asked further down, where the header set is built, and by every
@@ -2167,13 +2193,14 @@ if (WS_ENABLED) {
 					? WAITING_ROOM.jitteredRetryAfter(spread)
 					: jitterRetryAfter(REFUSAL_RETRY_AFTER_SECONDS, spread);
 			};
+			// A refused upgrade closes its connection, which would keep a descriptor.
 			const serveUpgradeRefusal = (text = 'Server is at upgrade capacity, please retry') => {
 				const retryAfter = refusalRetryAfter();
 				res.cork(() => {
 					res.writeStatus('503 Service Unavailable');
 					res.writeHeader('content-type', 'text/plain');
 					res.writeHeader('retry-after', String(retryAfter));
-					res.end(text);
+					res.end(text, true);
 				});
 			};
 
@@ -2331,7 +2358,7 @@ if (WS_ENABLED) {
 				res.cork(() => {
 					res.writeStatus('403 Forbidden');
 					res.writeHeader('content-type', 'text/plain');
-					res.end('Origin not allowed');
+					res.end('Origin not allowed', true);
 				});
 				releaseInFlight();
 				return;
@@ -2362,7 +2389,7 @@ if (WS_ENABLED) {
 					res.cork(() => {
 						res.writeStatus('429 Too Many Requests');
 						res.writeHeader('content-type', 'text/plain');
-						res.end('Too many upgrade requests');
+						res.end('Too many upgrade requests', true);
 					});
 					// Proxy-collapse advisory: this rejection was keyed on a
 					// loopback/private address while no ADDRESS_HEADER is configured,
@@ -2412,6 +2439,7 @@ if (WS_ENABLED) {
 				const prevCarry = pendingUpgradeCarry;
 				pendingUpgradeCarry = carry;
 				try {
+					noteUpgrading(res);
 					res.upgrade(userData, secKey, secProtocol, secExtensions, context);
 				} finally {
 					const unconsumed = pendingUpgradeCarry === carry;
@@ -2515,7 +2543,7 @@ if (WS_ENABLED) {
 						res.cork(() => {
 							res.writeStatus('504 Gateway Timeout');
 							res.writeHeader('content-type', 'text/plain');
-							res.end('Upgrade timed out');
+							res.end('Upgrade timed out', true);
 						});
 					}
 					releaseInFlight();
@@ -2605,7 +2633,7 @@ if (WS_ENABLED) {
 						res.cork(() => {
 							res.writeStatus('401 Unauthorized');
 							res.writeHeader('content-type', 'text/plain');
-							res.end('Unauthorized');
+							res.end('Unauthorized', true);
 						});
 						releaseInFlight();
 						return;
@@ -2712,7 +2740,7 @@ if (WS_ENABLED) {
 							res.writeStatus('500 Internal Server Error');
 							res.writeHeader('content-type', 'text/plain');
 							res.writeHeader('x-request-id', wsRequestId);
-							res.end('Internal Server Error');
+							res.end('Internal Server Error', true);
 						});
 					}
 					releaseInFlight();
@@ -2726,6 +2754,7 @@ if (WS_ENABLED) {
 		open: (ws) => {
 			const carry = pendingUpgradeCarry;
 			pendingUpgradeCarry = null;
+			noteUpgraded(ws);
 			if (failedOpenConnections.has(ws)) return;
 			if (needsConnectionPermit) {
 				const permitRestored = admission.attachConnectionPermit(ws, carry?.permit);
@@ -2832,6 +2861,10 @@ if (WS_ENABLED) {
 		message: (ws, message, isBinary) => {
 			try {
 				if (isClosePending(ws) || (failedOpenPendingCloses.size !== 0 && failedOpenPendingCloses.has(ws))) return;
+				if (loopHold.holds(ws, message.byteLength)) {
+					refuseLoopHold(ws);
+					return;
+				}
 				if (firstMessage?.size) firstMessage.cancel(ws);
 				// A message on a connection with no platform slot means open never ran or
 				// the slot was clobbered - unrecoverable. One truthiness check (the property
@@ -4037,6 +4070,9 @@ if (WS_ENABLED) {
 			skippedEvents.lost(ws, openUserData(ws));
 		},
 
+		ping: countTransportFrame,
+		pong: countTransportFrame,
+
 		drain: (ws) => {
 			// A backpressure-deferred close drains ahead of every other lane so no
 			// further application or control frames are queued before the close frame.
@@ -4051,10 +4087,11 @@ if (WS_ENABLED) {
 			firstMessage?.cancel(ws);
 			clearPendingClose(ws);
 			failedOpenPendingCloses.delete(ws);
-			noteUpgradedSocketClosed();
+			noteUpgradedSocketClosed(ws);
 			deliveryAuthorization.closed(ws);
 			skippedEvents.closed(ws);
 			messageAdmission.close(ws);
+			loopHold.closed(ws);
 			if (failedOpenConnections.has(ws)) return;
 			const userData = ws.getUserData();
 			assert(userData[WS_PLATFORM], 'ws.platform-missing-in-close', null);
@@ -4250,7 +4287,7 @@ if (WS_ENABLED) {
 			sendWaitingRoomPage(res, WAITING_ROOM.renderResponse(
 				undefined,
 				createWaitingRoomRequest(req)
-			));
+			), undefined, endPage(res));
 			return;
 		}
 		// Both capacity refusals below, the accessible page and the plain one.
@@ -4262,7 +4299,7 @@ if (WS_ENABLED) {
 				dir: 'ltr',
 				headers: [['retry-after', String(navigationRetryAfter())]],
 				varyAcceptLanguage: false
-			}, '503 Service Unavailable');
+			}, '503 Service Unavailable', endPage(res));
 			return;
 		}
 		const retryAfter = navigationRetryAfter();

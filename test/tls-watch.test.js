@@ -216,7 +216,7 @@ describeMaybe('TLS hot-reload (SSL_WATCH default): real server, real handshakes'
 		const body = 'MIGH' + 'c2VjcmV0'.repeat(20);
 		const pem = '-----BEGIN PRIVATE KEY-----\n' + body + '\n-----END PRIVATE KEY-----\n';
 		for (const value of [
-			pem, pem.repeat(30), body, body + '\n-----END PRIVATE KEY-----', pem.replaceAll('\n', '\\n'),
+			pem, pem.repeat(30), body, '/' + body.slice(5, 68), '/' + body.slice(5, 68) + ' ', '/' + body.slice(5, 68) + '\\n', '/' + body.slice(5, 30) + '==', body + '\n-----END PRIVATE KEY-----', pem.replaceAll('\n', '\\n'),
 			Buffer.from(pem).toString('base64'), 'data:application/x-pem-file;base64,' + body
 		]) {
 			const result = spawnSync(process.execPath, [builtEntry], {

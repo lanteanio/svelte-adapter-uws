@@ -462,7 +462,7 @@ describeUWS('the built runtime, with an admission ceiling', () => {
 		it('answers the framing question before the capacity one', async () => {
 			const plain = await probe(port, HANDSHAKE, '');
 			expect(plain.statuses[0], 'two held sockets shut the gate').toBe('503');
-			expect(plain.closedByServer, 'and that refusal keeps its connection').toBe(false);
+			expect(plain.closedByServer, 'and that refusal closes its connection').toBe(true);
 
 			const framed = await probe(port, [...HANDSHAKE, 'Transfer-Encoding: xchunked'], CHUNKED_AA);
 			expect(framed.statuses[0], 'framing is answered ahead of capacity').toBe('400');
@@ -589,9 +589,9 @@ describeUWS('the test server mirrors the framing refusal', () => {
 
 	it('answers the framing question before the siege short-circuit', async () => {
 		// The mirror's upgrade guard sits at the top of its upgrade callback for
-		// the same reason production's does: the refusal below it writes a 503
-		// and KEEPS the connection, so a handshake whose framing this server and
-		// the one in front of it read differently has to be answered first.
+		// the same reason production's does: the refusal below it says that
+		// the server is full, so a handshake whose framing this server and the one
+		// in front of it read differently has to be answered first.
 		//
 		// Siege, not a full gate: it refuses every new upgrade at static-serve
 		// cost while the gate still has free slots, and it is the FIRST refusal
@@ -608,7 +608,7 @@ describeUWS('the test server mirrors the framing refusal', () => {
 		try {
 			const plain = await probe(sieged.port, HANDSHAKE, '');
 			expect(plain.statuses[0], 'siege refuses every new upgrade').toBe('503');
-			expect(plain.closedByServer, 'and that refusal keeps its connection').toBe(false);
+			expect(plain.closedByServer, 'and that refusal closes its connection').toBe(true);
 
 			const framed = await probe(sieged.port, [...HANDSHAKE, 'Transfer-Encoding: xchunked'], CHUNKED_AA);
 			expect(framed.statuses[0], 'framing is answered before the posture').toBe('400');
@@ -689,7 +689,7 @@ describeUWS('the test server mirrors the framing refusal', () => {
 
 		const plain = await probe(mirror.port, HANDSHAKE, '');
 		expect(plain.statuses[0]).toBe('503');
-		expect(plain.closedByServer).toBe(false);
+		expect(plain.closedByServer).toBe(true);
 		await expectFramingRejections(HANDSHAKE, metrics);
 		expect(metrics.reason('upgrade_rejected_total', 'siege')).toBe(1);
 	}, 30000);
@@ -717,7 +717,7 @@ describeUWS('the test server mirrors the framing refusal', () => {
 			await started;
 			const plain = await probe(mirror.port, HANDSHAKE, '');
 			expect(plain.statuses[0]).toBe('503');
-			expect(plain.closedByServer).toBe(false);
+			expect(plain.closedByServer).toBe(true);
 			await expectFramingRejections(HANDSHAKE, metrics);
 			expect(metrics.reason('upgrade_rejected_total', 'over_capacity')).toBe(1);
 		} finally {
@@ -739,7 +739,7 @@ describeUWS('the test server mirrors the framing refusal', () => {
 		try {
 			const plain = await probe(mirror.port, HANDSHAKE, '');
 			expect(plain.statuses[0]).toBe('503');
-			expect(plain.closedByServer).toBe(false);
+			expect(plain.closedByServer).toBe(true);
 			await expectFramingRejections(HANDSHAKE, metrics);
 			expect(metrics.reason('upgrade_rejected_total', 'connection_capacity')).toBe(1);
 		} finally {
