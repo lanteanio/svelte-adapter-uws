@@ -23,10 +23,16 @@ function renew() {
 			res.resume();
 		} else stopWaiting(res);
 	}
+	if (waiting.size === 0 && timer !== null) stopTimer();
 }
 
-function wait(res) {
-	waiting.set(res, deadlineNow() + WRITABLE_LIMIT_MS);
+function stopTimer() {
+	clearIntervalTimer(timer);
+	timer = null;
+}
+
+function wait(res, until = deadlineNow() + WRITABLE_LIMIT_MS) {
+	waiting.set(res, until);
 	if (timer !== null) return;
 	timer = outsideRequests(setIntervalTimer, renew, RENEW_MS);
 	if (typeof timer?.unref === 'function') timer.unref();
@@ -64,10 +70,35 @@ export function drainUnnoticed(res) {
 	});
 }
 
+// A connection takes this much at least from a source that writes it at once.
+const SOCKET_ROOM_BYTES = 16384;
+
+/**
+ * Keeps a stream open while its source is silent behind a chunk the socket may
+ * have refused. Call it with the size of each chunk that was written. Whether the
+ * socket did refuse it shows only in the next write, so this has no end of its
+ * own. A stream that sends little at a time is left alone: renewing costs system
+ * calls and has to go on once it has begun, because it arms the 10 seconds.
+ * @param {any} res
+ * @returns {(bytes: number) => void}
+ */
+export function silenceGuard(res) {
+	let recent = 0;
+	let last = 0;
+	return (bytes) => {
+		const now = deadlineNow();
+		if (now - last > RENEW_MS) recent = 0;
+		last = now;
+		recent += bytes;
+		if (recent > SOCKET_ROOM_BYTES && !waiting.has(res)) wait(res, Infinity);
+	};
+}
+
 /** A finished response must not be touched again. @param {any} res */
 export function stopWaiting(res) {
+	const until = waiting.get(res);
 	waiting.delete(res);
-	if (waiting.size > 0 || timer === null) return;
-	clearIntervalTimer(timer);
-	timer = null;
+	// Most guarded streams end before the first renewal. The timer stays for the
+	// next one then, and ends itself when there is none.
+	if (waiting.size === 0 && timer !== null && until !== Infinity) stopTimer();
 }

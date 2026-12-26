@@ -133,8 +133,9 @@ describe.runIf(hasUWS && process.platform === 'linux')('slow clients', () => {
 	// uWebSockets does not say that the socket refused a chunk of less than 16 KB,
 	// only the next write fails. Which chunk is the first one differs a little from
 	// one connection to the next, so many end their burst around it.
-	it.concurrent('get small chunks when the source pauses after the first one that did not fit', async () => {
+	it.concurrent.each([['at once', 2000], ['after a pause', PAUSE_MS]])('get small chunks when the source pauses after the first one that did not fit, read %s', async (_when, pauseMs) => {
 		const size = 15000;
+		const wait = pauseMs + 12000;
 		const stream = '/declared-stream?burst=1&size=' + size;
 		await Promise.all(servers.flatMap(({ get }) => ['&te=1', ''].map(async (framing) => {
 			const { length } = await get(stream + '&te=1&chunks=100000&held=1', (res) => pause(res, 1000));
@@ -142,9 +143,9 @@ describe.runIf(hasUWS && process.platform === 'linux')('slow clients', () => {
 			await Promise.all(Array.from({ length: 40 }, async (_, i) => {
 				const chunks = length / size - 20 + i;
 				let before = 0;
-				const answer = await get(`${stream}${framing}&chunks=${chunks + 1}&wait=${PAUSE_MS}`, (res) => {
-					pause(res, 2000);
-					setTimeout(() => { before = res.received; }, PAUSE_MS - 2000);
+				const answer = await get(`${stream}${framing}&chunks=${chunks + 1}&wait=${wait}`, (res) => {
+					pause(res, pauseMs);
+					setTimeout(() => { before = res.received; }, wait - 2000);
 				});
 				if (before !== chunks * size || !answer.complete) cut.push({ chunks, before: before / size, ...answer });
 			}));
@@ -157,23 +158,26 @@ describe.runIf(hasUWS && process.platform === 'linux')('slow clients', () => {
 		await Promise.all(servers.map(async ({ ask, get }) => {
 			const responses = async () => (await ask('inflight')).responses;
 			const open = [];
+			// Read in full, and then its source is silent for longer than all of this takes.
+			const silent = get('/declared-stream?te=1&burst=1&size=15000&chunks=4&wait=45000');
 			const answers = targets.concat(targets).map((target) => get(target, (res) => { res.pause(); open.push(res); }));
 			await expect.poll(() => open.length).toBe(targets.length * 2);
 			await delay(5000);
 			for (const res of open.splice(0, targets.length)) res.destroy();
-			await expect.poll(responses).toBe(targets.length);
+			await expect.poll(responses).toBe(targets.length + 1);
 			// The others are still open past the native 10 seconds, which nothing
 			// starts again once their minute is over.
 			await delay(9000);
-			expect(await responses()).toBe(targets.length);
+			expect(await responses()).toBe(targets.length + 1);
 			await ask('time', { ahead: 70000 });
-			await expect.poll(responses, { timeout: 20000, interval: 500 }).toBe(0);
+			await expect.poll(responses, { timeout: 20000, interval: 500 }).toBe(1);
 			for (const res of open) res.destroy();
 			for (const answer of await Promise.all(answers)) expect(answer.complete).toBe(false);
 			await ask('time');
 			expect((await get('/test.txt')).complete).toBe(true);
+			expect(await silent).toMatchObject({ complete: true, length: 60000 });
 		}));
-	}, 60000);
+	}, 90000);
 
 	// One client that does not read asks until an answer has to wait. The stop
 	// comes then, and the client reads after it.
