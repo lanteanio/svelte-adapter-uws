@@ -532,7 +532,7 @@ Reconnects, connections the server ends, a repeated `close()` and the `connect()
 
 ## What a page loads
 
-A bundler keeps only the parts of the client that a page names. Sizes are minified and Brotli-compressed, without Svelte itself:
+A bundler keeps only the parts of the client that the application names. Sizes are minified and Brotli-compressed, without Svelte itself, for an application that imports nothing else of the client:
 
 | Import | Size |
 |---|---:|
@@ -543,6 +543,8 @@ A bundler keeps only the parts of the client that a page names. Sizes are minifi
 | everything | 16.1 KB |
 
 `connect()` returns a connection that can do everything, so it brings sending, server requests and the authentication and URL options with it. A page that only reads topics needs `on()` and the stores built on it, which open the connection by themselves.
+
+The pages of one application share the code of the connection. When one page uses `connect()`, a page that only shows `status` loads about 4 KB more than in the table, but no topic code.
 
 ## RPC-only clients
 

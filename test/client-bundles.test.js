@@ -176,26 +176,51 @@ describe('browser client bundles', () => {
 		expect(text).not.toContain('ShapeTable');
 	});
 
-	it('loads the binary command sender late when it is imported from its own entry', () => {
-		// Vite in a process of its own, as its native bundler refuses the arrays of
-		// this realm. esbuild alone would keep the sender with the smooth client,
-		// which exports it as well.
+	/**
+	 * The chunks of a Vite build with one page per entry. Vite runs in a process of
+	 * its own, as its native bundler refuses the arrays of this realm.
+	 * @param {Record<string, string>} pages
+	 * @returns {{ file: string, name: string, imports: string[], modules: string }[]}
+	 */
+	function viteChunks(pages) {
 		const script = `
 			import { build } from 'vite';
-			const entry = "import { createSmoothChannel } from 'svelte-adapter-uws/plugins/smooth/client'; globalThis.keep = [createSmoothChannel, () => import('svelte-adapter-uws/plugins/smooth/commands')];";
+			const pages = ${JSON.stringify(pages)};
+			const page = (id) => /(\\w+)\\.page\\.js$/.exec(id)?.[1];
 			const { output } = await build({
 				configFile: false,
 				logLevel: 'silent',
 				plugins: [{
 					name: 'entry',
 					enforce: 'pre',
-					resolveId: (id) => id.endsWith('app-entry.js') ? '\\0app-entry.js' : id.startsWith('svelte/') ? { id, external: true } : null,
-					load: (id) => id === '\\0app-entry.js' ? entry : null
+					resolveId: (id) => page(id) ? '\\0' + page(id) + '.page.js' : id.startsWith('svelte/') ? { id, external: true } : null,
+					load: (id) => pages[page(id)] ?? null
 				}],
-				build: { write: false, rollupOptions: { input: 'app-entry.js' } }
+				build: { write: false, rollupOptions: { input: Object.fromEntries(Object.keys(pages).map((name) => [name, name + '.page.js'])) } }
 			});
-			console.log(JSON.stringify(output.filter((c) => c.type === 'chunk').map((c) => ({ file: c.fileName, imports: c.imports, modules: Object.keys(c.modules).join() }))));`;
-		const chunks = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', script], { cwd: root, encoding: 'utf8' }));
+			console.log(JSON.stringify(output.filter((c) => c.type === 'chunk').map((c) => ({ file: c.fileName, name: c.isEntry ? c.name : '', imports: c.imports, modules: Object.keys(c.modules).join() }))));`;
+		return JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', script], { cwd: root, encoding: 'utf8' }));
+	}
+
+	it('loads no topic code on a page that uses none, next to pages that do', () => {
+		const page = (/** @type {string} */ names) => `import { ${names} } from 'svelte-adapter-uws/client'; globalThis.keep = [${names}];`;
+		const chunks = viteChunks({ status: page('status, failure, ready, onRequest'), connect: page('connect'), on: page('on') });
+		const loaded = (/** @type {string} */ name) => {
+			const files = new Set([chunks.find((chunk) => chunk.name === name)?.file]);
+			for (const file of files) for (const next of chunks.find((chunk) => chunk.file === file)?.imports ?? []) files.add(next);
+			return chunks.filter((chunk) => files.has(chunk.file)).map((chunk) => chunk.modules).join();
+		};
+		expect(loaded('status')).toContain('src/client-connection.js');
+		expect(loaded('status')).not.toMatch(/src\/client-(topics|connect|connect-options)\.js/);
+		expect(loaded('on')).toContain('src/client-topics.js');
+		expect(loaded('on')).not.toContain('src/client-connect-options.js');
+		expect(loaded('connect')).toContain('src/client-connect-options.js');
+	});
+
+	it('loads the binary command sender late when it is imported from its own entry', () => {
+		// esbuild alone would keep the sender with the smooth client, which exports
+		// it as well.
+		const chunks = viteChunks({ app: "import { createSmoothChannel } from 'svelte-adapter-uws/plugins/smooth/client'; globalThis.keep = [createSmoothChannel, () => import('svelte-adapter-uws/plugins/smooth/commands')];" });
 		const holds = (name) => chunks.filter((chunk) => chunk.modules.includes('smooth/' + name + '.js'));
 		const [sender, ...copies] = holds('commands');
 		expect(copies).toEqual([]);
