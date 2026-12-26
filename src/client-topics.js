@@ -11,7 +11,7 @@ import { clientWritable as writable, subscribeWithCleanup } from './client-store
 import { requestNFrame } from './runtime/wire.js';
 import { monotonicNow, setTimer, clearTimer, microtask, dispersedReconnectDelay } from './client-runtime.js';
 import { formatDiagnostic } from './client-diagnostic.js';
-import { SOCKET_OPEN, singleton, wireCodecs, provideTopicPlane, readBinaryFrame } from './client-connection.js';
+import { SOCKET_OPEN, singleton, codecs, provideTopicPlane, readBinaryFrame } from './client-connection.js';
 import { utf8ByteLength } from './runtime/utils/wire-revision.js';
 
 /**
@@ -97,38 +97,10 @@ function createTopicPlane(connection, link) {
 	// keeps from its first frame: a plane attached to a connection that is
 	// already open starts from everything that connection has seen.
 
-	// Per-connection decoder state for stateful wire codecs (e.g. the cursor
-	// short-id dictionary), keyed by codec prefix. Created lazily on the first
-	// binary frame for a prefix via the codec's `state.onAttach()`, and cleared
-	// (with `state.onDetach()`) on each (re)connect alongside the topic-ids since
-	// the server resets its matching encoder state on a fresh connection.
+	// The decoder states of this connection's codecs, cleared on each (re)connect
+	// alongside the topic-ids.
 	/** @type {Map<string, any>} */
-	const wireDecoderStates = new Map();
-
-	// Resolve (lazily creating) the per-connection decoder state for a codec.
-	/** @param {string} prefix @param {{ state?: { onAttach?: () => any } }} codec @returns {any} */
-	function ensureDecoderState(prefix, codec) {
-		if (!codec.state || typeof codec.state.onAttach !== 'function') return null;
-		let st = wireDecoderStates.get(prefix);
-		if (st === undefined) {
-			try { st = codec.state.onAttach(); } catch { st = null; }
-			wireDecoderStates.set(prefix, st);
-		}
-		return st;
-	}
-
-	// Dispose every per-connection decoder state, then clear. Called on each
-	// (re)connect so a reconnect starts from an empty dictionary in lock-step
-	// with the server's reset encoder state.
-	function resetWireDecoderStates() {
-		for (const [prefix, st] of wireDecoderStates) {
-			const codec = wireCodecs.get(prefix);
-			if (codec && codec.state && typeof codec.state.onDetach === 'function') {
-				try { codec.state.onDetach(st); } catch {}
-			}
-		}
-		wireDecoderStates.clear();
-	}
+	const decoderStates = new Map();
 
 	// Highest seq seen per topic. Sent back to the server on reconnect via
 	// the resume frame so the user's resume hook can replay anything we
@@ -752,40 +724,6 @@ function createTopicPlane(connection, link) {
 		}
 	}
 
-	/**
-	 * Decode a binary frame on a topic with a registered codec.
-	 * @param {{ prefix: string, codec: any }} match
-	 * @param {{ schemaVersion: number, seq: number, payload: Uint8Array, epoch?: number }} parsed
-	 * @param {string} topic
-	 * @param {any} [parsedTopic]
-	 */
-	function codecFrame(match, parsed, topic, parsedTopic) {
-		// The resolved topic name rides as the fifth decode argument so a
-		// sink codec that serves several documents on one prefix can route
-		// the frame to the right replica; per-PREFIX decoder state cannot
-		// carry that. Any codec-owned parsed topic metadata cached on the
-		// wire-id entry rides as the sixth. Non-sink codecs ignore them.
-		const decoded = match.codec.decode(parsed.payload, ensureDecoderState(match.prefix, match.codec), parsed.schemaVersion, parsed.seq, topic, parsedTopic);
-		// A sink codec applies the frame in place inside decode (e.g.
-		// into a local document replica) and drives its own reactive
-		// surface, so there is no store event to dispatch even when
-		// decode returns a value. A normal codec returns { event, data }
-		// for the shared store ladder; a null return from a normal codec
-		// is a decode miss (unknown opcode/version) and the frame drops.
-		if (decoded && !match.codec.sink) {
-			const out = { topic, event: decoded.event, data: decoded.data };
-			if (parsed.seq > 0) {
-				out.seq = parsed.seq;
-				if (typeof parsed.epoch === 'number') out.epoch = parsed.epoch;
-			}
-			// Additive codec metadata (e.g. the cursor wire's server
-			// stamp): rides the dispatched event for consumers that
-			// want it; the store merge ignores it.
-			if (decoded.t !== undefined) out.t = decoded.t;
-			dispatchEvent(out);
-		}
-	}
-
 	Object.assign(connection, {
 		events: { subscribe: eventsStore.subscribe },
 		on: onTopic,
@@ -829,7 +767,7 @@ function createTopicPlane(connection, link) {
 		// A new socket: the server resets its codec state and per-connection
 		// flow-control lease state (the core drops the topic-ids it reassigns).
 		reset() {
-			resetWireDecoderStates();
+			codecs?.detach(decoderStates);
 			pendingSubscribes = null;
 			pendingUnsubscribes = null;
 			_flowQueue.length = 0;
@@ -863,7 +801,7 @@ function createTopicPlane(connection, link) {
 		event: dispatchEvent,
 		/** @param {ArrayBuffer} data */
 		binary(data) {
-			readBinaryFrame(frames.wireIds, data, debug, dispatchEvent, codecFrame);
+			readBinaryFrame(frames.wireIds, data, debug, dispatchEvent, (match, parsed, topic) => codecs?.decode(decoderStates, match, parsed, topic, dispatchEvent));
 		},
 		/** @param {any} msg */
 		control(msg) {

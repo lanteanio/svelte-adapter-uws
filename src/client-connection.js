@@ -94,9 +94,17 @@ let wireCodecsVersion = 0;
  * @param {{ capability: string, capabilities?: string[], sink?: boolean, parseTopic?: (topic: string) => any, state?: { onAttach?: () => any, onDetach?: (state: any) => void }, decode: (payload: Uint8Array, state?: any, schemaVersion?: number, seq?: number, topic?: string, parsedTopic?: any) => ({ event: string, data: any } | null | void) }} codec
  */
 export function setWireCodec(prefix, codec) {
+	codecs = { match: matchWireCodec, decode: decodeCodecFrame, detach: detachDecoders };
 	wireCodecs.set(prefix, codec);
 	wireCodecsVersion++;
 }
+
+/**
+ * What reads the frames of registered codecs, null before the first one. It
+ * comes in with setWireCodec(), so a page without a codec does not carry it.
+ * @type {{ match: typeof matchWireCodec, decode: typeof decodeCodecFrame, detach: typeof detachDecoders } | null}
+ */
+export let codecs = null;
 
 // The server writes both names first, so a message that is too large still names them.
 const ENVELOPE_HEAD = /^\{"topic":"([^"\\]|\\.)*","event":"([^"\\]|\\.)*"/;
@@ -126,48 +134,107 @@ export function buildHelloCaps() {
 
 /**
  * Resolve a topic name to its registered wire codec (and its prefix, for
- * per-connection state keying) by longest matching prefix. An explicit
- * capability token announced on a `wire-id` frame leaves only the codecs that
- * registered it, and falls back to the first of them when no prefix matches.
+ * per-connection state keying) by longest matching prefix, with the metadata
+ * the codec reads from the topic name. An explicit capability token announced
+ * on a `wire-id` frame leaves only the codecs that registered it, and falls
+ * back to the first of them when no prefix matches.
  * @param {string} topic
  * @param {string | undefined} cap
- * @returns {{ prefix: string, codec: any } | null}
+ * @returns {{ prefix: string, codec: any, parsedTopic?: any } | null}
  */
-function findWireCodec(topic, cap) {
+function matchWireCodec(topic, cap) {
+	/** @type {any} */
 	let best = null;
 	let first = null;
 	for (const [prefix, codec] of wireCodecs) {
 		if (cap !== undefined && codec.capability !== cap && !codec.capabilities?.includes(cap)) continue;
-		const match = { prefix, codec };
+		const match = { prefix, codec, parsedTopic: undefined };
 		first ??= match;
 		if (topic.startsWith(prefix) && !(prefix.length <= best?.prefix.length)) best = match;
 	}
-	return best ?? (cap === undefined ? null : first);
+	if (cap !== undefined) best ??= first;
+	try { if (best) best.parsedTopic = best.codec.parseTopic?.(topic); } catch { /* malformed topic */ }
+	return best;
+}
+
+/**
+ * Decode a binary frame on a topic with a registered codec. `states` holds the
+ * per-connection decoder state of stateful codecs (e.g. the cursor short-id
+ * dictionary), keyed by codec prefix. It is created on the first binary frame
+ * for a prefix.
+ * @param {Map<string, any>} states
+ * @param {{ prefix: string, codec: any, parsedTopic?: any }} match
+ * @param {{ schemaVersion: number, seq: number, payload: Uint8Array, epoch?: number }} parsed
+ * @param {string} topic
+ * @param {(event: any) => void} deliver
+ */
+function decodeCodecFrame(states, { prefix, codec, parsedTopic }, parsed, topic, deliver) {
+	const { seq, epoch } = parsed;
+	let state = null;
+	if (typeof codec.state?.onAttach === 'function') {
+		state = states.get(prefix);
+		if (state === undefined) {
+			try { state = codec.state.onAttach(); } catch { state = null; }
+			states.set(prefix, state);
+		}
+	}
+	// The resolved topic name rides as the fifth decode argument so a
+	// sink codec that serves several documents on one prefix can route
+	// the frame to the right replica; per-PREFIX decoder state cannot
+	// carry that. Any codec-owned parsed topic metadata rides as the
+	// sixth. Non-sink codecs ignore them.
+	const decoded = codec.decode(parsed.payload, state, parsed.schemaVersion, seq, topic, parsedTopic);
+	// A sink codec applies the frame in place inside decode (e.g.
+	// into a local document replica) and drives its own reactive
+	// surface, so there is no store event to dispatch even when
+	// decode returns a value. A normal codec returns { event, data }
+	// for the shared store ladder; a null return from a normal codec
+	// is a decode miss (unknown opcode/version) and the frame drops.
+	if (!decoded || codec.sink) return;
+	/** @type {any} */
+	const out = { topic, event: decoded.event, data: decoded.data };
+	if (seq > 0) {
+		out.seq = seq;
+		if (typeof epoch === 'number') out.epoch = epoch;
+	}
+	// Additive codec metadata (e.g. the cursor wire's server
+	// stamp): rides the dispatched event for consumers that
+	// want it; the store merge ignores it.
+	if (decoded.t !== undefined) out.t = decoded.t;
+	deliver(out);
+}
+
+/**
+ * Dispose every decoder state of a connection. Called on each (re)connect so
+ * a reconnect starts from an empty dictionary in lock-step with the server's
+ * reset encoder state.
+ * @param {Map<string, any>} states
+ */
+function detachDecoders(states) {
+	for (const [prefix, state] of states) {
+		try { wireCodecs.get(prefix)?.state?.onDetach?.(state); } catch { /* the codec's own */ }
+	}
+	states.clear();
 }
 
 /**
  * Per-`wireId` cached routing entry: the announced topic name, optional
- * explicit capability token, matching wire codec, any codec-owned parsed topic
- * metadata, whether an unrecognized explicit capability must drop frames
+ * explicit capability token, matching wire codec, whether an unrecognized explicit capability must drop frames
  * instead of falling back to `game.fanout:1`, and the `wireCodecsVersion` stamp
  * at which they were computed.
- * @typedef {{ topic: string, cap: string | undefined, match: { prefix: string, codec: any } | null, parsedTopic: any, dropUnknownCap: boolean, codecVersion: number }} WireIdEntry
+ * @typedef {{ topic: string, cap: string | undefined, match: { prefix: string, codec: any } | null, dropUnknownCap: boolean, codecVersion: number }} WireIdEntry
  */
 
 /**
- * Refresh a `wireId` entry's cached codec match and parsed topic metadata
- * against the current `wireCodecs` registry.
+ * Refresh a `wireId` entry's cached codec match against the current `wireCodecs` registry.
  * @param {WireIdEntry} entry
  */
 function refreshWireEntry(entry) {
 	const { topic, cap } = entry;
 	const gameLane = cap === 'game.fanout:1';
-	const match = gameLane ? null : findWireCodec(topic, cap);
-	entry.match = match;
-	entry.dropUnknownCap = match === null && cap !== undefined && !gameLane;
+	entry.match = gameLane || codecs === null ? null : codecs.match(topic, cap);
+	entry.dropUnknownCap = entry.match === null && cap !== undefined && !gameLane;
 	entry.codecVersion = wireCodecsVersion;
-	entry.parsedTopic = undefined;
-	try { entry.parsedTopic = match?.codec.parseTopic?.(topic); } catch { /* malformed topic */ }
 }
 
 // Only explicit connections accept the debug option. Import these reporters
@@ -675,7 +742,7 @@ export function isSourceGapFrame(msg) {
  * @param {ArrayBuffer} data
  * @param {boolean} debug
  * @param {(event: any) => void} deliver
- * @param {(match: { prefix: string, codec: any }, parsed: { schemaVersion: number, topicId: number, seq: number, payload: Uint8Array, epoch?: number }, topic: string, parsedTopic?: any) => void} codecFrame
+ * @param {(match: { prefix: string, codec: any }, parsed: { schemaVersion: number, topicId: number, seq: number, payload: Uint8Array, epoch?: number }, topic: string) => void} codecFrame
  */
 export function readBinaryFrame(wireIds, data, debug, deliver, codecFrame) {
 	const parsed = parseBinaryFrame(new Uint8Array(data));
@@ -687,7 +754,7 @@ export function readBinaryFrame(wireIds, data, debug, deliver, codecFrame) {
 	}
 	if (entry.codecVersion !== wireCodecsVersion) refreshWireEntry(entry);
 	if (entry.match) {
-		codecFrame(entry.match, parsed, entry.topic, entry.parsedTopic);
+		codecFrame(entry.match, parsed, entry.topic);
 		return;
 	}
 	if (entry.dropUnknownCap) return;
