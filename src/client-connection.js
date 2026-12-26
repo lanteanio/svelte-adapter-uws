@@ -1662,8 +1662,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 
 	/** @param {number} delay */
 	function armReconnectTimer(delay) {
-		delay = Math.min(delay, MAX_TIMER_MS);
-		stamp(reconnectDue, delay);
+		stamp(reconnectDue, delay = Math.min(delay, MAX_TIMER_MS));
 		const generation = connectionGeneration;
 		reconnectTimer = setTimer(() => {
 			if (generation !== connectionGeneration) return;
