@@ -59,4 +59,6 @@ it('keeps none of the tables it has left behind after a flush', () => {
 		for (let i = 0; i < SIZE; i++) queue.set(i, i);
 	}
 	expect(held() - before).toBeLessThan(20);
+	// Still in use, or all of it could have been collected by now.
+	expect(queue.size).toBe(SIZE);
 });

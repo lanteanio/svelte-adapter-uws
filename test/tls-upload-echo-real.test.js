@@ -10,6 +10,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { connect } from 'node:tls';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { Worker } from 'node:worker_threads';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { findOpenssl, loopbackCertificate } from './helpers/openssl.js';
@@ -90,7 +92,10 @@ describe.runIf(hasUWS && openssl)('an upload over direct TLS', () => {
 	it('waits at the client while the app does not read it', async () => {
 		const count = 16;
 		const reads = globalThis.__delayedBodyReads = new Map();
-		const memory = () => process.memoryUsage().arrayBuffers / 1024 / 1024;
+		setFlagsFromString('--expose-gc');
+		const gc = runInNewContext('gc');
+		// Without what the uploads before left to be collected.
+		const memory = () => { gc(); return process.memoryUsage().arrayBuffers / 1024 / 1024; };
 		const before = memory();
 		const worker = new Worker(waiting, { eval: true, workerData: {
 			count, host: '127.0.0.1', port: server.port, path: '/delayed-body-read?id=', method: 'POST',
