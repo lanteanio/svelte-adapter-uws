@@ -354,8 +354,8 @@ export interface CrdtAuthority {
 	 * Load (once - concurrent cold joins coalesce on one `persist.load`) and
 	 * reference the topic's replica. Pair every successful acquire with one
 	 * `release`. Rejects when the load failed (including `CrdtAuthorityError`
-	 * with `DOCUMENT_TOO_LARGE`, `UPDATE_TOO_COMPLEX` or `MALFORMED_UPDATE`); the
-	 * next acquire retries.
+	 * with `DOCUMENT_TOO_LARGE`, `ROOT_TYPES_LIMIT_EXCEEDED`, `UPDATE_TOO_COMPLEX` or
+	 * `MALFORMED_UPDATE`); the next acquire retries.
 	 */
 	acquire(topic: string): Promise<void>;
 	/**

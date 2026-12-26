@@ -62,7 +62,7 @@ docker run -p 127.0.0.1:3000:3000 --stop-timeout 45 \
 Set `TRUSTED_PROXIES` to the address or CIDR of the proxy container or bridge gateway that connects to the app.
 
 `-p 127.0.0.1:3000:3000` opens the port for that proxy only. Keep the `127.0.0.1` whenever
-`TRUSTED_PROXIES` names the bridge gateway. With `-p 3000:3000` Docker listens on every address
+`TRUSTED_PROXIES` names the bridge gateway, which every CIDR of a Docker network contains. With `-p 3000:3000` Docker listens on every address
 of the machine, and some visitors reach the app from the bridge gateway as well: those who use
 an IPv6 address of the machine and, in rootless mode, usually all. The server would then take
 their address from an `X-Forwarded-For` header they wrote themselves.

@@ -111,7 +111,8 @@ a direct dependency or with a package manager override (including a self-built
 tarball compiled with `UWS_HTTPRESPONSE_NO_WRITEMARK`; see
 [omitting the uWebSockets response header](./http.md#omitting-the-uwebsockets-response-header)).
 To install on a network that cannot reach GitHub, use
-[svelte-adapter-ws](https://www.npmjs.com/package/svelte-adapter-ws).
+[svelte-adapter-ws](https://www.npmjs.com/package/svelte-adapter-ws), an early version
+that is not recommended for production until it reaches 0.6.0.
 
 The stable 0.5.12 install uses a Git dependency and requires a Git client on PATH.
 

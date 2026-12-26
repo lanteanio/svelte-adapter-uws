@@ -134,7 +134,7 @@ metrics freshness are four separate gates.
 - Bidirectional cross-instance publish plus the representative replay/durable
   path passes; authoritative state agrees across two instances and a fresh
   client reconnect.
-- Exact drop counters do not advance and buffered/admission queues drain across
+- Drop counters do not advance and buffered/admission queues drain across
   two observation windows that include a bounded recovery cohort.
 - Client mitigation clears only after required refetch/resync, not merely after
   transport recovery, and no independent health input remains degraded.

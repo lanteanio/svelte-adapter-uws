@@ -207,7 +207,7 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		cause: 'The optional native addon is absent or has no binary for the active Node ABI, CPU, OS, or libc.',
 		consequence: 'The adapter cannot build or start the native server. There is no JavaScript transport fallback.',
 		automaticRecovery: 'None. The adapter stops the build or server startup.',
-		nextAction: 'Do what the error says. It shows the uWebSockets.js archive to install when an install can help. If GitHub is unavailable, use svelte-adapter-ws. Then verify the active OS, CPU, Node ABI, and documented Linux libc floor.',
+		nextAction: 'Do what the error says. It shows the uWebSockets.js archive to install when an install can help. If GitHub is unavailable, use svelte-adapter-ws, an early version. Then verify the active OS, CPU, Node ABI, and documented Linux libc floor.',
 		sources: Object.freeze(['src/uws-load-hint.js']),
 		anchor: 'adapter-err-native-load',
 		help: 'docs/errors.md#adapter-err-native-load',
