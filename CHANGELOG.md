@@ -1061,6 +1061,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [stack traces](./docs/development.md#stack-traces).
 - `status` reports `disconnected` again when a page wakes while its socket is still
   closing. It went straight from `open` to `connecting`.
+- A page that wakes while its old socket is still closing also stops that socket's
+  handshake timer. It could run on for up to 15 seconds.
 - The WebTransport client announces `liveness:1` like the WebSocket client. A page
   on which nothing happens no longer reconnects every three minutes, and clock sync
   works there. PROTOCOL.md 15.4 now recommends it.
@@ -1540,6 +1542,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in mixed cell batches. The encoder reads each compact coordinate
   once. Compact values keep valid counts when getters
   change object fields or shorten arrays.
+  A `toJSON` function with a `call` property of its own no longer turns the
+  whole frame into JSON.
 - Smooth removes a synchronized entity on its first cell removal and
   ignores a previous cell's removal after a move. JSON cell groups also
   update the channel when the server skips binary encoding.
