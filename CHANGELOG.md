@@ -414,6 +414,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The server logs once per process that a connection has reached `maxTopicsPerConnection`
+  (100) of the presence plugin. It gets the messages of further topics, but nobody sees it
+  in their rosters, and 0.5 had no such limit. See
+  [the default changes](./docs/migrations/0.5-to-0.6.md#default-changes).
 - A client update that would take a CRDT document within a few hundred bytes of
   `maxDocumentBytes` can be refused with `DOCUMENT_TOO_LARGE`. These bytes are left to
   what another instance accepted at the same moment. `documentBytes` in a result of

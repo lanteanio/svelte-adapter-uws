@@ -604,7 +604,7 @@ allowlist when the browser needs to publish typing, selection, or similar
 state. Trusted server calls to `presence.update()` retain their server-side
 field rules and do not depend on this wire allowlist.
 
-The registry caps bound internal Maps that grow with topic cardinality (`chat-${userId}` patterns) and connection count. `maxTopicsPerConnection` also composes with `maxTotalFieldsBytes`: at the defaults one socket can retain at most about 6.25 MiB of dynamic fields across its presence entries, rather than multiplying 64 KB by the global one-million-topic limit. Registry eviction drops the oldest insertion-order state. In practice eviction is rare because `presence.hooks.close` calls `leave(ws)` automatically on disconnect.
+The registry caps bound internal Maps that grow with topic cardinality (`chat-${userId}` patterns) and connection count. `maxTopicsPerConnection` also composes with `maxTotalFieldsBytes`: at the defaults one socket can retain at most about 6.25 MiB of dynamic fields across its presence entries, rather than multiplying 64 KB by the global one-million-topic limit. A connection that is in 100 rosters still gets the messages of its next topic, but `list()`, `count()` and the other members miss it there until it subscribes to that topic again with room to spare. The server logs this once per process. For a page with more topics on one connection, raise the option, or call `presence.hooks.subscribe` only for topics that show who is there. Registry eviction drops the oldest insertion-order state. In practice eviction is rare because `presence.hooks.close` calls `leave(ws)` automatically on disconnect.
 
 Wire it into your WebSocket hooks:
 

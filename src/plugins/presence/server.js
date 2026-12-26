@@ -149,7 +149,8 @@ const PRESENCE_OPTION_KEYS = new Set([
  *   tracked for one connection. Together with `maxTotalFieldsBytes`, this caps
  *   one connection's retained dynamic-field footprint at about 6.25 MiB by
  *   default instead of allowing the global one-million-topic registry limit to
- *   multiply the per-entry budget. A join beyond the cap is a silent no-op.
+ *   multiply the per-entry budget. A connection gets the messages of a topic
+ *   beyond the cap without being in its roster; the log says so once.
  * @property {string[]} [clientUpdateFields] - Allowlist for field names accepted
  *   from wire `presence-update` frames. Unset (the default), client frames may
  *   not add any dynamic fields. Set it to accept only the listed names. Direct
@@ -263,6 +264,7 @@ const fieldNameBytes = (name) => Buffer.byteLength(JSON.stringify(name)) + JSON_
  * for every presence instance it builds, and the message is the same each time.
  */
 let heartbeatOptOutWarned = false;
+let topicCapWarned = false;
 
 /**
  * Deep equality check for presence data.
@@ -1409,6 +1411,25 @@ export function createPresence(options = {}) {
 	}
 
 	/**
+	 * Whether a connection is in as many rosters as it may be. Its next topic is
+	 * delivered without its member, which nobody sees, so the log says it once.
+	 * @param {Map<string, any> | undefined} connTopics
+	 */
+	function atTopicCap(connTopics) {
+		if (!connTopics || connTopics.size < maxTopicsPerConnection) return false;
+		if (!topicCapWarned) {
+			topicCapWarned = true;
+			console.warn(
+				'[svelte-adapter-uws] presence: a connection is in ' + maxTopicsPerConnection + ' rosters, as many as maxTopicsPerConnection ' +
+				'allows. It still gets the messages of further topics, but other members do not see it there. Raise ' +
+				'maxTopicsPerConnection, or call presence.hooks.subscribe only for topics that show who is there. ' +
+				'This is logged once per process.'
+			);
+		}
+		return true;
+	}
+
+	/**
 	 * Join for a client's subscribe. Each join sends the whole roster and each
 	 * change of membership goes to every member, so a client that leaves and joins
 	 * in turn waits its cooldown out. Leaving the topic, losing it or closing the
@@ -1423,7 +1444,7 @@ export function createPresence(options = {}) {
 		if (topic.startsWith('__')) return;
 		const connTopics = wsTopics.get(ws);
 		// These joins do nothing, so they cost nothing.
-		if (connTopics && (connTopics.has(topic) ? holdsMemberTap(ws, topic) : connTopics.size >= maxTopicsPerConnection)) return;
+		if (connTopics && (connTopics.has(topic) ? holdsMemberTap(ws, topic) : atTopicCap(connTopics))) return;
 		const wait = joins === null ? null : joins.request(ws, JOIN_REQUEST + topic);
 		if (wait === null) return tracker.join(ws, topic, platform);
 		if (typeof wait === 'string') return;
@@ -1541,7 +1562,7 @@ export function createPresence(options = {}) {
 			// touched. This also avoids ambiguous byte ownership for multi-tab
 			// entries, whose fields are deliberately shared by every connection
 			// with the same key.
-			if (connTopics && connTopics.size >= maxTopicsPerConnection) return;
+			if (atTopicCap(connTopics)) return;
 
 			// Callers typically reach here after an `await` in their own
 			// join flow (auth, loader, RPC handshake). If the socket
@@ -1591,7 +1612,7 @@ export function createPresence(options = {}) {
 				if (clearEpoch !== epoch || joinFrame.left || !isSocketOpen(ws)) return;
 				connTopics = wsTopics.get(ws);
 				if (connTopics && connTopics.has(topic)) return;
-				if (connTopics && connTopics.size >= maxTopicsPerConnection) return;
+				if (atTopicCap(connTopics)) return;
 			}
 
 			const key = selectedKey ?? '__conn:' + (++connCounter);

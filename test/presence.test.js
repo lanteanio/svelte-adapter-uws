@@ -1409,6 +1409,35 @@ describe('presence plugin - server', () => {
 			expect(p.list('room').map((u) => u.id)).toEqual(['B', 'C']);
 		});
 
+		it('says once per process that a connection is in no further roster', async () => {
+			vi.resetModules();
+			const { createPresence: create } = await import('../src/plugins/presence/server.js');
+			const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+			try {
+				const trackers = [1, 2].map(() => create({ key: 'id', maxTopicsPerConnection: 2 }));
+				const ws = mockWs({ id: 'A' });
+				const subscribe = (p, topic) => p.hooks.subscribe(ws, topic, { platform });
+				for (const p of trackers) for (const topic of ['a', 'b', 'a', '__x']) await subscribe(p, topic);
+				expect(warn).not.toHaveBeenCalled();
+
+				await subscribe(trackers[0], 'secret-room');
+				trackers[0].join(ws, 'c', platform);
+				await subscribe(trackers[1], 'c');
+				expect(trackers.map((p) => p.count('c') + p.count('secret-room'))).toEqual([0, 0]);
+				expect(warn).toHaveBeenCalledOnce();
+				expect(warn.mock.calls[0][0]).toMatch(/in 2 rosters.*maxTopicsPerConnection/);
+				expect(warn.mock.calls[0][0]).not.toContain('secret-room');
+
+				// With room again, the next subscribe brings the member back.
+				trackers[0].hooks.unsubscribe(ws, 'a', { platform });
+				await subscribe(trackers[0], 'c');
+				expect(trackers[0].count('c')).toBe(1);
+				for (const p of trackers) p.clear();
+			} finally {
+				warn.mockRestore();
+			}
+		});
+
 		it('caps presence topics per connection before retaining state', () => {
 			const p = createPresence({
 				key: 'id',
