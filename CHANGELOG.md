@@ -530,33 +530,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   allocating a temporary byte view.
 - Smooth reuses numeric stream lookups for consecutive updates in the
   same row of a group. Each update still returns its own state object.
-- A page loads less of the browser client. Sending, server requests, the
-  stores for overloads, refusals, revocations and dropped messages, binary
-  ingress, clock sync and codecs come in only with the names that use them,
-  and binary topic frames have a small reader of their own. Behaviour, names
-  and the wire stay the same. A test holds each of these entries to its
-  recorded Brotli size plus 2%:
+- An application loads only the parts of the browser client that it uses.
+  Sending, server requests, the stores for overloads, refusals, revocations
+  and dropped messages, binary ingress, clock sync and codecs come in only
+  with the names that use them, and binary topic frames have a small reader of
+  their own. Behaviour, names and the wire stay the same.
+- A page that only shows `status` no longer loads the topic code because
+  another page of the application uses it. Next to a page with `connect()` it
+  loads about 9 KB of the client in a SvelteKit 3 build. That was 12 KB in
+  0.6.0-next.99.
+- `status`, `on`, `crud` and the client of the CRDT plugin are smaller than in
+  0.6.0-next.99. `connect`, the full client and the other plugins are larger,
+  because of what is named below the table. A test holds each of these entries to its recorded Brotli size
+  plus 2%:
 
   | Browser entry | 0.6.0-next.99 (B) | Now (B) |
   | --- | ---: | ---: |
-  | status | 5800 | 5456 |
-  | connect | 12415 | 13092 |
-  | connectCore | 7187 | 8146 |
-  | on | 11045 | 10506 |
-  | crud | 11700 | 11220 |
-  | namespace connect + status | 12617 | 13231 |
-  | full client | 14806 | 16073 |
-  | presence/client | 12009 | 13612 |
-  | replay/client | 11831 | 12038 |
-  | crdt/client | 6685 | 6614 |
-  | crdt/channel | 36845 | 41302 |
+  | status | 5800 | 5498 |
+  | connect | 12415 | 13178 |
+  | connectCore | 7187 | 8205 |
+  | on | 11045 | 10559 |
+  | crud | 11700 | 11302 |
+  | namespace connect + status | 12617 | 13316 |
+  | full client | 14806 | 16156 |
+  | presence/client | 12009 | 13723 |
+  | replay/client | 11831 | 12096 |
+  | crdt/client | 6685 | 6665 |
+  | crdt/channel | 36845 | 41370 |
   | crdt/sync | not there | 22042 |
-  | cursor/client (eager) | 18962 | 22644 |
-  | smooth/client | 24761 | 33749 |
+  | cursor/client (eager) | 18962 | 22660 |
+  | smooth/client | 24761 | 33797 |
 
-  What is larger than in next.99 comes from repairs since: the client recovers
-  subscriptions and queued sends after a page was suspended or slept, and
-  checks the wire revision. Smooth adds compact acknowledgements, numeric and
+  Added since next.99: the client recovers subscriptions and queued sends
+  after a page was suspended or slept, and checks the wire revision. Smooth adds compact acknowledgements, numeric and
   cell decoding, and atomic grouped updates. Cursor validates a whole group
   before accepting its dictionary changes. A read-only CRDT channel can
   replace local drafts with the server snapshot. Connections that no
