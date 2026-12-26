@@ -65,6 +65,7 @@ import { MAX_PROJECTION_DEPTH, exceedsDepth } from '../_shared/sensitive.js';
 import { monotonicNow, wallEpoch, randomBytes as runtimeRandomBytes, setTimer, clearTimer } from '../../runtime/runtime.js';
 import { detachName } from '../../runtime/utils/topic.js';
 import { createFixedDelayQueue, createDeadlineQueue } from '../../runtime/utils/timing-wheel.js';
+import { workerRelay } from '../../runtime/utils/worker-relay.js';
 import { readPluginOptions, assertBooleanOption, assertTimerCeiling } from '../_shared/options.js';
 import { createSnapshotRateLimit, SNAPSHOT_RATE_LIMIT_KEYS } from '../_shared/snapshot-rate-limit.js';
 
@@ -693,8 +694,9 @@ export function createCursor(options = {}) {
 	 * with a visible part, `owed` holds those that get the positions they missed.
 	 * Only such a room walks its viewers and notes on each cursor what went out
 	 * last (`entry.out`); without one it stays on the shared frame and pays nothing.
-	 * A note belongs to the feed it was made for, so none outlives it.
-	 * @type {Map<string, { reporters: number, owed: Map<any, { seen: number, at: number }> }>}
+	 * A note belongs to the feed it was made for, so none outlives it. `remote`
+	 * has the notes on cursors of other workers, and when each was heard of last.
+	 * @type {Map<string, { reporters: number, owed: Map<any, { seen: number, at: number }>, remote: Map<string, { out: any, heard: number }>, platform: any }>}
 	 */
 	const feeds = new Map();
 	/** Topics whose feed owes somebody positions. @type {Set<string>} */
@@ -712,11 +714,12 @@ export function createCursor(options = {}) {
 
 	function openFeed(topic) {
 		let feed = feeds.get(topic);
-		if (!feed) feeds.set(topic, feed = { reporters: 0, owed: new Map() });
+		if (!feed) feeds.set(topic, feed = { reporters: 0, owed: new Map(), remote: new Map(), platform: null });
 		return feed;
 	}
 	function closeIdleFeed(topic, feed) {
-		if (feed.reporters === 0 && feed.owed.size === 0) feeds.delete(topic);
+		// A delivery callback may have closed this one and opened another.
+		if (feed.reporters === 0 && feed.owed.size === 0 && feeds.get(topic) === feed) feeds.delete(topic);
 	}
 
 	/** Record that a subscriber stopped reporting a viewport. Counted with culling on only. */
@@ -742,13 +745,20 @@ export function createCursor(options = {}) {
 		oweTimer?.unref?.();
 	}
 
+	/** Forget cursors of a worker that ended without a word, when the clients do. */
+	function dropSilent(remote) {
+		const oldest = monotonicNow() - 3 * ROSTER_INTERVAL;
+		for (const [key, { heard }] of remote) if (heard < oldest) remote.delete(key);
+	}
+
 	/** Every noted cursor that moved after flush `seen`. */
 	function missedSince(topic, feed, seen) {
 		if (newest === null) {
 			newest = [];
-			for (const [key, { out }] of topics.get(topic) ?? []) {
-				if (out?.feed === feed) newest.push({ seq: out.seq, item: { key, data: out.data } });
-			}
+			const note = ({ out }, key) => { if (out?.feed === feed) newest.push({ seq: out.seq, item: { key, data: out.data } }); };
+			topics.get(topic)?.forEach(note);
+			dropSilent(feed.remote);
+			feed.remote.forEach(note);
 			newest.sort((a, b) => b.seq - a.seq);
 		}
 		const missed = [];
@@ -767,7 +777,7 @@ export function createCursor(options = {}) {
 			const feed = feeds.get(topic);
 			if (!feed) { owing.delete(topic); continue; }
 			const tap = TOPIC_PREFIX + topic;
-			const platform = roomPlatforms.get(topic);
+			const platform = roomPlatforms.get(topic) ?? feed.platform;
 			newest = null;
 			for (const [ws, view] of feed.owed) {
 				let subscribed = false;
@@ -1094,11 +1104,16 @@ export function createCursor(options = {}) {
 		finally { runAfterWalk(); }
 	}
 
-	/** @param {string} topic @param {Map<string, { data: any, platform: any }>} dirty @param {any} platform */
-	function walk(topic, dirty, platform) {
+	/**
+	 * @param {string} topic
+	 * @param {Map<string, { data: any }>} dirty
+	 * @param {any} platform
+	 * @param {Map<string, any>} [remote] - the notes, when another worker has sent the moves
+	 */
+	function walk(topic, dirty, platform, remote) {
 		const seq = ++walkSeq;
 		const feed = feeds.get(topic);
-		const entries = topics.get(topic);
+		const entries = remote ?? topics.get(topic);
 		let sent = false;
 		try {
 			flushItems.length = flushEntries.length = 0;
@@ -1123,6 +1138,8 @@ export function createCursor(options = {}) {
 			const n = flushItems.length;
 			if (n === 0) return;
 			const fullTopic = TOPIC_PREFIX + topic;
+			// The other workers know what their viewers see.
+			if (!remote) workerRelay.send?.(fullTopic, n === 1 ? EVENTS.UPDATE : EVENTS.BULK, n === 1 ? flushItems[0] : flushItems, receiver.key);
 			const indexed = viewportEnabled && n >= INDEX_CROSSOVER;
 			if (indexed) buildFlushCells(n);
 			platform.forEachSubscriber(fullTopic, (ws) => {
@@ -1160,6 +1177,61 @@ export function createCursor(options = {}) {
 				}
 			}
 		}
+	}
+
+	const limit = (bpEnabled ? bpMaxBufferedBytes : '') + '/';
+	/** What this tracker does with frames of other workers. */
+	const receiver = {
+		key: '',
+		claim(tap, key) {
+			const holds = tap.startsWith(TOPIC_PREFIX) && feeds.has(tap.slice(TOPIC_PREFIX.length));
+			// One with the same limit does the same for a room in which nobody here
+			// reports a viewport.
+			return (holds ? 4 : 0) + (key === receiver.key ? 2 : key?.startsWith(limit) ? 1 : 0);
+		},
+		receive(tap, event, data, envelope, platform) {
+			if (event === undefined) ({ event, data } = JSON.parse(envelope));
+			const topic = tap.slice(TOPIC_PREFIX.length);
+			const now = monotonicNow();
+			const feed = openFeed(topic);
+			const { remote } = feed;
+			feed.platform = platform;
+			const moves = event === EVENTS.UPDATE ? [data] : event === EVENTS.BULK ? data : null;
+			if (moves !== null) {
+				const dirty = new Map();
+				for (const { key, data } of moves) {
+					const entry = remote.get(key);
+					if (entry) entry.heard = now;
+					else remote.set(key, { out: null, heard: now });
+					dirty.set(key, { data });
+				}
+				// Between two rounds of runAfterWalk() that timer goes on with the rest.
+				const waiting = inDeliver;
+				inDeliver = true;
+				try { walk(topic, dirty, platform, remote); }
+				catch { /* A failed ephemeral frame must not terminate the process. */ }
+				finally { if (!waiting) runAfterWalk(); }
+			} else if (event === EVENTS.JOIN) {
+				remote.set(data.key, { out: { feed, seq: 0, data: undefined, x: NaN, y: NaN }, heard: now });
+			} else if (event === EVENTS.REMOVE) {
+				remote.delete(data.key);
+				newest = null;
+			} else if (event === 'roster') {
+				for (const { key } of data) {
+					const entry = remote.get(key);
+					if (entry) entry.heard = now;
+				}
+			}
+			closeIdleFeed(topic, feed);
+			return moves !== null;
+		}
+	};
+	if (perSubscriberWalk) {
+		// Every worker makes the same trackers, normally in the same order.
+		receiver.key = limit + ++workerRelay.made;
+		// Also without connections: a viewer that platform.subscribe put on the
+		// channel is not known here.
+		workerRelay.receivers.add(new WeakRef(receiver));
 	}
 
 	/** Send positions to one viewer: one as `update`, several as `bulk`, none as nothing. */
@@ -1496,6 +1568,7 @@ export function createCursor(options = {}) {
 		const topicMap = topics.get(topic);
 		// A host that cannot walk its viewers keeps no notes.
 		const feed = typeof platform.forEachSubscriber === 'function' ? feeds.get(topic) : undefined;
+		const dirty = topicFlush.get(topic)?.dirty;
 		const catalog = [];
 		const positions = [];
 		if (topicMap) {
@@ -1504,11 +1577,15 @@ export function createCursor(options = {}) {
 				// As everybody else has it, so that culling knows where this viewer has
 				// it too. A newer position follows with its flush.
 				const { out } = entry;
-				if (feed === undefined || out?.feed !== feed) positions.push({ key, data: entry.data });
+				// What waits for its flush can be older than the latest move. The other
+				// way round this viewer would see the cursor go back.
+				if (feed === undefined || out?.feed !== feed) positions.push({ key, data: (dirty?.get(key) ?? entry).data });
 				else if (out.seq > 0) positions.push({ key, data: out.data });
 			}
 		}
 		if (feed) {
+			dropSilent(feed.remote);
+			for (const [key, { out }] of feed.remote) if (out?.seq > 0) positions.push({ key, data: out.data });
 			const view = lookupViewport(ws, topic);
 			if (view) view.seen = walkSeq;
 			feed.owed.delete(ws);
