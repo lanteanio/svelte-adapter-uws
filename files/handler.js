@@ -14,7 +14,7 @@ import { server } from './_init.js';
 import { wsModule } from './ws-handler-bridge.js';
 import { parseCookies, createCookies } from './cookies.js';
 import { mergeStaticHeaders, revalidationHeaders } from './static-headers.js';
-import { mimeLookup, parse_as_bytes, parse_origin, writeChunkWithBackpressure, responseChunkBytes, readReady, isDedupBufferable, declaresBodyPastCap, readBodyUpTo, drainCoalesced, computePressureReason, computeTopPublishers, nextTopicSeq, completeEnvelope, wrapBatchEnvelope, canShareBatchFrame, collapseByCoalesceKey, esc, isValidWireTopic, createScopedTopic, isOriginAllowed, isAuthOriginAccepted, describeUnsafeSameOriginConfig, originFromHeaders, OriginHeaderError, refusedHeaderSetting, createUpgradeAdmission, resolveRequestId, assert, readAssertionCounts, WS_SUBSCRIPTIONS, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, WS_REQUEST_ID_KEY, WS_CAPS, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX, runHook, runUnsubscribeHook } from './utils.js';
+import { mimeLookup, parse_as_bytes, parse_origin, writeChunkWithBackpressure, responseChunkBytes, readReady, isDedupBufferable, declaresBodyPastCap, readBodyUpTo, drainCoalesced, computePressureReason, computeTopPublishers, nextTopicSeq, completeEnvelope, wrapBatchEnvelope, canShareBatchFrame, collapseByCoalesceKey, esc, isValidWireTopic, createScopedTopic, isOriginAllowed, isAuthOriginAccepted, describeUnsafeSameOriginConfig, originFromHeaders, OriginHeaderError, refusedHeaderSetting, createUpgradeAdmission, resolveRequestId, assert, readAssertionCounts, WS_SUBSCRIPTIONS, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, WS_REQUEST_ID_KEY, WS_CAPS, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX, runHook, runUnsubscribeHook, beginSubscribeCheck, endSubscribeCheck } from './utils.js';
 
 /* global ENV_PREFIX */
 /* global PRECOMPRESS */
@@ -914,14 +914,24 @@ async function runSubscribeBatchHook(ws, topics) {
  *
  * @param {import('uWebSockets.js').WebSocket<any>} ws
  * @param {string} topic
+ * @param {boolean} [byApp] The application asks, so the call may come from the hook itself.
  * @returns {Promise<string | null>}
  */
-async function runUserSubscribeGate(ws, topic) {
-	const batchDenials = await runSubscribeBatchHook(ws, [topic]);
-	if (batchDenials !== null) {
-		return batchDenials[topic] ?? null;
+async function runUserSubscribeGate(ws, topic, byApp = false) {
+	const checks = byApp && (wsModule.subscribe || wsModule.subscribeBatch) ? beginSubscribeCheck(ws, topic) : undefined;
+	if (checks === null) return 'RATE_LIMITED';
+	try {
+		// The subscribe hook below has a turn before it runs. Without one here a hook
+		// that asks about its own topic would run inside itself until the stack is full.
+		if (byApp && wsModule.subscribeBatch) await undefined;
+		const batchDenials = await runSubscribeBatchHook(ws, [topic]);
+		if (batchDenials !== null) {
+			return batchDenials[topic] ?? null;
+		}
+		return await runSubscribeHook(ws, topic);
+	} finally {
+		if (checks) endSubscribeCheck(checks, topic);
 	}
-	return await runSubscribeHook(ws, topic);
 }
 
 /**
@@ -1316,7 +1326,7 @@ const platform = {
 		assert(subs instanceof Set, 'subs.shape', null);
 		if (subs.has(topic)) return null;
 		if (subs.size >= MAX_SUBSCRIPTIONS_PER_CONNECTION) return 'RATE_LIMITED';
-		const denial = await runUserSubscribeGate(ws, topic);
+		const denial = await runUserSubscribeGate(ws, topic, true);
 		if (denial !== null) return denial;
 		// Re-check after the await: a concurrent subscribe (wire frame
 		// or another platform.subscribe call) may have raced through
@@ -1389,7 +1399,7 @@ const platform = {
 		// note there). Wire-side gating happens earlier in the message
 		// handler with the strict ASCII-only default.
 		if (!isValidWireTopic(topic, true)) return 'INVALID_TOPIC';
-		return await runUserSubscribeGate(ws, topic);
+		return await runUserSubscribeGate(ws, topic, true);
 	},
 
 	/**

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { parseCookies } from './files/cookies.js';
-import { nextTopicSeq, completeEnvelope, wrapBatchEnvelope, canShareBatchFrame, collapseByCoalesceKey, esc, isValidWireTopic, createScopedTopic, resolveRequestId, createChaosState, createUpgradeAdmission, readAssertionCounts, assert, WS_SUBSCRIPTIONS, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, WS_REQUEST_ID_KEY, WS_CAPS, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, runHook, runUnsubscribeHook } from './files/utils.js';
+import { nextTopicSeq, completeEnvelope, wrapBatchEnvelope, canShareBatchFrame, collapseByCoalesceKey, esc, isValidWireTopic, createScopedTopic, resolveRequestId, createChaosState, createUpgradeAdmission, readAssertionCounts, assert, WS_SUBSCRIPTIONS, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, WS_REQUEST_ID_KEY, WS_CAPS, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, runHook, runUnsubscribeHook, beginSubscribeCheck, endSubscribeCheck } from './files/utils.js';
 
 // Curated re-exports for downstream test code (extensions, app-side
 // integration tests, custom transport bridges that need to assert on
@@ -103,13 +103,21 @@ export async function createTestServer(options = {}) {
 		}
 		return denials;
 	}
-	/** @param {any} ws @param {string} topic @returns {Promise<string | null>} */
-	async function runUserSubscribeGateT(ws, topic) {
-		const batchDenials = await runSubscribeBatchHookT(ws, [topic]);
-		if (batchDenials !== null) {
-			return batchDenials[topic] ?? null;
+	/** @param {any} ws @param {string} topic @param {boolean} [byApp] @returns {Promise<string | null>} */
+	async function runUserSubscribeGateT(ws, topic, byApp = false) {
+		// See runUserSubscribeGate in files/handler.js for the count and the turn.
+		const checks = byApp && (handler.subscribe || handler.subscribeBatch) ? beginSubscribeCheck(ws, topic) : undefined;
+		if (checks === null) return 'RATE_LIMITED';
+		try {
+			if (byApp && handler.subscribeBatch) await undefined;
+			const batchDenials = await runSubscribeBatchHookT(ws, [topic]);
+			if (batchDenials !== null) {
+				return batchDenials[topic] ?? null;
+			}
+			return await runSubscribeHookT(ws, topic);
+		} finally {
+			if (checks) endSubscribeCheck(checks, topic);
 		}
-		return await runSubscribeHookT(ws, topic);
 	}
 	/** @param {any} ws @param {string} topic @param {number | string | null} ref */
 	function sendSubscribedT(ws, topic, ref) {
@@ -292,7 +300,7 @@ export async function createTestServer(options = {}) {
 			if (!(subs instanceof Set)) return 'INVALID_TOPIC';
 			if (subs.has(topic)) return null;
 			if (subs.size >= MAX_SUBSCRIPTIONS_PER_CONNECTION) return 'RATE_LIMITED';
-			const denial = await runUserSubscribeGateT(ws, topic);
+			const denial = await runUserSubscribeGateT(ws, topic, true);
 			if (denial !== null) return denial;
 			if (subs.has(topic)) return null;
 			if (subs.size >= MAX_SUBSCRIPTIONS_PER_CONNECTION) return 'RATE_LIMITED';
@@ -304,7 +312,7 @@ export async function createTestServer(options = {}) {
 		async checkSubscribe(ws, topic) {
 			// Server-side caller: see platform.subscribe note above.
 			if (!isValidWireTopic(topic, true)) return 'INVALID_TOPIC';
-			return await runUserSubscribeGateT(ws, topic);
+			return await runUserSubscribeGateT(ws, topic, true);
 		},
 		unsubscribe(ws, topic) {
 			let subs;

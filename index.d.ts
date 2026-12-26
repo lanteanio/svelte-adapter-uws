@@ -1564,7 +1564,8 @@ export interface Platform {
 	 * hook may be async (the framework awaits the hook before inspecting
 	 * its return). Callers must `await` the result. Fail-closed: a
 	 * throwing user hook denies with `'INTERNAL_ERROR'` rather than
-	 * crashing the caller.
+	 * crashing the caller. With thousands of calls for one connection
+	 * waiting at once, further ones deny with `'RATE_LIMITED'`.
 	 *
 	 * @example
 	 * ```js

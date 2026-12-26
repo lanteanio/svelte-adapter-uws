@@ -2,7 +2,7 @@ import path from 'node:path';
 import { existsSync, realpathSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { parseCookies, createCookies } from './files/cookies.js';
-import { esc, isValidWireTopic, createScopedTopic, resolveRequestId, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, nextTopicSeq, isAuthOriginAccepted, isOriginAllowed, assert, WS_SUBSCRIPTIONS, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, WS_REQUEST_ID_KEY, WS_CAPS, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, runHook, runUnsubscribeHook } from './files/utils.js';
+import { esc, isValidWireTopic, createScopedTopic, resolveRequestId, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, nextTopicSeq, isAuthOriginAccepted, isOriginAllowed, assert, WS_SUBSCRIPTIONS, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, WS_REQUEST_ID_KEY, WS_CAPS, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, runHook, runUnsubscribeHook, beginSubscribeCheck, endSubscribeCheck } from './files/utils.js';
 
 // Vite 5 shares unfinished SSR imports across server instances. Keep only the
 // outstanding work so a replacement can invalidate stale results after it settles.
@@ -410,7 +410,7 @@ export default function uws(options = {}) {
 				if (!(subs instanceof Set)) return 'INVALID_TOPIC';
 				if (subs.has(topic)) return null;
 				if (subs.size >= MAX_SUBSCRIPTIONS_PER_CONNECTION) return 'RATE_LIMITED';
-				const denial = await runUserSubscribeGateV(ws, topic, subscriptionOwner(ws, this, getHandlers));
+				const denial = await askUserSubscribeGateV(ws, topic, subscriptionOwner(ws, this, getHandlers));
 				if (denial !== null) return denial;
 				// Post-await re-check: a concurrent subscribe may have raced
 				// through and already added the topic during the gate await.
@@ -425,7 +425,7 @@ export default function uws(options = {}) {
 				// Same precedence as production (subscribeBatch first, falls
 				// back to subscribe). No state mutation, no cap check.
 				if (!isValidWireTopic(topic, true)) return 'INVALID_TOPIC';
-				return await runUserSubscribeGateV(ws, topic, subscriptionOwner(ws, this, getHandlers));
+				return await askUserSubscribeGateV(ws, topic, subscriptionOwner(ws, this, getHandlers));
 			},
 			unsubscribe(ws, topic) {
 				const ud = ws.getUserData();
@@ -655,17 +655,28 @@ export default function uws(options = {}) {
 	 * @returns {Promise<string | null>}
 	 */
 	async function runUserSubscribeGateV(wrapped, topic, handlers = userHandlers) {
+		// A turn before either hook. In production subscribeBatch has it for a call of
+		// the application only.
+		await undefined;
 		if (handlers.subscribeBatch) {
 			const batchDenials = await runSubscribeBatchHookV(wrapped, [topic], handlers);
 			if (batchDenials !== null) {
 				return batchDenials[topic] ?? null;
 			}
-		} else {
-			// Skip the batch probe's async frame and topic array, but keep its
-			// await so the subscribe hook runs on the same tick as in production.
-			await undefined;
 		}
 		return await runSubscribeHookV(wrapped, topic, handlers);
+	}
+
+	/**
+	 * @param {object} wrapped
+	 * @param {string} topic
+	 * @returns {Promise<string | null>}
+	 */
+	async function askUserSubscribeGateV(wrapped, topic, handlers) {
+		const checks = beginSubscribeCheck(wrapped, topic);
+		if (checks === null) return 'RATE_LIMITED';
+		try { return await runUserSubscribeGateV(wrapped, topic, handlers); }
+		finally { if (checks) endSubscribeCheck(checks, topic); }
 	}
 
 	/**

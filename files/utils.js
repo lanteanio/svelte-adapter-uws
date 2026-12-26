@@ -706,6 +706,62 @@ export const WS_CAPS = Symbol.for('adapter-uws.ws.caps');
 /** Max distinct topics one connection may be subscribed to before further subscribes are denied with `RATE_LIMITED`. */
 export const MAX_SUBSCRIPTIONS_PER_CONNECTION = 1_000_000;
 
+const WS_SUBSCRIBE_CHECKS = Symbol.for('adapter-uws.ws.subscribe-checks');
+const MAX_TOPIC_CHECKS_RUNNING = 4096;
+const MAX_TOPIC_CHECKS_STARTED = 16384;
+const MAX_CONNECTION_CHECKS = 32768;
+
+/**
+ * Count a `platform.subscribe` or `platform.checkSubscribe` in before it asks the
+ * application's hook. A hook that asks about the topic it is deciding runs itself,
+ * and nothing else ends that. The low limits are for one topic of a connection, so
+ * an application may ask about thousands of topics at once. The high one ends a
+ * hook that asks about a new topic each time.
+ *
+ * A hook that asks twice would start a new round after every answer. So once a
+ * limit is reached, every check of the connection is refused until none runs. A
+ * hook that does not wait for its answer never has many running, but keeps the
+ * event loop from turning. So those started in one turn are limited too.
+ *
+ * @param {any} ws
+ * @param {string} topic
+ * @returns {{ running: number, started: number, refusing: boolean, topics: Map<string, { running: number, started: number }> } | undefined | null}
+ *   what to hand to endSubscribeCheck, or null when refused
+ */
+export function beginSubscribeCheck(ws, topic) {
+	let checks;
+	try {
+		checks = ws.getUserData()[WS_SUBSCRIBE_CHECKS] ??= { running: 0, started: 0, refusing: false, topics: new Map() };
+	} catch { return undefined; } // Closed: the hook is not run without a connection.
+	if (checks.refusing) return null;
+	let own = checks.topics.get(topic);
+	if (own === undefined) checks.topics.set(topic, own = { running: 0, started: 0 });
+	if (own.running === MAX_TOPIC_CHECKS_RUNNING || own.started === MAX_TOPIC_CHECKS_STARTED ||
+		checks.running === MAX_CONNECTION_CHECKS || checks.started === MAX_CONNECTION_CHECKS) {
+		if (own.running === 0) checks.topics.delete(topic);
+		checks.refusing = true;
+		return null;
+	}
+	checks.running++;
+	own.running++;
+	own.started++;
+	if (checks.started++ === MAX_TOPIC_CHECKS_RUNNING) {
+		setImmediate(() => {
+			checks.started = 0;
+			for (const each of checks.topics.values()) each.started = 0;
+		});
+	}
+	return checks;
+}
+
+/** @param {NonNullable<ReturnType<typeof beginSubscribeCheck>>} checks @param {string} topic */
+export function endSubscribeCheck(checks, topic) {
+	if (--checks.topics.get(topic).running === 0) checks.topics.delete(topic);
+	if (--checks.running > 0) return;
+	checks.started = 0;
+	checks.refusing = false;
+}
+
 /** Max in-flight server-initiated `platform.request` calls per connection before further requests reject immediately. */
 export const MAX_PENDING_REQUESTS_PER_CONNECTION = 1_000_000;
 

@@ -917,6 +917,8 @@ export async function subscribeBatch(ws, topics, { platform }) {
 
 If you only export `subscribe`, the framework still loops it per topic for batch-subscribes (no behaviour change). Export `subscribeBatch` only when you need the single-query optimization; once exported it also decides single subscriptions, including `platform.subscribe` and `platform.checkSubscribe`, and `subscribe` is not called. Both hooks may return promises; subscription decisions wait for them to settle.
 
+Decide in the hook itself. `platform.subscribe` and `platform.checkSubscribe` ask the hook, so a hook that calls one for the topic it is deciding runs itself, until the call returns `'RATE_LIMITED'` after thousands of runs.
+
 ### Message protocol
 
 The adapter uses a JSON envelope format for all pub/sub messages: `{ topic, event, data, seq? }`. Control messages from the client store (`subscribe`, `unsubscribe`, `subscribe-batch`, `resume`) use `{ type, topic, ref? }`, `{ type, topics, ref? }`, or `{ type, sessionId, lastSeenSeqs }`. The server emits `{"type":"welcome","sessionId":"..."}` on open, `{"type":"resumed"}` after a resume frame, and `{"type":"subscribed",...}` / `{"type":"subscribe-denied",...}` per topic when the client supplied a `ref`.
