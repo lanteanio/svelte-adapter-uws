@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- A WebSocket that sends faster than its frames are handled, so that nobody else gets
+  an answer, is closed with `4429` after 250 ms. That needs more than 1 MiB waiting at
+  once. If your app sends large imports as many small messages, send them in parts and
+  wait for an answer to each. The log names such a connection with
+  [`ADAPTER-ERR-LOOP-HELD`](./docs/errors.md#adapter-err-loop-held).
 - `websocket.authPathRequireOrigin: false` lets in clients that send no `Origin`, as
   documented, and no longer pages of any other site. A request to the auth path that names
   an `Origin` has to pass `allowedOrigins`. If a webview or a page on another site uses the

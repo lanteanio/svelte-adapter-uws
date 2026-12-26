@@ -1,0 +1,101 @@
+// A client that sends faster than its frames are handled, against the built
+// server in a process of its own. Linux only, as the size of one read is.
+
+import { fork } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { WebSocket } from 'ws';
+import { createLoopHold } from '../src/runtime/utils/loop-hold.js';
+import { freePort, hasUWS } from './helpers/real-runtime.js';
+import { buildFixtureOnce } from './helpers/fixture-build.js';
+
+/** Masked with zeros, which leaves the payload as it is. */
+function frames(opcode, text, count) {
+	const body = Buffer.from(text);
+	const frame = Buffer.concat([Buffer.from([0x80 | opcode, 0x80 | body.length, 0, 0, 0, 0]), body]);
+	return Buffer.alloc(frame.length * count, frame);
+}
+
+describe.runIf(hasUWS && process.platform === 'linux')('a client that sends without a pause', () => {
+	let child, port;
+	beforeAll(async () => {
+		expect(buildFixtureOnce()).toBe(true);
+		port = await freePort();
+		const here = (file) => fileURLToPath(new URL(file, import.meta.url));
+		child = fork(here('./helpers/static-backpressure-child.js'), [path.join(here('./fixture'), 'static'), String(port)], {
+			stdio: ['ignore', 'ignore', 'inherit', 'ipc'], env: { ...process.env, ORIGIN: `http://127.0.0.1:${port}` }
+		});
+		await new Promise((resolve, reject) => {
+			child.once('message', resolve);
+			child.once('exit', (code) => reject(new Error('server exited ' + code)));
+		});
+	}, 400000);
+	afterAll(() => { child?.kill('SIGKILL'); });
+
+	const connect = () => new Promise((resolve, reject) => {
+		const socket = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+		socket.once('open', () => resolve(socket));
+		socket.once('error', reject);
+	});
+
+	it.each([
+		['control frames', frames(1, '{"type":"unsubscribe","topic":"a"}', 8000)],
+		['pings', frames(9, '', 40000)],
+		['application messages', frames(1, '{"rpc":"board/known","args":[1200]}', 8000)]
+	])('is closed, and everybody else gets a turn: %s', async (_name, chunk) => {
+		const socket = await connect();
+		const raw = socket._socket;
+		const closed = new Promise((resolve) => socket.once('close', resolve));
+		socket.on('error', () => {});
+		const send = () => { if (!raw.destroyed) raw.write(chunk) ? setImmediate(send) : raw.once('drain', send); };
+		send();
+		const answer = fetch(`http://127.0.0.1:${port}/healthz`).then((response) => response.status);
+		expect(await closed).toBe(4429);
+		expect(await answer).toBe(200);
+	}, 15000);
+
+	it('keeps a client that sends a lot at once', async () => {
+		const socket = await connect();
+		socket._socket.write(frames(1, '{"type":"unsubscribe","topic":"a"}', 50000));
+		const answered = new Promise((resolve) => socket.on('message', (data) => { if (String(data).includes('"ref":7')) resolve(true); }));
+		socket.send('{"type":"subscribe","topic":"b","ref":7}');
+		expect(await answered).toBe(true);
+		expect(socket.readyState).toBe(WebSocket.OPEN);
+		socket.terminate();
+	}, 15000);
+});
+
+describe('the hold of the event loop', () => {
+	const MB = 1024 * 1024;
+	let time, turn, hold;
+	const setup = () => {
+		time = 0;
+		turn = () => {};
+		hold = createLoopHold(() => time, (callback) => { turn = callback; });
+	};
+	/** Handle `megabytes` of `ws` in `ms`. */
+	const handle = (ws, megabytes, ms) => {
+		let closed = false;
+		for (let i = 0; i < megabytes * 16; i++) {
+			time += ms / (megabytes * 16);
+			closed = hold.holds(ws, MB / 16) || closed;
+		}
+		return closed;
+	};
+
+	it('counts from the last turn, for one connection', () => {
+		setup();
+		const a = {}, b = {};
+		expect(handle(a, 4, 200)).toBe(false);
+		turn();
+		expect(handle(a, 4, 200)).toBe(false);
+		expect(handle(b, 4, 200)).toBe(false);
+		expect(handle(b, 1, 100)).toBe(true);
+	});
+
+	it('leaves slow work on little data alone', () => {
+		setup();
+		expect(handle({}, 1, 60000)).toBe(false);
+	});
+});

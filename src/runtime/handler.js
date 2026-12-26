@@ -74,6 +74,8 @@ import { hasMultipleWorkers } from './handler/cluster-sequence-policy.js';
 import { isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './utils/upgrade-headers.js';
 import { collectRequestHeaders, createRequest, declareSingleValuedProxyHeaders, framingRefusal, isFramingHeader } from './utils/request-headers.js';
 import { createSlidingWindowLimiter, MAX_RATE_KEY_LEN } from './utils/rate-limiter.js';
+import { createLoopHold, LOOP_HOLD_CLOSE_REASON, LOOP_HOLD_MS } from './utils/loop-hold.js';
+import { CONTROL_FLOOD_CLOSE_CODE } from './utils/byte-budget.js';
 import { containMessageWorkFailure, createMessageAdmission, runAdmittedMessageHook, runAdmittedMessageWork } from './utils/message-admission.js';
 import { installAttribution, createAttributionFailureReporter } from './utils/attribution.js';
 import { configureEgress } from './handler/egress-budget.js';
@@ -929,6 +931,23 @@ if (WS_ENABLED) {
 	});
 	const ADMISSION_PER_TICK_BUDGET = wsOptions.upgradeAdmission?.perTickBudget ?? 0;
 	const messageAdmission = createMessageAdmission(wsOptions.messageAdmission);
+	const loopHold = createLoopHold();
+	const refuseLoopHold = (/** @type {import('uWebSockets.js').WebSocket<any>} */ ws) => {
+		emitOperationalEvent({
+			source: 'svelte-adapter-uws',
+			component: 'runtime.websocket',
+			event: 'ws.loop-held',
+			severity: 'warn',
+			dataClass: 'pseudonymous',
+			message: 'A connection sent faster than its frames could be handled, kept everything else waiting and was closed.',
+			attributes: { errorId: ADAPTER_ERROR_IDS.LOOP_HELD, requestId: ws.getUserData()[WS_PLATFORM]?.requestId ?? null, limitMs: LOOP_HOLD_MS }
+		});
+		ws.end(CONTROL_FLOOD_CLOSE_CODE, LOOP_HOLD_CLOSE_REASON);
+	};
+	// uWebSockets.js answers a ping by itself, but its cost counts like any frame's.
+	const countTransportFrame = (/** @type {import('uWebSockets.js').WebSocket<any>} */ ws, /** @type {ArrayBuffer} */ message) => {
+		if (!isClosePending(ws) && loopHold.holds(ws, message.byteLength)) refuseLoopHold(ws);
+	};
 	// Publish-egress ledger and ceilings: the account is configured from the
 	// serialized option section, and the tenant resolver comes from the handler
 	// module (the one carrier that reaches the runtime as a function). A
@@ -2841,6 +2860,10 @@ if (WS_ENABLED) {
 		message: (ws, message, isBinary) => {
 			try {
 				if (isClosePending(ws) || (failedOpenPendingCloses.size !== 0 && failedOpenPendingCloses.has(ws))) return;
+				if (loopHold.holds(ws, message.byteLength)) {
+					refuseLoopHold(ws);
+					return;
+				}
 				if (firstMessage?.size) firstMessage.cancel(ws);
 				// A message on a connection with no platform slot means open never ran or
 				// the slot was clobbered - unrecoverable. One truthiness check (the property
@@ -4046,6 +4069,9 @@ if (WS_ENABLED) {
 			skippedEvents.lost(ws, openUserData(ws));
 		},
 
+		ping: countTransportFrame,
+		pong: countTransportFrame,
+
 		drain: (ws) => {
 			// A backpressure-deferred close drains ahead of every other lane so no
 			// further application or control frames are queued before the close frame.
@@ -4064,6 +4090,7 @@ if (WS_ENABLED) {
 			deliveryAuthorization.closed(ws);
 			skippedEvents.closed(ws);
 			messageAdmission.close(ws);
+			loopHold.closed(ws);
 			if (failedOpenConnections.has(ws)) return;
 			const userData = ws.getUserData();
 			assert(userData[WS_PLATFORM], 'ws.platform-missing-in-close', null);

@@ -57,6 +57,7 @@ generate and ship their own runtime-owned references on the same release channel
 | [ADAPTER-ERR-CONNECTION-SETUP](#adapter-err-connection-setup) | `runtime.websocket-open.failed` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket-open event=runtime.websocket-open.failed severity=error] Connection setup failed after the upgrade completed.` |
 | [ADAPTER-ERR-SUBSCRIPTION-SINK-DISPLACED](#adapter-err-subscription-sink-displaced) | `runtime.subscription-accounting.sink-displaced` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.subscription-accounting event=runtime.subscription-accounting.sink-displaced severity=warn] A second adapter runtime in this worker took over the subscription accounting sink. One subscription total is now frozen and the other is charged releases it never matched.` |
 | [ADAPTER-ERR-CONTROL-EGRESS-EXHAUSTED](#adapter-err-control-egress-exhausted) | `control-egress.exhausted` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.control-egress event=control-egress.exhausted severity=warn] A connection exhausted its control-frame egress budget and was closed.` |
+| [ADAPTER-ERR-LOOP-HELD](#adapter-err-loop-held) | `ws.loop-held` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket event=ws.loop-held severity=warn] A connection sent faster than its frames could be handled, kept everything else waiting and was closed.` |
 | [ADAPTER-ERR-SUBSCRIBE-OPEN](#adapter-err-subscribe-open) | `runtime.subscription.open` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.subscription event=runtime.subscription.open severity=warn] Any client can subscribe to any topic. Check access in subscribeBatch if present, or in subscribe. To require a server grant for each topic, set websocket.authorizeWireSubscribe to "strict". Set it to false to declare public access.` |
 | [ADAPTER-ERR-SUBSCRIBE-UNGRANTED](#adapter-err-subscribe-ungranted) | `runtime.subscription.ungranted` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.subscription event=runtime.subscription.ungranted severity=warn] A client subscription was refused because the handler exports upgrade and nothing granted the topic. Grant it with platform.subscribe(ws, topic), or check access in subscribeBatch if present or in subscribe. Only if every topic is public, set websocket.authorizeWireSubscribe to false.` |
 | [ADAPTER-ERR-SNAPSHOT-UNHELD](#adapter-err-snapshot-unheld) | `runtime.subscription.snapshot-unheld` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.subscription event=runtime.subscription.snapshot-unheld severity=warn] A client asked for the snapshot of a topic its connection does not hold, such as the people or the cursors of a room, and was refused. Its page stays empty. Read the topic on that page with on(topic), or grant it on the server with platform.subscribe(ws, topic).` |
@@ -174,6 +175,7 @@ Indexed events:
 - `runtime.websocket-open.failed` - [ADAPTER-ERR-CONNECTION-SETUP](#adapter-err-connection-setup)
 - `runtime.subscription-accounting.sink-displaced` - [ADAPTER-ERR-SUBSCRIPTION-SINK-DISPLACED](#adapter-err-subscription-sink-displaced)
 - `control-egress.exhausted` - [ADAPTER-ERR-CONTROL-EGRESS-EXHAUSTED](#adapter-err-control-egress-exhausted)
+- `ws.loop-held` - [ADAPTER-ERR-LOOP-HELD](#adapter-err-loop-held)
 - `runtime.subscription.open` - [ADAPTER-ERR-SUBSCRIBE-OPEN](#adapter-err-subscribe-open)
 - `runtime.subscription.ungranted` - [ADAPTER-ERR-SUBSCRIBE-UNGRANTED](#adapter-err-subscribe-ungranted)
 - `runtime.subscription.snapshot-unheld` - [ADAPTER-ERR-SNAPSHOT-UNHELD](#adapter-err-snapshot-unheld)
@@ -761,6 +763,18 @@ searchable log prefix is:
 - **Next action:** Identify the client. A repeating cycle from one page is usually a resubscribe loop - a store that re-subscribes on every render, or a reconnect handler that restores topics it never released - and fixing that removes the condition. The budget is a fixed ceiling with no option to raise it: about 4 MiB of control frames in ten seconds, and a subscribe ack costs roughly sixty bytes plus the topic name, once per topic whether or not the subscribes were batched. A binary-capable connection also receives a wire-id announce of about forty bytes plus the topic name for each shared-codec topic. The one legitimate shape that reaches it is a connection subscribing to, or a reconnect restoring, a topic set whose acks, wire-id announces, and denials for topics the app hook no longer grants add up to more than the window. The bundled client is one connection per page and restores every held topic in one burst, so with it the only lever is fewer topics per connection; a custom client can split the set across connections, or spread the subscribes across windows more than ten seconds apart.
 - **Runtime help:** `docs/errors.md#adapter-err-control-egress-exhausted`
 - **Runtime sources:** [src/runtime/handler/control-egress.js](../src/runtime/handler/control-egress.js)
+
+<a id="adapter-err-loop-held"></a>
+## `ADAPTER-ERR-LOOP-HELD`
+
+- **Code/event:** `ws.loop-held`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket event=ws.loop-held severity=warn] A connection sent faster than its frames could be handled, kept everything else waiting and was closed.`
+- **Cause:** uWebSockets.js reads one connection again and again while more data waits than fits into one read (512 KiB). One WebSocket sent faster than the server handled its frames for 250 ms, more than 1 MiB of them, and nobody else on this worker had a turn in that time. A client in a send loop does that, and so does an import that sends many thousand rows at once to a message hook with a lot of synchronous work.
+- **Consequence:** That connection was closed with 4429, which the bundled client takes as throttling: it reconnects with a longer delay. Frames it had sent and the server had not handled yet are lost. Every other connection goes on.
+- **Automatic recovery:** The client connects again after its delay. If it sends the same way, it is closed again.
+- **Next action:** Find the client by requestId. For an import of your own, send a part, wait for an answer and send the next, or make the message hook faster. Limits on ordinary traffic belong into websocket.messageAdmission.
+- **Runtime help:** `docs/errors.md#adapter-err-loop-held`
+- **Runtime sources:** [src/runtime/handler.js](../src/runtime/handler.js)
 
 <a id="adapter-err-subscribe-open"></a>
 ## `ADAPTER-ERR-SUBSCRIBE-OPEN`
