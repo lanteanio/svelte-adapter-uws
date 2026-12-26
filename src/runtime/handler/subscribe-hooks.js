@@ -57,6 +57,10 @@ export async function runUserSubscribeGate(ws, topic, lane = 'wire', hooks = rea
 		hookTopic = prefixResult.topic;
 	}
 	const authorizationOnly = lane === 'observer' ? true : undefined;
+	// runSubscribeHook waits for this answer, so `subscribe` has a turn before it
+	// runs. Without one here a hook that asks the platform about its own topic
+	// would run inside itself until the stack is full.
+	if (hooks.subscribeBatch) await null;
 	const batchDenials = await runSubscribeBatchHook(wsModule, hooks, ws, [hookTopic], hookTopic === topic ? undefined : [topic], authorizationOnly);
 	if (batchDenials !== null) {
 		return batchDenials[hookTopic] ?? null;

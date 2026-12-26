@@ -865,6 +865,8 @@ export async function createTestServer(input = {}) {
 			hookTopic = prefixResult.topic;
 		}
 		const authorizationOnly = lane === 'observer' ? true : undefined;
+		// See runUserSubscribeGate in the runtime: a turn of its own for the batch hook.
+		if (hooks.subscribeBatch) await null;
 		const batchDenials = await runSubscribeBatchHook(handler, hooks, ws, [hookTopic], hookTopic === topic ? undefined : [topic], authorizationOnly);
 		if (batchDenials !== null) {
 			return batchDenials[hookTopic] ?? null;
