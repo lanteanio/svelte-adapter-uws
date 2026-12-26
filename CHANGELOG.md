@@ -879,6 +879,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   server up to 2 seconds, but at most a quarter of `SHUTDOWN_TIMEOUT`.
 - A request whose body ends while the server shuts down gets its answer. The server
   waited for the body, then closed the connection before the answer had left.
+- A connection that the adapter itself refuses after an `upgrade` hook that waited,
+  for example because `attribution` threw, now ends at once. The client saw the
+  close frame, but the connection stayed open for up to ten seconds.
 - A client learns at once that `ws.end()` inside a `ws.cork()` ended its connection,
   also from a timer or after an `await`. It could take 16 seconds. The `close` hook
   then runs when the cork is over.
