@@ -3,6 +3,7 @@ import { runSubscribeHook, runSubscribeBatchHook } from './runtime/utils/subscri
 import { reportRecoverHookError } from './runtime/utils/recover-hook-diagnostic.js';
 import { requestSendFailureDetail, requestTimeoutMs } from './runtime/utils/request-outcome.js';
 import { createSkippedEvents } from './runtime/utils/skipped-events.js';
+import { isGapNotice, mistakesGapNotice } from './runtime/utils/gap-notice.js';
 import { responseConnectionHeaders, responseContentLength, isResponseHopHeader } from './runtime/utils/response-headers.js';
 import { createDeliveryObserver } from './runtime/utils/delivery-observer.js';
 import { commitOf } from './runtime/utils/publish-commit.js';
@@ -1280,10 +1281,12 @@ export default function uws(options = {}) {
 			if (resumeBuffersV.size > 0 && settlement !== false) captureResumeFrameV(topic, envelope, null, null, excludeWs);
 			let sent = false;
 			const envelopeCache = deliveryAuthorization.cache();
+			const notice = isGapNotice(topic, envelope);
 			for (const [ws, topics] of local) {
 				if (excludeWs !== null && (ws === excludeWs || wsWrappers.get(ws) === excludeWs)) continue;
 				if (topics.has(topic) && ws.readyState === 1) {
-					if (sendAuthorizedV(wsWrappers.get(ws) || ws, envelope, false, false, null, envelopeCache, topic) !== 2) accepted = true;
+					if (notice && mistakesGapNotice(/** @type {any} */ (ws).__userData)) sent = true;
+					else if (sendAuthorizedV(wsWrappers.get(ws) || ws, envelope, false, false, null, envelopeCache, topic) !== 2) accepted = true;
 					sent = true;
 				}
 			}
@@ -1368,9 +1371,11 @@ export default function uws(options = {}) {
 			if (resumeBuffersV.size > 0) captureResumeFrameV(topic, envelope, seq, epoch);
 			let sent = false;
 			const envelopeCache = deliveryAuthorization.cache();
+			const notice = isGapNotice(topic, envelope);
 			for (const [ws, topics] of subscriptions) {
 				if (topics.has(topic) && ws.readyState === 1) {
-					if (sendAuthorizedV(wsWrappers.get(ws) || ws, envelope, false, false, null, envelopeCache, topic) !== 2) accepted = true;
+					if (notice && mistakesGapNotice(/** @type {any} */ (ws).__userData)) sent = true;
+					else if (sendAuthorizedV(wsWrappers.get(ws) || ws, envelope, false, false, null, envelopeCache, topic) !== 2) accepted = true;
 					sent = true;
 				}
 			}
@@ -1818,7 +1823,8 @@ export default function uws(options = {}) {
 		for (const b of set) {
 			if (excludeWs !== null && (b.ws === excludeWs || wsWrappers.get(b.ws) === excludeWs)) continue;
 			// A connection that holds the topic gets the live frame itself.
-			if (receivesTopic(b.ws.__userData?.[WS_SUBSCRIPTIONS], topic)) continue;
+			const ud = b.ws.__userData;
+			if (receivesTopic(ud?.[WS_SUBSCRIPTIONS], topic) || (mistakesGapNotice(ud) && isGapNotice(topic, env))) continue;
 			if (b.frames.length >= MAX_RESUME_BUFFERED_FRAMES_V) { b.overflow = true; continue; }
 			b.frames.push({ env, seq, epoch });
 		}

@@ -14,6 +14,7 @@ import { createDivergenceDiagnosticStore } from '../divergence-diagnostics.js';
 import { assertPublishRateTopic, topPublishRates } from '../utils/pressure.js';
 import { detachName } from '../utils/topic.js';
 import { receivesTopic } from '../utils/subscription-topics.js';
+import { isGapNotice, mistakesGapNotice } from '../utils/gap-notice.js';
 import { WS_SUBSCRIPTIONS } from '../utils/ws-symbols.js';
 
 /** Pooled HttpResponse abort-flag objects, reused to avoid per-request allocation. @type {{ aborted: boolean }[]} */
@@ -851,7 +852,8 @@ export function captureResumeFrame(topic, seq, envelope, compress, epoch = null,
 	if (set === undefined) return;
 	for (const b of set) {
 		if (excludeWs !== null && b.ws === excludeWs) continue;
-		if (receivesTopic(b.ws.getUserData?.()?.[WS_SUBSCRIPTIONS], topic)) continue;
+		const ud = b.ws.getUserData?.();
+		if (receivesTopic(ud?.[WS_SUBSCRIPTIONS], topic) || (mistakesGapNotice(ud) && isGapNotice(topic, envelope))) continue;
 		if (b.frames.length >= MAX_RESUME_BUFFERED_FRAMES) { b.overflow = true; continue; }
 		b.frames.push({ seq, epoch, envelope, compress });
 	}

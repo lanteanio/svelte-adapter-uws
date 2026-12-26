@@ -14,6 +14,8 @@ import { isWarmupRequest } from './warmup-registry.js';
 import { parentPort, workerData } from 'node:worker_threads';
 import { isUint8Array } from 'node:util/types';
 import { skippedEvents } from './delivery-authorization.js';
+import { isGapNotice, mistakesGapNotice } from '../utils/gap-notice.js';
+import { RELAY_RESYNC_CAP } from '../utils/skipped-events.js';
 import { deliveryAuthorization, canCorkPreparedBatch, sendBorrowedFrame } from './delivery-authorization.js';
 import { containFilterRejection } from '../utils/callback-result.js';
 import { noticeUnheldSnapshot } from '../utils/open-subscribe-notice.js';
@@ -306,12 +308,32 @@ function admitBatchEgress(messages) {
  * @returns {boolean}
  */
 export function publishJsonFanout(topic, envelope, compress, cache = null) {
+	if (isGapNotice(topic, envelope) && capCounts.count(RELAY_RESYNC_CAP) < wsConnections.size) {
+		return publishGapNotice(topic, envelope, compress, cache);
+	}
 	const targets = deliveryAuthorization.armed
 		? topicSubscribers.members(topic)
 		: wsConnections;
 	return deliveryAuthorization.publish(
 		app, targets, topic, envelope, false, compress, topic, cache
 	);
+}
+
+/**
+ * Send a gap notice to each subscriber that knows it. The answer is whether the
+ * topic has one at all, so nobody publishes again for a page that is left out.
+ * @type {typeof publishJsonFanout}
+ */
+function publishGapNotice(topic, envelope, compress, cache) {
+	let reached = false;
+	for (const ws of topicSubscribers.members(topic)) {
+		if (isClosePending(ws)) continue;
+		try {
+			if (!mistakesGapNotice(ws.getUserData())) deliveryAuthorization.send(ws, envelope, false, compress, topic, cache, null, topic);
+			reached = true;
+		} catch { counters.closedWsAborts++; }
+	}
+	return reached;
 }
 
 const requestTimeoutWheel = createCoarseTimingWheel({ tickMs: 250, slots: 256, exactThresholdMs: 500 });

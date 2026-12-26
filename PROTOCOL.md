@@ -977,9 +977,14 @@ saved resume offsets and obtain a fresh authoritative snapshot instead of
 trying to replay an unknown gap. It MAY stagger the reload using `j`. Notices
 received before that snapshot request starts MAY collapse into one request;
 a notice received after it starts requires a snapshot taken after the later
-notice. The notice is advisory, requires no capability token when it is published, and does not
+notice. The notice is advisory and does not
 itself close the connection or modify the application state. A receiver that
 does not implement it MAY ignore the event; it gains no gap-recovery guarantee.
+
+A connection that sent a `hello` without `relay.resync:1` would take the notice
+for an event of the application, as browser clients before 0.6 do. A server
+SHOULD NOT send it a published notice. A connection that never sent a `hello`
+gets published notices.
 
 The notice is ephemeral: it neither persists a source generation nor proves
 that a disconnected receiver's later resume is complete. An application that
@@ -1035,7 +1040,7 @@ token here.
 | `cellsnap.protocol:1` | yes | 1 | Stateless cell updates, removals and batches with string keys or numeric ids. |
 | `wire.ingress:1` | yes | n/a | Client-to-server binary payload frames (sections 3.8, 6.5). |
 | `game.fanout:1` | yes | 1 | Server-to-client compact binary fan-out of the `game` lane (section 6.7); the egress mirror of the `game:1` ingress twin. Independent of `wire.ingress:1`. |
-| `relay.resync:1` | no | n/a | Unsolicited `__replay:{topic}` `gap` and `rehydrate` markers (section 8.1): the server MAY tell this connection, outside any `replay` request or resume, that it lost events for a topic the connection subscribes, or cannot rule that out. Also the `__realtime.gap` notices for events skipped for this connection (section 4.1). |
+| `relay.resync:1` | no | n/a | Unsolicited `__replay:{topic}` `gap` and `rehydrate` markers (section 8.1): the server MAY tell this connection, outside any `replay` request or resume, that it lost events for a topic the connection subscribes, or cannot rule that out. Also the `__realtime.gap` notices (section 4.1): those for events skipped for this connection, and published ones, which a connection that sent a `hello` gets only with this token. |
 | `liveness:1` | no | n/a | Application-level liveness (section 3.12): the server confirms the token right after `hello` and answers each client `liveness` frame in kind. |
 
 Rules:
