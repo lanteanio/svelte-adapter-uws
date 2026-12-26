@@ -62,9 +62,10 @@ describe.runIf(hasUWS && process.platform === 'linux')('a client that sends with
 			raw.once('close', () => resolve('gone without a close frame'));
 		});
 		// Always some megabytes ahead, so that the server seldom gets to the end.
+		// A failed write ends it: the socket is destroyed only after its callbacks.
 		const block = Buffer.alloc(Math.floor(4e6 / chunk.length) * chunk.length, chunk);
 		let queued = 0;
-		const send = () => { for (; queued < 3 && !raw.destroyed; queued++) raw.write(block, () => { queued--; send(); }); };
+		const send = () => { for (; queued < 3 && !raw.destroyed; queued++) raw.write(block, (error) => { queued--; if (!error) send(); }); };
 		send();
 		let outcome;
 		const over = Promise.race([closed, new Promise((resolve) => setTimeout(resolve, 5000, 'open'))]).then((value) => { outcome = value; });
