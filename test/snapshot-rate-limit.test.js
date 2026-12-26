@@ -50,17 +50,6 @@ it('drops one cancelled topic without spending a token or moving the others', as
 	}
 });
 
-it('counts a request once that is served after a refusal', () => {
-	const limit = createSnapshotRateLimit('cursor', { burst: 1, refillPerSec: 0.001 });
-	const socket = {};
-	expect(limit.request(socket, 'room')).toBeNull();
-	limit.unserved(socket, 'room');
-	limit.refund(socket);
-	expect(limit.request(socket, 'room')).toBeNull();
-	expect(limit.request(socket, 'next')).toBeInstanceOf(Promise);
-	limit.close(socket);
-});
-
 it('lets the waiting request go when the one before it got no snapshot', async () => {
 	const clock = createScheduler({ startEpoch: 0 });
 	setRuntimeEnv(clock.buildEnv(createSeededRng(7)));

@@ -2149,8 +2149,7 @@ export function createCursor(options = {}) {
 					const { topic } = parsed, feed = parsed.feed !== false, prefix = feed ? TOPIC_PREFIX : MOVE_PREFIX;
 					// The snapshot installs the tap. Keep message dispatch synchronous
 					// even if the request has to wait for the next refresh.
-					afterServerGrant(ws, topic, async (again) => {
-						if (again) snapshots?.refund(ws);
+					afterServerGrant(ws, topic, async () => {
 						const served = observe(ws, topic, platform, true, feed);
 						const turn = snapshots?.waiting(ws, feed ? topic : MOVE_REQUEST + topic);
 						const refused = await served;

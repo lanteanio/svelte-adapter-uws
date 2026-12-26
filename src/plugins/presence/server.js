@@ -1903,10 +1903,9 @@ export function createPresence(options = {}) {
 					}
 				}
 				if (env && env.type === 'presence-snapshot' && typeof env.topic === 'string') {
-					afterServerGrant(ws, env.topic, (again) => {
-						if (again) snapshots?.refund(ws);
-						return observe(ws, env.topic, platform, true);
-					}, TOPIC_PREFIX + env.topic).catch(() => {});
+					// The request can wait for long: keep the name, not the message.
+					const { topic } = env;
+					afterServerGrant(ws, topic, () => observe(ws, topic, platform, true), TOPIC_PREFIX + topic).catch(() => {});
 					return true;
 				}
 				if (env && env.type === 'presence-update' && typeof env.topic === 'string' && env.fields && typeof env.fields === 'object') {

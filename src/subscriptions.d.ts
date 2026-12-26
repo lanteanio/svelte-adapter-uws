@@ -194,8 +194,10 @@ export function pendingSubscribe(
  * one is served at once, before the grant.
  *
  * A page of 0.5 asks before it subscribes. When `serve` answers such a request with
- * `'FORBIDDEN'` and `tap` ends with `topic`, `serve(true)` runs once more after the page's own
- * subscribe to `topic` has gone through, and never when that is refused.
+ * `'FORBIDDEN'` and `tap` ends with `topic`, `serve` runs once more after the page's own
+ * subscribe to `topic` has gone through, and never when that is refused. Until then
+ * the adapter keeps `serve` and what it refers to, so give it the topic and not the
+ * whole message.
  *
  * @param tap The topic that `serve` subscribes the socket to, when it is not
  *   `topic` itself. A page that unsubscribes from it during the wait has left,
@@ -206,7 +208,7 @@ export function pendingSubscribe(
 export function afterServerGrant<T>(
 	ws: SubscribableConnection & { getBufferedAmount?(): number },
 	topic: string,
-	serve: (again: boolean) => T | Promise<T>,
+	serve: () => T | Promise<T>,
 	tap?: string
 ): Promise<T | undefined>;
 

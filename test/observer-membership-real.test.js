@@ -221,7 +221,7 @@ for (const [name, enabled, start] of surfaces) {
 
 it.runIf(hasUWS)('serves a request of a plugin of your own again when the subscribe goes through while it is being refused', async () => {
 	const { createTestServer } = await import('../src/testing.js');
-	const calls = [];
+	let calls = 0;
 	let answer;
 	const server = await createTestServer({
 		handler: {
@@ -229,9 +229,9 @@ it.runIf(hasUWS)('serves a request of a plugin of your own again when the subscr
 			message(ws, { data }) {
 				const { type, topic } = JSON.parse(Buffer.from(data).toString());
 				if (type === 'answer') answer('FORBIDDEN');
-				if (type === 'list') afterServerGrant(ws, topic, (again) => {
-					calls.push(again);
-					return again || new Promise((resolve) => { answer = resolve; });
+				if (type === 'list') afterServerGrant(ws, topic, () => {
+					calls++;
+					return calls > 1 || new Promise((resolve) => { answer = resolve; });
 				}, '__own-list:' + topic);
 			}
 		}
@@ -241,12 +241,12 @@ it.runIf(hasUWS)('serves a request of a plugin of your own again when the subscr
 		client.send({ type: 'list', topic: 'room' });
 		client.send({ type: 'subscribe', topic: 'room', ref: 1 });
 		expect(await client.waitFor((f) => f?.type === 'subscribed' && f.ref === 1, 4000)).toBeTruthy();
-		expect(calls).toEqual([false]);
+		expect(calls).toBe(1);
 		client.send({ type: 'answer' });
-		await expect.poll(() => calls, { timeout: 4000 }).toEqual([false, true]);
+		await expect.poll(() => calls, { timeout: 4000 }).toBe(2);
 		client.send({ type: 'subscribe', topic: 'room', ref: 2 });
 		expect(await client.waitFor((f) => f?.type === 'subscribed' && f.ref === 2, 4000)).toBeTruthy();
-		expect(calls).toEqual([false, true]);
+		expect(calls).toBe(2);
 	} finally {
 		client.close();
 		await server.close();

@@ -422,7 +422,7 @@ export function runningServerGrants(ws, topics, refused) {
  * when the connection's own subscribe to the topic goes through: a page of 0.5 asks
  * first and subscribes afterwards.
  * @template T
- * @param {any} ws @param {string} topic @param {(again: boolean) => T | Promise<T>} serve
+ * @param {any} ws @param {string} topic @param {() => T | Promise<T>} serve
  * @param {string} [tap] - the topic `serve` subscribes the socket to; an unsubscribe of it ends the wait too
  * @returns {Promise<T | undefined>} undefined, without a call of `serve`, once the socket has closed or left `tap`
  */
@@ -437,7 +437,7 @@ export async function afterServerGrant(ws, topic, serve, tap) {
 	}
 	const ud = ws.getUserData();
 	// A client of 0.6 says so in its first frame and asks again by itself.
-	if (!tap?.endsWith(topic) || ud[WS_CAPS]?.has('hello.ok:1') || !(ud[WS_SUBSCRIPTIONS] instanceof Set)) return serve(false);
+	if (!tap?.endsWith(topic) || ud[WS_CAPS]?.has('hello.ok:1') || !(ud[WS_SUBSCRIPTIONS] instanceof Set)) return serve();
 	return serveEarly(ud, tap, tap.slice(0, tap.length - topic.length), serve);
 }
 
@@ -447,17 +447,17 @@ export async function afterServerGrant(ws, topic, serve, tap) {
 const EARLY_REQUESTS = /* @__PURE__ */ Symbol.for('adapter-uws.early-snapshot-requests');
 
 /**
- * @param {any} ud @param {string} tap @param {string} prefix @param {(again: boolean) => any} serve
+ * @param {any} ud @param {string} tap @param {string} prefix @param {() => any} serve
  */
 async function serveEarly(ud, tap, prefix, serve) {
 	const early = ud[WS_SUBSCRIPTIONS][EARLY_REQUESTS] ??= Object.assign(new Map(), { prefixes: new Set() });
-	if (early.size >= MAX_PENDING_SUBSCRIBES_PER_CONNECTION && !early.has(tap)) return serve(false);
+	if (early.size >= MAX_PENDING_SUBSCRIBES_PER_CONNECTION && !early.has(tap)) return serve();
 	const request = { serve, running: true, landed: false };
 	early.prefixes.add(prefix);
 	early.set(tap, request);
 	let answer;
 	try {
-		answer = await serve(false);
+		answer = await serve();
 	} catch (err) {
 		if (early.get(tap) === request) early.delete(tap);
 		throw err;
@@ -466,7 +466,7 @@ async function serveEarly(ud, tap, prefix, serve) {
 	// Gone when the page has left the tap, replaced when it asked anew.
 	if (early.get(tap) !== request || (answer === 'FORBIDDEN' && !request.landed)) return answer;
 	early.delete(tap);
-	return answer === 'FORBIDDEN' ? serve(true) : answer;
+	return answer === 'FORBIDDEN' ? serve() : answer;
 }
 
 /**
@@ -484,7 +484,7 @@ export function answerEarlyRequests(ud, topic) {
 		if (request.running) request.landed = true;
 		else {
 			early.delete(prefix + topic);
-			Promise.resolve(true).then(request.serve).catch(() => {});
+			Promise.resolve().then(request.serve).catch(() => {});
 		}
 	}
 }

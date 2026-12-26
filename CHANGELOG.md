@@ -774,8 +774,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - A page still open on 0.5 gets the cursor list and the presence list again when it reconnects
-  to a 0.6 server. It asks before it subscribes to the topic and got no answer, so every
-  person was there with an old cursor and a new one.
+  to a 0.6 server that accepts its subscribe to the topic. It asks before it subscribes and
+  got no answer, so every person was there with an old cursor and a new one.
 - A page that unsubscribes from a topic no longer ends a join that the server made with
   `ws.subscribe(topic)`. Without a `subscribe` hook the page got no events of that topic
   any more until it connected again. End it with `ws.unsubscribe` or `platform.unsubscribe`,
