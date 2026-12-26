@@ -393,10 +393,12 @@ describe('the control-egress budget on the dev plugin', () => {
 		});
 
 		const { ws, state } = await connect(`ws://127.0.0.1:${port}/ws`);
-		const frame = JSON.stringify({ type: 'game', event: 'move', data: { x: 1 } });
+		// A denial repeats the id of its frame. A long one spends the allowance
+		// of a window with frames that a slow machine can still answer in it.
+		const frame = JSON.stringify({ type: 'game', event: 'move', data: { x: 1 }, id: 'i'.repeat(400) });
 		for (let chunk = 0; chunk < 60 && state.closeCode === null; chunk++) {
 			if (ws.readyState !== WebSocket.OPEN) break;
-			for (let n = 0; n < 5000; n++) ws.send(frame);
+			for (let n = 0; n < 1000; n++) ws.send(frame);
 			await settle(20);
 		}
 		await awaitCut(state);
