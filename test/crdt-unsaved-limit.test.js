@@ -19,7 +19,7 @@ const settle = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(
 describe('documents nobody has open while the store fails', () => {
 	const authorities = [], dropped = [], events = [];
 	const down = async () => { throw new Error('read-only database'); };
-	let store;
+	let store, clients = 0;
 
 	const serve = (options) => {
 		const authority = createCrdtAuthority({
@@ -34,6 +34,9 @@ describe('documents nobody has open while the store fails', () => {
 	};
 	const edit = (authority, topic, bytes = 8, key = 'file') => {
 		const doc = new Y.Doc();
+		// Yjs draws a random id, and one in 16 is stored a byte shorter. Documents
+		// meant to be equally large would differ, and another one would go first.
+		doc.clientID = 2 ** 31 + clients++;
 		doc.getMap('root').set(key, new Uint8Array(bytes));
 		authority.applyUpdate(topic, Y.encodeStateAsUpdate(doc), { source: 'cluster' });
 	};
