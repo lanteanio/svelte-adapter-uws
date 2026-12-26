@@ -41,7 +41,7 @@ new server cannot make it reload, that only works for
 loads the page again:
 
 - A page that shows cursors without reading their topic keeps the old cursor of a person
-  next to the new one.
+  next to the new one, and does not show people who are not moving.
 - With svelte-realtime every stream topic is answered once with `FORBIDDEN` after the
   reconnect, although its data keeps coming. An app that shows `$denials` to visitors
   shows a false error. The `error` store of the stream has it too, until the stream is
