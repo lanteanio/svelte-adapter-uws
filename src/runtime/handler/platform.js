@@ -14,7 +14,7 @@ import { isWarmupRequest } from './warmup-registry.js';
 import { parentPort, workerData } from 'node:worker_threads';
 import { isUint8Array } from 'node:util/types';
 import { skippedEvents } from './delivery-authorization.js';
-import { isGapNotice, mistakesGapNotice } from '../utils/gap-notice.js';
+import { GAP_EVENT, isGapNotice, mistakesGapNotice } from '../utils/gap-notice.js';
 import { RELAY_RESYNC_CAP } from '../utils/skipped-events.js';
 import { deliveryAuthorization, canCorkPreparedBatch, sendBorrowedFrame } from './delivery-authorization.js';
 import { containFilterRejection } from '../utils/callback-result.js';
@@ -308,9 +308,6 @@ function admitBatchEgress(messages) {
  * @returns {boolean}
  */
 export function publishJsonFanout(topic, envelope, compress, cache = null) {
-	if (isGapNotice(topic, envelope) && capCounts.count(RELAY_RESYNC_CAP) < wsConnections.size) {
-		return publishGapNotice(topic, envelope, compress, cache);
-	}
 	const targets = deliveryAuthorization.armed
 		? topicSubscribers.members(topic)
 		: wsConnections;
@@ -320,11 +317,15 @@ export function publishJsonFanout(topic, envelope, compress, cache = null) {
 }
 
 /**
- * Send a gap notice to each subscriber that knows it. The answer is whether the
- * topic has one at all, so nobody publishes again for a page that is left out.
+ * Send a frame of the event `__realtime.gap` to each subscriber that knows gap
+ * notices. The answer is whether the topic has a subscriber at all, so nobody
+ * publishes again for a page that is left out.
  * @type {typeof publishJsonFanout}
  */
-function publishGapNotice(topic, envelope, compress, cache) {
+export function publishGapNotice(topic, envelope, compress, cache = null) {
+	if (capCounts.count(RELAY_RESYNC_CAP) >= wsConnections.size || !isGapNotice(topic, envelope)) {
+		return publishJsonFanout(topic, envelope, compress, cache);
+	}
 	let reached = false;
 	for (const ws of topicSubscribers.members(topic)) {
 		if (isClosePending(ws)) continue;
@@ -659,7 +660,7 @@ export const platform = {
 			const compress = WS_COMPRESSION_ON && compressOption !== false;
 			if (settlement !== false) {
 				if (resumeBuffers.size > 0) captureResumeFrame(topic, seq, envelope, compress, epoch);
-				result = publishJsonFanout(topic, envelope, compress, deliveryAuthorization.cache(envelope, topic, event, authSnap));
+				result = (event === GAP_EVENT ? publishGapNotice : publishJsonFanout)(topic, envelope, compress, deliveryAuthorization.cache(envelope, topic, event, authSnap));
 			}
 			counters.publishOutcomeHook?.(result);
 			let relayAdmitted = false;
@@ -739,7 +740,7 @@ export const platform = {
 			const compress = WS_COMPRESSION_ON && compressOption !== false;
 			if (settlement !== false) {
 				if (resumeBuffers.size > 0) captureResumeFrame(topic, seq, envelope, compress, epoch);
-				result = publishJsonFanout(topic, envelope, compress, deliveryAuthorization.cache(envelope, topic, event, authSnap));
+				result = (event === GAP_EVENT ? publishGapNotice : publishJsonFanout)(topic, envelope, compress, deliveryAuthorization.cache(envelope, topic, event, authSnap));
 			}
 			counters.publishOutcomeHook?.(result);
 			if (wsDebug) {
