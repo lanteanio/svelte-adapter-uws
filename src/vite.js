@@ -41,7 +41,7 @@ import { WS_REPLAY_AUTHORITY, replayAuthority, advertiseReplayAuthority, release
 import { containFilterRejection } from './runtime/utils/callback-result.js';
 import { noteRefusedSubscribe, noticeOpenSubscribe, noticeUngrantedSubscribe, noticeUnheldSnapshot } from './runtime/utils/open-subscribe-notice.js';
 import { noticeSubscribeLoop } from './runtime/utils/subscribe-loop-notice.js';
-import { reportsClosed, requiresObserverMembership, isSubscriptionSettled, observableSubscriptions, subscribedTopics, isSettledSubscriptionRegistry, releaseDerivedSubscriptions, joinedDirectly, leftDirectly, leaveDirect, beginPendingSubscribe, runningServerGrants, pendingSubscribeTotal, beginSubscribeCheck, endSubscribeCheck, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, joinedByServer, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, landPendingSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, WS_REVOKED_UNSUBSCRIBE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP, askHookAlone } from './runtime/utils/ws-symbols.js';
+import { reportsClosed, requiresObserverMembership, isSubscriptionSettled, observableSubscriptions, subscribedTopics, isSettledSubscriptionRegistry, releaseDerivedSubscriptions, joinedDirectly, leftDirectly, leaveDirect, beginPendingSubscribe, runningServerGrants, pendingSubscribeTotal, beginSubscribeCheck, endSubscribeCheck, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, joinedByServer, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, landPendingSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, answerEarlyRequests, isPendingSubscribeCancelled, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, WS_REVOKED_UNSUBSCRIBE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP, askHookAlone } from './runtime/utils/ws-symbols.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { closeResumeBuffer, openResumeBuffer, settleResumeBuffer } from './runtime/utils/resume-buffers.js';
 import { authorizeResumeTopics, replayDeniedFrame, replayTruncatedFrame, resumedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
@@ -2976,6 +2976,7 @@ export default function uws(options = {}) {
 	 * @returns {0 | 1 | 2}
 	 */
 	function sendSubscribedV(ws, topic, ref) {
+		answerEarlyRequests(/** @type {any} */ (ws).__userData, topic);
 		if (ref === null) return CONTROL_DELIVERED_V;
 		// Mirror production: carry the topic's current generation on the ack so
 		// a later resume can detect a reset seq space. The dev process shares

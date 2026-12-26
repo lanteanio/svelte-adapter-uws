@@ -2165,9 +2165,10 @@ export function createCursor(options = {}) {
 					afterServerGrant(ws, topic, async () => {
 						const served = observe(ws, topic, platform, true, feed);
 						const turn = snapshots?.waiting(ws, feed ? topic : MOVE_REQUEST + topic);
-						await served;
+						const refused = await served;
 						// A connection that something else has let in may have moved since.
 						if (turn?.early && holds(ws, prefix, topic) && lastMove(ws, topic) === turn.early.after) tracker.update(ws, topic, turn.early.data, platform);
+						return refused;
 					}, prefix + topic).catch(() => {});
 					return true;
 				}

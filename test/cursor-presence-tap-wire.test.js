@@ -13,6 +13,8 @@
 // snapshot / join / leave / move frames to the plugins.
 
 import { describe, it, expect, afterEach, onTestFinished, vi } from 'vitest';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { createCursor } from '../src/plugins/cursor/server.js';
 import { createPresence } from '../src/plugins/presence/server.js';
 import { WS_PENDING_SUBSCRIBES_TOTAL } from '../src/runtime/utils.js';
@@ -63,6 +65,9 @@ async function connect(url) {
 	};
 }
 
+setFlagsFromString('--expose-gc');
+const collectGarbage = runInNewContext('gc');
+
 describeUWS('cursor + presence tap channels over a real uWS server', () => {
 	let server;
 	let clients;
@@ -74,7 +79,7 @@ describeUWS('cursor + presence tap channels over a real uWS server', () => {
 		server = null;
 	});
 
-	async function startServer(snapshotRateLimit, { allowNonAsciiTopics = false, wireTaps = false, authorize, cursorContext = (_, data) => ({ data }) } = {}) {
+	async function startServer(snapshotRateLimit, { allowNonAsciiTopics = false, wireTaps = false, authorize, received, cursorContext = (_, data) => ({ data }) } = {}) {
 		const { createTestServer } = await import('../src/testing.js');
 		const options = { snapshotRateLimit, select: (ud) => ({ id: ud.id, name: ud.name }) };
 		const presence = createPresence(options);
@@ -107,6 +112,7 @@ describeUWS('cursor + presence tap channels over a real uWS server', () => {
 				message(ws, { data, platform }) {
 					let m;
 					try { m = JSON.parse(Buffer.from(data).toString('utf8')); } catch { return; }
+					received?.(m);
 					if (m.type === 'sync') {
 						setImmediate(() => platform.send(ws, '__sync', 'ack', m.id));
 						return;
@@ -211,6 +217,10 @@ describeUWS('cursor + presence tap channels over a real uWS server', () => {
 		// Nothing that waits for this cooldown arrives within the test.
 		await startServer({ cooldownMs: 60_000 });
 		const c = await client('viewer');
+		// A page that does not say this is answered by itself after the subscribe.
+		c.send({ type: 'hello', wireRevision: 1, caps: ['hello.ok:1'] });
+		await c.sync();
+		c.clear();
 		requestBoth(c, 'room');
 		await subscribeBase(c, 'room');
 		requestBoth(c, 'room');
@@ -224,6 +234,38 @@ describeUWS('cursor + presence tap channels over a real uWS server', () => {
 		}
 		expect(snapshots(c, 'state')).toHaveLength(1);
 		expect(snapshots(c, 'bulk')).toHaveLength(1);
+	});
+
+	it('keeps the topic of a request that comes before the subscribe, not its message', async () => {
+		const messages = [];
+		await startServer(undefined, { received: (m) => { if (m.pad) messages.push(new WeakRef(m)); } });
+		const c = await client('viewer');
+		for (const type of ['presence-snapshot', 'cursor-snapshot']) c.send({ type, topic: 'room', pad: [[], []] });
+		await c.sync();
+		await vi.waitFor(() => {
+			collectGarbage();
+			expect(messages.map((ref) => ref.deref())).toEqual([undefined, undefined]);
+		}, WAIT_OPTS);
+		c.send({ type: 'subscribe', topic: 'room', ref: 1 });
+		await c.waitForFrame('__presence:room', 'state');
+		await c.waitForFrame('__cursor:room', 'catalog');
+	});
+
+	it('serves requests that come before the subscribe within the same limit', async () => {
+		let admit;
+		const admitted = new Promise((resolve) => { admit = resolve; });
+		await startServer({ burst: 4, refillPerSec: 0.001 }, { authorize: () => admitted });
+		const c = await client('viewer');
+		// So many run at once that the checks of the requests are refused before the limit counts them.
+		const topics = Array.from({ length: 4096 }, (_, i) => 'room-' + i);
+		for (let i = 0; i < topics.length; i += 256) c.send({ type: 'subscribe-batch', topics: topics.slice(i, i + 256), ref: 1 });
+		for (const topic of topics.slice(0, 20)) requestBoth(c, topic);
+		await c.sync();
+		admit();
+		await vi.waitFor(() => expect(c.frames.filter((raw) => raw.includes('"subscribed"'))).toHaveLength(topics.length), WAIT_OPTS);
+		await c.sync();
+		await c.sync();
+		expect([snapshots(c, 'state').length, snapshots(c, 'catalog').length]).toEqual([4, 4]);
 	});
 
 	it.each([

@@ -19,6 +19,7 @@ export function upgrade({ url }) {
 // The documented app wrapper owns admission and delegates the actual join.
 export async function subscribe(ws, topic, ctx) {
 	checks.set(ws, (checks.get(ws) ?? 0) + 1);
+	if (topic.startsWith('refused-')) return false;
 	if (topic.startsWith('presence-reconnect-')) {
 		if (ctx.authorizationOnly) return;
 		await new Promise(resolve => {
