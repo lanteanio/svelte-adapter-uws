@@ -1,4 +1,4 @@
-import type { Platform } from '../../index.js';
+import type { Platform, PortableWebSocket } from '../../index.js';
 import type { WebSocket } from 'uWebSockets.js';
 
 export type GroupRole = 'member' | 'admin' | 'viewer';
@@ -72,12 +72,12 @@ export interface Group {
 	 * }
 	 * ```
 	 */
-	join(ws: WebSocket<any>, platform: Platform, role?: GroupRole): boolean;
+	join(ws: PortableWebSocket<any>, platform: Platform, role?: GroupRole): boolean;
 
 	/**
 	 * Remove a member from the group. No-op if not a member.
 	 */
-	leave(ws: WebSocket<any>, platform: Platform): void;
+	leave(ws: PortableWebSocket<any>, platform: Platform): void;
 
 	/**
 	 * Broadcast to all members, or filter by role.
@@ -93,7 +93,7 @@ export interface Group {
 	/**
 	 * Send to a single member. Throws if the ws is not a member.
 	 */
-	send(platform: Platform, ws: WebSocket<any>, event: string, data?: unknown): void;
+	send(platform: Platform, ws: PortableWebSocket<any>, event: string, data?: unknown): void;
 
 	/** List all members with their roles. */
 	members(): GroupMember[];
@@ -102,7 +102,7 @@ export interface Group {
 	count(): number;
 
 	/** Check if a ws is a member. */
-	has(ws: WebSocket<any>): boolean;
+	has(ws: PortableWebSocket<any>): boolean;
 
 	/**
 	 * Dissolve the group. Broadcasts a `close` event, unsubscribes all
@@ -129,9 +129,9 @@ export interface Group {
 	 * ```
 	 */
 	hooks: {
-		subscribe(ws: WebSocket<any>, topic: string, ctx: { platform: Platform }): boolean | void | Promise<boolean | string | void>;
-		unsubscribe(ws: WebSocket<any>, topic: string, ctx: { platform: Platform }): void;
-		close(ws: WebSocket<any>, ctx: { platform: Platform }): void;
+		subscribe(ws: PortableWebSocket<any>, topic: string, ctx: { platform: Platform }): boolean | void | Promise<boolean | string | void>;
+		unsubscribe(ws: PortableWebSocket<any>, topic: string, ctx: { platform: Platform }): void;
+		close(ws: PortableWebSocket<any>, ctx: { platform: Platform }): void;
 	};
 }
 

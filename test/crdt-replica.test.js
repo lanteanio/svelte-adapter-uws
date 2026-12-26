@@ -12,6 +12,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as Y from 'yjs';
 import { createCrdtAuthority, normalizeCrdtAccess, CrdtAuthorityError, features } from '../src/plugins/crdt/replica.js';
+import { setRuntimeEnv } from '../src/runtime/runtime.js';
 import { installFakeRuntimeClock, releaseRuntimeClock } from './_helpers.js';
 
 vi.mock(import('yjs'), async (importOriginal) => {
@@ -1477,6 +1478,187 @@ describe('persistence schedule', () => {
 		expect(auth.has('t')).toBe(false); // retry succeeded, deferred unload ran
 	});
 
+	it('asks a rejected store again after retryAfterMs, but only for a replica without references', async () => {
+		let error = Object.assign(new Error('lease held'), { retryAfterMs: 1000 });
+		const attempts = [];
+		auth = createCrdtAuthority({
+			persist: { store: async (topic, bytes, { attempt }) => { attempts.push(attempt); if (error) throw error; } },
+			debounceMaxWait: 5000
+		});
+		await auth.acquire('t');
+		edit('t', 'a');
+		await vi.advanceTimersByTimeAsync(2000);
+		expect(attempts).toEqual([1]);
+		await vi.advanceTimersByTimeAsync(4900);
+		expect(attempts).toEqual([1]); // somebody is there: the usual pace
+		auth.release('t');
+		await vi.advanceTimersByTimeAsync(2500);
+		expect(attempts).toEqual([1, 2, 3, 4]);
+		// Never slower than the usual pace, never a hot loop, and an ordinary failure waits.
+		for (const [retryAfterMs, wait] of [[60000, 5000], [0, 100], [NaN, 5000], ['1', 5000], [undefined, 5000]]) {
+			error = Object.assign(new Error('failed'), { retryAfterMs });
+			await vi.advanceTimersByTimeAsync(5000);
+			attempts.length = 0;
+			auth.persistNow('t', { timeout: 0 });
+			await vi.advanceTimersByTimeAsync(0);
+			expect(attempts, String(retryAfterMs)).toHaveLength(1);
+			await vi.advanceTimersByTimeAsync(wait - 1);
+			expect(attempts, String(retryAfterMs)).toHaveLength(1);
+			await vi.advanceTimersByTimeAsync(1);
+			expect(attempts, String(retryAfterMs)).toHaveLength(2);
+		}
+		error = null;
+		await vi.advanceTimersByTimeAsync(5000);
+		expect(auth.has('t')).toBe(false);
+	});
+
+	it('goes back to the usual pace when a write hangs after one that asked for a retry', async () => {
+		let calls = 0;
+		auth = createCrdtAuthority({
+			debounceMaxWait: 5000,
+			persist: { store: () => {
+				if (++calls === 1) throw Object.assign(new Error('lease held'), { retryAfterMs: 200 });
+				return new Promise(() => {});
+			} }
+		});
+		await auth.acquire('t');
+		edit('t', 'a');
+		auth.release('t');
+		await vi.advanceTimersByTimeAsync(200);
+		expect(calls).toBe(2);
+		auth.persistNow({ timeout: 100 });
+		await vi.advanceTimersByTimeAsync(5000);
+		expect(calls).toBe(2);
+		await vi.advanceTimersByTimeAsync(200);
+		expect(calls).toBe(3);
+	});
+
+	it('spreads the retries of many documents and never stores bytes that the host changed', async () => {
+		const at = new Map();
+		let busy = true;
+		const start = Date.now();
+		auth = createCrdtAuthority({ debounceMaxWait: 1200, persist: { store: async (topic, bytes) => {
+			if (!at.has(topic)) at.set(topic, []);
+			at.get(topic).push(Date.now() - start);
+			if (busy) { bytes.fill(0); throw Object.assign(new Error('lease held'), { retryAfterMs: 1000 }); }
+			const doc = new Y.Doc();
+			Y.applyUpdate(doc, bytes);
+			expect(doc.getMap('root').toJSON()).toEqual({ a: 1000 });
+		} } });
+		for (let i = 0; i < 300; i++) {
+			await auth.acquire('t' + i);
+			edit('t' + i, 'a');
+			auth.release('t' + i);
+		}
+		await vi.advanceTimersByTimeAsync(2100);
+		const second = [...at.values()].map((times) => times[1]);
+		expect(Math.min(...second)).toBeGreaterThanOrEqual(1000);
+		expect(Math.max(...second)).toBe(1200); // never later than the usual pace
+		expect(new Set(second).size).toBeGreaterThan(80);
+		busy = false;
+		await vi.advanceTimersByTimeAsync(2100);
+		expect(auth.size()).toBe(0);
+		// One that is alone again does not wait for the others.
+		busy = true;
+		await auth.acquire('last');
+		edit('last', 'a');
+		auth.release('last');
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(at.get('last')).toHaveLength(2);
+	});
+
+	it('writes an edit that comes after the same bytes were refused several times', async () => {
+		const written = [];
+		let busy = true;
+		auth = createCrdtAuthority({ persist: { store: async (_topic, bytes) => {
+			const doc = new Y.Doc();
+			Y.applyUpdate(doc, bytes);
+			written.push(Object.keys(doc.getMap('root').toJSON()).sort().join());
+			if (busy) throw Object.assign(new Error('lease held'), { retryAfterMs: 200 });
+		} } });
+		await auth.acquire('t');
+		edit('t', 'a');
+		auth.release('t');
+		await vi.advanceTimersByTimeAsync(700);
+		expect(written.length).toBeGreaterThan(2);
+		edit('t', 'b');
+		busy = false;
+		await vi.advanceTimersByTimeAsync(5000);
+		expect(written.at(-1)).toBe('a,b');
+		expect(auth.size()).toBe(0);
+	});
+
+	it('writes nothing any more for a document erased while its store waits', async () => {
+		const store = vi.fn(async () => { throw Object.assign(new Error('lease held'), { retryAfterMs: 200 }); });
+		auth = createCrdtAuthority({ persist: { store } });
+		await auth.acquire('t');
+		edit('t', 'a');
+		const flushed = auth.persistNow('t');
+		auth.release('t');
+		await vi.advanceTimersByTimeAsync(300);
+		expect(auth.drop('t')).toBe(true);
+		const calls = store.mock.calls.length;
+		await vi.advanceTimersByTimeAsync(200);
+		expect(await flushed).toMatchObject({ ok: false, failed: ['t'], timedOut: [] });
+		await vi.advanceTimersByTimeAsync(20000);
+		expect(store).toHaveBeenCalledTimes(calls);
+	});
+
+	it('has nothing left to store of a document erased during a flush', async () => {
+		let finish;
+		auth = createCrdtAuthority({ persist: { store: (topic) => topic === 'slow' ? new Promise((resolve) => { finish = resolve; }) : undefined } });
+		for (const topic of ['t', 'slow']) {
+			await auth.acquire(topic);
+			edit(topic, 'a');
+		}
+		const flushed = auth.persistNow();
+		await tick(8);
+		edit('t', 'b');
+		auth.drop('t');
+		finish();
+		expect(await flushed).toMatchObject({ ok: true, durable: ['t', 'slow'], dirty: [] });
+	});
+
+	it('queues one write behind a store that hangs, with the newest edits', async () => {
+		const writes = [];
+		auth = createCrdtAuthority({ snapshotEvery: 1, persist: { store: (_topic, bytes) => new Promise((_resolve, reject) => { writes.push({ bytes, reject }); }) } });
+		await auth.acquire('t');
+		let flushed;
+		for (let i = 0; i < 20; i++) {
+			edit('t', 'k' + i);
+			if (i === 10) flushed = auth.persistNow({ timeout: Infinity });
+			await vi.advanceTimersByTimeAsync(3000);
+		}
+		expect(writes).toHaveLength(1);
+		writes[0].reject(new Error('timeout'));
+		await tick();
+		expect(writes).toHaveLength(2);
+		const doc = new Y.Doc();
+		Y.applyUpdate(doc, writes[1].bytes);
+		expect(doc.getMap('root').size).toBe(20);
+		auth.destroy();
+		expect(await flushed).toMatchObject({ ok: false });
+	});
+
+	it('unloads when the newest write has landed, although an older one still hangs', async () => {
+		const writes = [];
+		auth = createCrdtAuthority({ debounceMaxWait: 5000, persist: { store: (_topic, _bytes, { signal }) => new Promise((resolve) => { writes.push({ signal, resolve }); }) } });
+		await auth.acquire('t');
+		edit('t', 'a');
+		auth.persistNow({ timeout: Infinity });
+		await tick();
+		edit('t', 'b');
+		auth.persistNow({ timeout: 500 });
+		await vi.advanceTimersByTimeAsync(5600); // the short one gave its write up, the retry does not wait for the hanging one
+		expect(writes).toHaveLength(2);
+		writes[1].resolve();
+		await tick(8);
+		auth.release('t');
+		await tick(8);
+		expect(auth.has('t')).toBe(false);
+		expect(writes[0].signal.aborted).toBe(true);
+	});
+
 	it('unloads without storing when no store hook is configured', async () => {
 		auth = createCrdtAuthority({ persist: { load: async () => null } });
 		await auth.acquire('t');
@@ -1492,8 +1674,6 @@ describe('persistence schedule', () => {
 		auth = createCrdtAuthority({
 			persist: {
 				load: async () => null,
-				// Decline until `allow` flips - the cluster "another instance
-				// holds the persist lease" path returns false, not a throw.
 				store: async (topic, bytes) => {
 					if (!allow) return false;
 					writes.push({ topic, bytes });
@@ -1508,7 +1688,6 @@ describe('persistence schedule', () => {
 		await tick();
 		expect(writes).toHaveLength(0); // declined
 		expect(auth.has('t')).toBe(true); // still loaded, still dirty
-		// The decline re-probed at max-wait; once the lease frees, it writes.
 		allow = true;
 		await vi.advanceTimersByTimeAsync(5100);
 		await tick(8);
@@ -1518,18 +1697,30 @@ describe('persistence schedule', () => {
 		expect(Object.keys(scratch.getMap('root').toJSON())).toEqual(['a']);
 	});
 
-	it('a declined final store still unloads the replica (the lease holder owns the durable write)', async () => {
+	it('a declined final store still unloads the replica (the host says the data is safe elsewhere)', async () => {
 		auth = createCrdtAuthority({
 			persist: {
 				load: async () => null,
-				store: async () => false // always declined (never the lease holder)
+				store: async () => false
 			}
 		});
 		await auth.acquire('t');
 		edit('t', 'a');
 		auth.release('t');
 		await tick(8);
-		// Declined write must NOT pin the replica: a peer instance persists it.
+		// A host that always declines must not pin replicas.
+		expect(auth.has('t')).toBe(false);
+	});
+
+	it('keeps an edit that arrives and is stored in the turn after the last release', async () => {
+		auth = makeAuth();
+		await auth.acquire('t');
+		auth.release('t');
+		edit('t', 'a');
+		const flushed = auth.persistNow('t');
+		await tick(12);
+		expect(await flushed).toMatchObject({ ok: true, durable: ['t'] });
+		expect(stores).toHaveLength(1);
 		expect(auth.has('t')).toBe(false);
 	});
 
@@ -1936,9 +2127,11 @@ describe('explicit flush (persistNow)', () => {
 			snapshotEvery: 1
 		});
 		await auth.acquire('t');
-		for (let i = 0; i < 6; i++) edit('t', 'k' + i);
+		for (let i = 0; i < 6; i++) {
+			edit('t', 'k' + i);
+			await vi.advanceTimersByTimeAsync(100);
+		}
 		await vi.advanceTimersByTimeAsync(3000);
-		await tick(8);
 		// Sustained editing against a working backend is not a retry storm: a
 		// host backing off or paging on `attempt` must not be told otherwise.
 		expect(attempts).toEqual([1, 1, 1, 1, 1, 1]);
@@ -2084,6 +2277,198 @@ describe('explicit flush (persistNow)', () => {
 		expect(await auth.persistNow('never-acquired')).toEqual({
 			ok: true, durable: [], declined: [], failed: [], timedOut: [], dirty: []
 		});
+	});
+
+	it('repeats a store that asked for it until the budget ends', async () => {
+		let held = true;
+		const store = vi.fn(async () => { if (held) throw Object.assign(new Error('lease held'), { retryAfterMs: 200 }); });
+		auth = createCrdtAuthority({ persist: { load: async () => null, store } });
+		await auth.acquire('t');
+		edit('t', 'a');
+		const short = auth.persistNow({ timeout: 500 });
+		await vi.advanceTimersByTimeAsync(499);
+		expect(await short).toMatchObject({ ok: false, failed: ['t'], timedOut: [], dirty: ['t'] });
+		expect(store).toHaveBeenCalledTimes(4); // at 0, 200 and 400 ms, and shortly before the end
+		const long = auth.persistNow();
+		await vi.advanceTimersByTimeAsync(300);
+		held = false;
+		await vi.advanceTimersByTimeAsync(200);
+		expect(await long).toMatchObject({ ok: true, durable: ['t'] });
+	});
+
+	it.each([
+		[10_000, 9000],
+		[1000, 750],
+		[Infinity, 10_000] // never later than the usual pace
+	])('asks once more shortly before the budget ends when the store wants to wait longer (%s ms)', async (timeout, second) => {
+		const asked = [];
+		const start = Date.now();
+		const store = async () => {
+			asked.push(Date.now() - start);
+			if (asked.length === 1) throw Object.assign(new Error('lease held'), { retryAfterMs: 60_000 });
+		};
+		auth = createCrdtAuthority({ persist: { load: async () => null, store } });
+		await auth.acquire('t');
+		edit('t', 'a');
+		const flushed = auth.persistNow({ timeout });
+		await vi.advanceTimersByTimeAsync(10_000);
+		expect(await flushed).toMatchObject({ ok: true });
+		expect(asked).toEqual([0, second]);
+	});
+
+	it('goes on while the store asks for it, however often the visitor types', async () => {
+		const start = Date.now();
+		auth = createCrdtAuthority({ snapshotEvery: 1, persist: { load: async () => null, store: async () => {
+			const refused = Date.now() - start < 1000;
+			await new Promise((resolve) => setTimeout(resolve, 300));
+			if (refused) throw Object.assign(new Error('lease held'), { retryAfterMs: 200 });
+		} } });
+		await auth.acquire('t');
+		edit('t', 'a');
+		const flushed = auth.persistNow();
+		await vi.advanceTimersByTimeAsync(100);
+		// Each edit queues the next write while one is refused.
+		for (let i = 0; i < 6; i++) {
+			edit('t', 'k' + i);
+			await vi.advanceTimersByTimeAsync(300);
+		}
+		expect(await flushed).toMatchObject({ durable: ['t'], failed: [], dirty: ['t'] });
+	});
+
+	it('goes on for a flush whose newer write a shorter one gave up', async () => {
+		const start = Date.now();
+		auth = createCrdtAuthority({ persist: { load: async () => null, store: async () => {
+			if (Date.now() > start) return;
+			await new Promise((resolve) => setTimeout(resolve, 1000));
+			throw Object.assign(new Error('lease held'), { retryAfterMs: 200 });
+		} } });
+		await auth.acquire('t');
+		edit('t', 'a');
+		const long = auth.persistNow();
+		await vi.advanceTimersByTimeAsync(10);
+		edit('t', 'b');
+		const short = auth.persistNow({ timeout: 300 });
+		await vi.advanceTimersByTimeAsync(1300);
+		expect(await short).toMatchObject({ ok: false, timedOut: ['t'] });
+		expect(await long).toMatchObject({ ok: true, durable: ['t'] });
+	});
+
+	it('writes again after a store that rejected without an error', async () => {
+		let calls = 0;
+		auth = createCrdtAuthority({ persist: { load: async () => null, store: () => ++calls === 1 ? Promise.reject() : undefined } });
+		await auth.acquire('t');
+		edit('t', 'a');
+		expect(await auth.persistNow()).toMatchObject({ ok: false, failed: ['t'] });
+		await vi.advanceTimersByTimeAsync(10_000);
+		expect(calls).toBe(2);
+		expect(await auth.persistNow()).toMatchObject({ ok: true });
+	});
+
+	it('has nothing to store of a document that is still loading', async () => {
+		let load;
+		auth = createCrdtAuthority({ persist: { load: () => new Promise((resolve) => { load = resolve; }), store: async () => {} } });
+		const opened = auth.acquire('t');
+		await tick();
+		expect(await auth.persistNow()).toMatchObject({ ok: true, dirty: [] });
+		load(null);
+		await opened;
+	});
+
+	it('does not ask again for a flush that has answered, when the timers run late', async () => {
+		const store = vi.fn(() => new Promise((_resolve, reject) => {
+			setTimeout(() => reject(Object.assign(new Error('lease held'), { retryAfterMs: 290 })), 200);
+		}));
+		auth = createCrdtAuthority({ persist: { load: async () => null, store } });
+		await auth.acquire('t');
+		edit('t', 'a');
+		const start = Date.now();
+		setRuntimeEnv({ clock: { now: () => start, monotonic: () => start } });
+		const flushed = auth.persistNow({ timeout: 300 });
+		await vi.advanceTimersByTimeAsync(300);
+		expect(await flushed).toMatchObject({ ok: false, failed: ['t'] });
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(store).toHaveBeenCalledTimes(1);
+	});
+
+	it('goes on with the newer write when the visitor types and leaves during a refused one', async () => {
+		const start = Date.now();
+		let stored;
+		auth = createCrdtAuthority({ persist: { load: async () => null, store: async (_topic, bytes) => {
+			const refused = Date.now() - start < 1000;
+			await new Promise((resolve) => setTimeout(resolve, 150));
+			if (refused) throw Object.assign(new Error('lease held'), { retryAfterMs: 200 });
+			const doc = new Y.Doc();
+			Y.applyUpdate(doc, bytes);
+			stored = Object.keys(doc.getMap('root').toJSON()).sort();
+		} } });
+		await auth.acquire('t');
+		edit('t', 'a');
+		let result;
+		const flushed = auth.persistNow().then((value) => { result = value; });
+		await vi.advanceTimersByTimeAsync(50);
+		edit('t', 'b');
+		auth.release('t');
+		await vi.advanceTimersByTimeAsync(800);
+		expect(result).toBeUndefined();
+		await vi.advanceTimersByTimeAsync(1000);
+		await flushed;
+		expect(result).toMatchObject({ ok: true, durable: ['t'], dirty: [] });
+		expect(stored).toEqual(['a', 'b']);
+	});
+
+	it.each([
+		['stored', { durable: ['t'], failed: [] }, 300],
+		['failed', { durable: [], failed: ['t'] }, 600] // with the write queued at 300 ms
+	])('does not wait for what is typed after the call (%s)', async (outcome, expected, took) => {
+		auth = createCrdtAuthority({ snapshotEvery: 1, persist: { load: async () => null, store: async () => {
+			await new Promise((resolve) => setTimeout(resolve, 300));
+			if (outcome === 'failed') throw new Error('disk full');
+		} } });
+		await auth.acquire('t');
+		edit('t', 'a');
+		const start = Date.now();
+		let at;
+		const flushed = auth.persistNow({ timeout: Infinity }).then((value) => { at = Date.now() - start; return value; });
+		for (let i = 0; i < 40; i++) {
+			await vi.advanceTimersByTimeAsync(50);
+			edit('t', 'k' + i);
+		}
+		expect(at).toBe(took);
+		// The newer edits are not stored yet, and it says so.
+		expect(await flushed).toMatchObject({ ok: false, ...expected, dirty: ['t'] });
+	});
+
+	it('leaves a newer write alone when its own has landed and the budget ends', async () => {
+		const signals = [];
+		auth = createCrdtAuthority({ persist: { load: async () => null, store: (_topic, _bytes, { signal }) => {
+			signals.push(signal);
+			return new Promise((resolve) => setTimeout(resolve, signals.length === 1 ? 100 : 5000));
+		} } });
+		await auth.acquire('t');
+		edit('t', 'a');
+		const flushed = auth.persistNow({ timeout: 1000 });
+		await vi.advanceTimersByTimeAsync(50);
+		edit('t', 'b');
+		auth.release('t');
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(await flushed).toMatchObject({ ok: false, durable: ['t'], timedOut: [], dirty: ['t'] });
+		expect(signals.map((signal) => signal.aborted)).toEqual([false, false]);
+		await vi.advanceTimersByTimeAsync(5000);
+		expect(auth.has('t')).toBe(false);
+		expect(signals).toHaveLength(2);
+	});
+
+	it.each(['destroy', 'budget'])('leaves no timer behind (%s)', async (end) => {
+		const store = vi.fn(async () => { throw Object.assign(new Error('lease held'), { retryAfterMs: 9000 }); });
+		auth = createCrdtAuthority({ persist: { load: async () => null, store } });
+		await auth.acquire('t');
+		edit('t', 'a');
+		const flushed = auth.persistNow({ timeout: end === 'budget' ? 300 : 20_000 });
+		await vi.advanceTimersByTimeAsync(300);
+		auth.destroy();
+		expect(await flushed).toMatchObject({ ok: false, failed: ['t'] });
+		expect(vi.getTimerCount()).toBe(0);
+		expect(store).toHaveBeenCalledTimes(end === 'budget' ? 2 : 1);
 	});
 
 	it('claims nothing durable when no store hook is configured', async () => {

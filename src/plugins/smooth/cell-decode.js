@@ -105,12 +105,13 @@ const KIND_OF_OP = [-1, CELL_ENTRY_JSON, CELL_ENTRY_XY, CELL_ENTRY_REMOVE, -1, C
  * @param {any} row
  * @param {number} kind
  * @param {boolean} isNumeric
+ * @param {boolean} last nothing may follow this entry
  * @param {{
  *   decodeBinary?: ((bytes: Uint8Array) => any) | null,
  *   resolveEntityKey?: ((entityId: number) => string | null | undefined) | null
  * } | undefined} options
  */
-function readEntry(r, row, kind, isNumeric, options) {
+function readEntry(r, row, kind, isNumeric, last, options) {
 	if (isNumeric) {
 		const entityId = r.varint();
 		const resolved = options?.resolveEntityKey?.(entityId);
@@ -130,7 +131,8 @@ function readEntry(r, row, kind, isNumeric, options) {
 		const decodeBinary = options?.decodeBinary;
 		if (typeof decodeBinary !== 'function') return null;
 		const len = r.varint();
-		if (len === 0 || len > CELL_MAX_BINARY_BYTES) return null;
+		// The application decodes only bytes of a frame that is whole.
+		if (len === 0 || len > CELL_MAX_BINARY_BYTES || (last && len !== r.remaining)) return null;
 		row.data = decodeBinary(r.bytes(len));
 	} else if (kind !== CELL_ENTRY_REMOVE) return null;
 	return row;
@@ -180,12 +182,12 @@ export function decodeCell(payload, schemaVersion = CELL_SCHEMA_VERSION, options
 			for (let i = 0; i < count; i++) {
 				const kind = r.u8();
 				const row = { event: (kind & 0x7f) === CELL_ENTRY_REMOVE ? 'remove' : 'update' };
-				if (readEntry(r, row, kind & 0x7f, kind > 0x7f, options) === null) return null;
+				if (readEntry(r, row, kind & 0x7f, kind > 0x7f, i === count - 1, options) === null) return null;
 				entries.push(row);
 			}
 			out = { event: 'cell-batch', data: { entries }, t };
 		} else {
-			const data = readEntry(r, {}, KIND_OF_OP[op] ?? -1, (flags & CELL_FLAG_NUMERIC_ID) !== 0, options);
+			const data = readEntry(r, {}, KIND_OF_OP[op] ?? -1, (flags & CELL_FLAG_NUMERIC_ID) !== 0, true, options);
 			if (data === null) return null;
 			out = remove ? { event: 'remove', data } : { event: 'update', data, t };
 		}

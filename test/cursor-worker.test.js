@@ -11,6 +11,7 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { attachCursorWorker, CURSOR_SUBPROTOCOL } from '../src/plugins/cursor/cursor-worker.js';
+import { resetRuntimeEnv, setRuntimeEnv } from '../src/client-runtime.js';
 import { CURSOR_LANE_SUBPROTOCOL } from '../src/runtime/utils.js';
 import { buildBinaryFrame } from '../src/runtime/wire.js';
 import { WIRE_REVISION } from '../src/runtime/utils/wire-revision.js';
@@ -316,6 +317,29 @@ describe('viewport wire', () => {
 		expect(ctrl._rect).toBe(null);
 	});
 
+	it('viewport throttle uses monotonic time immune to backward wall-clock steps and sends immediately at mono=0', () => {
+		let wall = 1_000_000;
+		let mono = 0;
+		setRuntimeEnv({ clock: { now: () => wall, monotonic: () => mono, wallEpoch: () => wall } });
+		try {
+			const { ctrl, sock } = boot();
+			const s = sock();
+			s.open();
+			// First viewport sends immediately even when monotonic clock starts at 0.
+			ctrl.handleMessage({ type: 'viewport', rect: { x: 0, y: 0, w: 100, h: 100, zoom: 1 } });
+			const vpCount = () => sentJson(s).filter((m) => m.type === 'cursor-viewport').length;
+			expect(vpCount()).toBe(1);
+
+			// Backward wall-clock NTP step (-1 hour) must NOT stall subsequent throttled updates.
+			wall -= 3_600_000;
+			mono += 100;
+			ctrl.handleMessage({ type: 'viewport', rect: { x: 10, y: 0, w: 100, h: 100, zoom: 1 } });
+			expect(vpCount()).toBe(2);
+		} finally {
+			resetRuntimeEnv();
+		}
+	});
+
 	it('resends the current viewport when catalog lands after slow subscribe admission and after reconnect', () => {
 		const { ctrl, sock } = boot();
 		const rect = { x: 15, y: 25, w: 300, h: 200, zoom: 1 };
@@ -398,6 +422,16 @@ describe('roster and feed bridges', () => {
 });
 
 describe('connection lifecycle', () => {
+	it('does not dial at once after a drain advisory longer than a timer', () => {
+		const { ctrl, sock } = boot();
+		openWithBoard(ctrl, sock());
+		sock().message(JSON.stringify({ type: 'reconnect', afterMs: 1e12, windowMs: 1000 }));
+		sock().close(1001);
+		// A fake timer runs a longer delay at once, as browsers do.
+		vi.advanceTimersByTime(60_000);
+		expect(sockets).toHaveLength(1);
+	});
+
 	it('reconnects on close with backoff, resending hello + snapshot and resetting wire state', () => {
 		const { ctrl, sock } = boot();
 		sock().open();

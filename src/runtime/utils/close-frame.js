@@ -281,9 +281,12 @@ function deferClose(ws, proto, cfg, code, sent, neededBytes) {
 		: DEFAULT_CLOSE_DRAIN_TIMEOUT_MS;
 
 	// Prevent further frames or topic joins from entering the outbound buffer while draining.
-	Object.defineProperty(ws, 'send', DROPPED_SEND);
-	Object.defineProperty(ws, 'subscribe', BLOCKED_SUBSCRIBE);
-	if (typeof proto.close === 'function') Object.defineProperty(ws, 'close', GUARDED_CLOSE);
+	// A socket the application froze takes no methods, and waits only for the end of its cork.
+	if (Object.isExtensible(ws)) {
+		Object.defineProperty(ws, 'send', DROPPED_SEND);
+		Object.defineProperty(ws, 'subscribe', BLOCKED_SUBSCRIBE);
+		if (typeof proto.close === 'function') Object.defineProperty(ws, 'close', GUARDED_CLOSE);
+	}
 
 	// Snapshot mutable binary reasons into an immutable UTF-8 string on this cold
 	// path so caller buffer reuse after `ws.end(code, buf)` cannot mutate the
@@ -357,14 +360,14 @@ export function corkSocket(ws, native, callback) {
 
 let upgrading = false;
 
-/** Called before the open hook of the application. @param {object} ws */
-export function beforeOpenHook(ws) {
+/** Called first in open, before anything there can end the socket. @param {object} ws */
+export function beginOpen(ws) {
 	if (upgrading) corked.push(ws);
 }
 
 /**
  * Run `upgrade`, which calls `res.upgrade`, inside `res.cork`. `late` says that
- * the request handler has returned: the open hook then runs in a cork that uWS
+ * the request handler has returned: open then runs in a cork that uWS
  * does not follow up on, see `corked`.
  *
  * @param {{ cork(callback: () => void): unknown }} res
@@ -422,7 +425,7 @@ function guardedEnd(code, reason) {
 			}
 		}
 	}
-	if (corked.length !== 0 && corked.includes(this) && Object.isExtensible(this)) {
+	if (corked.length !== 0 && corked.includes(this)) {
 		deferClose(this, proto, cfg ?? {}, normalizedCode, sent, 0);
 		return;
 	}

@@ -56,7 +56,7 @@ describe('external recovery deployment examples', () => {
 
 	it('prints no start command that keeps the stop signal in a shell', () => {
 		const pages = ['README.md', ...readdirSync(new URL('../docs/', import.meta.url)).filter((name) => name.endsWith('.md')).map((name) => 'docs/' + name)];
-		const commands = pages.flatMap((page) => read(page).split('\n').filter((line) => /\bsh"?,? "?-c\b.*\bnode build/.test(line)));
+		const commands = pages.flatMap((page) => read(page).split('\n').filter((line) => /(\b\w*sh"?,? *"?-c\b|^\s*(CMD|ENTRYPOINT)\s+[^[\s]).*\bnode build/.test(line)));
 		expect(commands).not.toHaveLength(0);
 		for (const command of commands) expect(command).toContain('exec node build');
 	});

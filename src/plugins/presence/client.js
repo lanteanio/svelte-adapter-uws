@@ -274,18 +274,17 @@ export function presence(topic, options) {
 			previousStatus = s;
 			if (s === 'open' && !cancelled) {
 				const connection = clientConnection.get();
+				const ask = () => { if (connection.send({ type: 'presence-snapshot', topic })) asked.add(presenceTopic); };
 				ackUnsub?.();
 				// A guarded observer can request its snapshot once the base subscribe lands.
-				ackUnsub = connection._onSubscribeAck?.((ack) => {
-					if (!cancelled && ack.type === 'subscribed' && ack.topic === topic) {
-						ackUnsub?.();
-						ackUnsub = null;
-						if (connection.send({ type: 'presence-snapshot', topic })) asked.add(presenceTopic);
-					}
+				// When the page leaves the base topic, the server takes the list away with it.
+				let waiting = true;
+				ackUnsub = connection._onSubscribeAck?.(({ type, topic: base }) => {
+					if (cancelled || base !== topic || !(type === 'left' || (waiting && type === 'subscribed'))) return;
+					waiting = type === 'left';
+					ask();
 				}) ?? null;
-				if (!freshDial || !ackUnsub || !connection._hasWireTopic?.(topic) || managedTopics.has(topic)) {
-					if (connection.send({ type: 'presence-snapshot', topic })) asked.add(presenceTopic);
-				}
+				if (!freshDial || !ackUnsub || !connection._hasWireTopic?.(topic) || managedTopics.has(topic)) ask();
 			}
 		});
 	}

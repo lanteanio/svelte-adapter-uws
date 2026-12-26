@@ -7,6 +7,7 @@ import { upgradeResponse } from 'svelte-adapter-uws/upgrade-response';
 const calls = new Map();
 
 const STEPS = {
+	freeze: (ws) => Object.freeze(ws.getUserData()),
 	end: (ws) => ws.end(4403, 'user_banned'),
 	again: (ws) => ws.end(1000),
 	close: (ws) => ws.close(),
@@ -20,6 +21,11 @@ export function upgrade({ url }) {
 	const answer = upgradeResponse({ id: query.get('id'), steps: query.get('steps'), from: query.get('from') }, { 'x-bye': 'yes' });
 	const wait = Number(query.get('wait'));
 	return wait ? new Promise((resolve) => setTimeout(resolve, wait, answer)) : answer;
+}
+
+export function attribution({ id }) {
+	if (id?.startsWith('refused')) throw new Error('No such tenant');
+	return null;
 }
 
 function take(ws) {

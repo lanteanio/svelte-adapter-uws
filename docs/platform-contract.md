@@ -236,7 +236,8 @@ svelte-adapter-uws receives bytes and never sets it.
 The `ws` object of a hook is typed as the whole `WebSocket<UserData>` of
 uWebSockets.js. The type argument is required; write `WebSocket<unknown>` for
 code that does not read the user data. These methods exist on every adapter of
-the family, and `PortableWebSocket<UserData>` is the type that has only them:
+the family, and `PortableWebSocket<UserData>` is the type that has only them.
+`platform` and the plugins take a socket of either type:
 
 `cork`, `getUserData`, `send`, `publish`, `subscribe`, `unsubscribe`,
 `isSubscribed`, `getBufferedAmount`, `end` and `close`.
@@ -244,8 +245,8 @@ the family, and `PortableWebSocket<UserData>` is the type that has only them:
 ```ts
 import type { PortableWebSocket } from "svelte-adapter-uws";
 
-export function open(ws: PortableWebSocket<{ userId: string }>) {
-  ws.subscribe("user:" + ws.getUserData().userId);
+export function greet(ws: PortableWebSocket<{ name: string }>) {
+  ws.send(JSON.stringify({ hello: ws.getUserData().name }));
 }
 ```
 

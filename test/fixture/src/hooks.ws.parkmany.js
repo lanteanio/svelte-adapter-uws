@@ -17,7 +17,7 @@
 // the platform about themselves, and the hook counts its runs for them.
 
 const PARKS = '__parkedResolvers';
-const RUNS = new Set(['plain', 'plain:2', 'other', 'other:meta', 'loop:check', 'loop:subscribe', 'twice:check', 'twice:subscribe']);
+const RUNS = new Set(['plain', 'plain:2', 'other', 'other:meta', 'loop:check', 'loop:subscribe', 'loose:check', 'loose:check:2', 'twice:check', 'twice:subscribe']);
 let runs = 0;
 
 async function decide(ws, topic, platform) {
@@ -25,6 +25,7 @@ async function decide(ws, topic, platform) {
 	if (++runs > 40960) return new Promise(() => {});
 	// As a rule that reads a database does.
 	await null;
+	if (topic === 'loose:check') { platform.checkSubscribe(ws, topic); return {}; }
 	if (topic === 'loop:check') return { [topic]: await platform.checkSubscribe(ws, topic) ?? undefined };
 	if (topic.startsWith('twice:')) {
 		const ask = topic === 'twice:check' ? 'checkSubscribe' : 'subscribe';

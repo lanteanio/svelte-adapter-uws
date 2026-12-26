@@ -1025,6 +1025,79 @@ export function open(ws) { ws.send(JSON.stringify({ id, state })); }
 		}
 	});
 
+	it('loads modules that import each other when their graph is invalidated meanwhile', { timeout: 20_000 }, async () => {
+		const root = await mkdtemp(path.join(base, 'cycle-' + mode + '-'));
+		const key = 'watcher-cycle:' + root;
+		const gates = () => Object.fromEntries(['inner', 'first', 'second'].map((name) => [name, Promise.withResolvers()]));
+		const box = globalThis[key] = { turn: 0, ...gates() };
+		const file = name => path.join(root, 'src', name);
+		await mkdir(path.join(root, 'src'));
+		await writeFile(path.join(root, 'package.json'), '{"type":"module"}\n');
+		await writeFile(file('hooks.ws.js'), 'export function open() {}\n');
+		// Vite 5 fails the inner module, whose import of the outer one finds no
+		// namespace. Later versions let the outer evaluation from before the
+		// invalidation end while the inner module waits to import the new one.
+		const slot = 'globalThis[' + JSON.stringify(key) + ']';
+		await writeFile(file('outer.js'), vite5
+			? "export { inner } from './inner.js';\nexport const outer = 1;\n"
+			: `export const outer = 1;
+const turn = ++${slot}.turn;
+if (turn === 1) await ${slot}.first.promise;
+export const { inner } = turn === 1 ? { inner: 0 } : await import('./inner.js');
+`);
+		await writeFile(file('inner.js'), vite5
+			? "import './outer.js';\nexport const inner = 1;\n"
+			: `${slot}.inner.resolve();
+await ${slot}.second.promise;
+await import('./outer.js');
+export const inner = 1;
+`);
+		const server = await createServer({
+			root, configFile: false, logLevel: 'silent', optimizeDeps: { noDiscovery: true },
+			server: { host: '127.0.0.1', port: await freePort(), watch: null },
+			plugins: [{
+				name: 'vite-plugin-sveltekit-setup',
+				enforce: 'pre',
+				api: { options: mode === 'runner' ? { paths: {}, adapter: { name: 'adapter-uws' } } : { kit: { adapter: { name: 'adapter-uws' } } } },
+				async transform(code, id) {
+					if (!vite5 || path.basename(id) !== 'inner.js') return;
+					box.inner.resolve();
+					await box.second.promise;
+				}
+			}, uws()]
+		});
+		ownedServers.add(server);
+		try {
+			await server.listen();
+			await fetch('http://127.0.0.1:' + server.httpServer.address().port + '/__ws/auth', { method: 'POST' });
+			const graph = mode === 'runner' ? server.environments.ssr.moduleGraph : server.moduleGraph;
+			const load = () => mode === 'runner'
+				? server.environments.ssr.runner.import(viteFile(file('outer.js')))
+				: server.ssrLoadModule('/src/outer.js');
+			const before = load();
+			before.catch(() => {});
+			if (vite5) await box.inner.promise;
+			else await until(() => assert.equal(box.turn, 1));
+			await delay(2);
+			graph.invalidateAll();
+			await delay(2);
+			const after = vite5 ? null : load();
+			if (!vite5) {
+				await box.inner.promise;
+				box.first.resolve();
+				await before;
+			}
+			box.second.resolve();
+			const loaded = await boundedPreload(after ?? before, 'Modules that import each other wait for each other');
+			assert.deepEqual([loaded.outer, loaded.inner], [1, 1]);
+			assert.equal((await boundedPreload(load(), 'The next import waits too')).inner, 1);
+		} finally {
+			await server.close();
+			ownedServers.delete(server);
+			delete globalThis[key];
+		}
+	});
+
 	async function sharedDependencyApp({ httpFirst, editedRevision = 2, holdFirstTransform,
 		sharedName = 'shared.js', handlerName = 'hooks.ws.js', settledChild = false, handlerDependency }) {
 		const root = await mkdtemp(path.join(base, `http-race-${mode}-`));

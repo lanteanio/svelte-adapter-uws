@@ -3,6 +3,7 @@ import { createCursor } from '../src/plugins/cursor/server.js';
 import { cellSpan, createViewportCuller } from '../src/plugins/cursor/viewport-grid.js';
 import { createPresence } from '../src/plugins/presence/server.js';
 import { setRuntimeEnv } from '../src/runtime/runtime.js';
+import { receiveRelayed, workerRelay } from '../src/runtime/utils/worker-relay.js';
 import { mockWs, mockPlatform, mockWalkPlatform, installFakeRuntimeClock, releaseRuntimeClock } from './_helpers.js';
 import { WS_SUBSCRIPTIONS, MAX_SUBSCRIPTIONS_PER_CONNECTION, createUnaccountedSubscriptionRegistry, addLogicalSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions } from '../src/runtime/utils.js';
 
@@ -920,6 +921,22 @@ describe('cursor plugin - server', () => {
 			await c.snapshot(newWs, 'canvas', p);
 
 			expect(p.sent[3].data[0].data).toEqual({ x: 99 });
+		});
+
+		it.each([['no option', {}], ['more movers than a flush takes', { maxMovers: 1 }]])('is never ahead of the flush that follows (%s)', async (_, options) => {
+			vi.useFakeTimers();
+			const c = createCursor({ throttle: 100, ...options });
+			const p = mockPlatform();
+			const [first, mover] = [mockWs({ id: '1' }), mockWs({ id: '2' })];
+			c.update(first, 'canvas', { x: 0 }, p);
+			c.update(mover, 'canvas', { x: 1 }, p);
+			c.update(mover, 'canvas', { x: 2 }, p); // throttled, the flush has the 1
+			await c.snapshot(mockWs({ id: '3' }), 'canvas', p);
+			const { key } = p.sent.at(-1).data.at(-1);
+			vi.advanceTimersByTime(200);
+			const got = [p.sent.at(-1), ...p.published.filter(({ event }) => event === 'update' || event === 'bulk')]
+				.flatMap(({ data }) => data).filter((e) => e.key === key).map((e) => e.data.x);
+			expect(got).toEqual([1, 1, 2]);
 		});
 
 		it('sends snapshots independently per topic', async () => {
@@ -2322,6 +2339,154 @@ describe('cursor plugin - viewport culling', () => {
 			expect(wire.length).toBeLessThan(5);
 			vi.advanceTimersByTime(1100);
 			expect(wire.length).toBe(1001);
+		});
+	});
+
+	describe('moves of another worker', () => {
+		const { receivers } = workerRelay;
+		let there, away, here, p, viewer, mover, connected;
+
+		beforeEach(() => {
+			vi.useFakeTimers();
+			receivers.clear(); // trackers of other tests
+			[there, here] = [viewportTracker(), viewportTracker()];
+			[away, p] = [mockWalkPlatform(), mockWalkPlatform()];
+			p.checkSubscribe = async () => null;
+			[viewer, mover] = [mockWs({ id: 'V' }), mockWs({ id: 'M' })];
+			connected = true;
+			// What the runtime does with it on the other worker. Both trackers are in
+			// this thread, so `there` must not see its own frames.
+			const relay = (topic, key, event, data, envelope) => {
+				if (!connected) return;
+				const own = [...receivers][0];
+				receivers.delete(own);
+				const taken = receiveRelayed(topic, key, event, data, envelope, p);
+				const rest = [...receivers];
+				receivers.clear();
+				for (const receiver of [own, ...rest]) receivers.add(receiver);
+				if (!taken) p.publish(topic, event ?? JSON.parse(envelope).event, data);
+			};
+			away.publish = (topic, event, data) => relay(topic, null, undefined, undefined, JSON.stringify({ topic, event, data }));
+			workerRelay.send = (topic, event, data, key) => relay(topic, key, event, JSON.parse(JSON.stringify(data)), null);
+			p.addSubscriber(viewer, CURSOR);
+			here.viewport(viewer, 'board', { x: 0, y: 0, w: 1000, h: 1000 });
+		});
+		afterEach(() => {
+			there.clear();
+			here.clear();
+			workerRelay.send = null;
+			vi.useRealTimers();
+		});
+		const to = (x) => there.update(mover, 'board', { x, y: 0 }, away);
+		const got = () => p.sentTo(viewer).flatMap((e) => [e.data].flat()).map((e) => e.data?.x);
+		const look = (x) => {
+			here.viewport(viewer, 'board', { x, y: 0, w: 1000, h: 1000 });
+			vi.advanceTimersByTime(200);
+		};
+
+		it.each([['nobody there', () => {}], ['somebody there too', () => there.viewport(mover, 'board', { x: 0, y: 0, w: 1, h: 1 })]])('culls them here when %s reports a visible part', (_, prepare) => {
+			prepare();
+			for (const x of [9000, 9100, 500, 5000, 5100]) to(x);
+			expect(got()).toEqual([500, 5000]);
+			look(5050);
+			expect(got()).toEqual([500, 5000, 5100]);
+		});
+
+		it.each([[true, [500, 5000, 5100]], [false, [500, 5000]]])('sends a cursor that rests after 100 s when its worker lives: %s', (lives, want) => {
+			for (const x of [500, 5000, 5100]) to(x);
+			connected = lives;
+			vi.advanceTimersByTime(100_000);
+			look(5050);
+			expect(got()).toEqual(want);
+		});
+
+		it('has them in a snapshot, and not after they have left', async () => {
+			for (const x of [500, 5000, 5100]) to(x);
+			const late = mockWs({ id: 'L' });
+			await here.snapshot(late, 'board', p);
+			expect(p.sentTo(late).at(-1)).toMatchObject({ event: 'bulk', data: [{ data: { x: 5100 } }] });
+			there.remove(mover, away);
+			await here.snapshot(late, 'board', p);
+			expect(p.sentTo(late).at(-1)).toMatchObject({ event: 'bulk', data: [] });
+			look(5050);
+			expect(got()).toEqual([500, 5000]);
+		});
+
+		it('leaves the room to the tracker whose viewers report a visible part', () => {
+			viewportTracker();
+			const [sender, ref, twin] = receivers;
+			twin.deref().key = sender.deref().key;
+			receivers.delete(ref);
+			receivers.add(ref); // the twin comes first
+			there.viewport(mover, 'board', { x: 0, y: 0, w: 1, h: 1 });
+			for (const x of [500, 5000, 5100]) to(x);
+			expect(got()).toEqual([500, 5000]);
+		});
+
+		it('delivers them after clear() to viewers that are still there', () => {
+			there.viewport(mover, 'board', { x: 0, y: 0, w: 1, h: 1 });
+			here.clear();
+			for (const x of [500, 5000]) to(x);
+			expect(got()).toEqual([500, 5000]);
+		});
+
+		it('leaves other rooms to a tracker with the same buffer limit, first of all to the same one', () => {
+			const trackers = [10, 1000, 1000].map((maxBufferedBytes) => createCursor({ backpressure: { enabled: true, maxBufferedBytes } }));
+			const same = [...receivers].at(-1).deref().key;
+			const taken = (key) => {
+				const before = trackers.map((tracker) => tracker.stats().bpSkips);
+				const answer = receiveRelayed('__cursor:other', key, 'update', { key: 'k', data: { x: 1, y: 1 } }, null, p);
+				for (const tracker of trackers) tracker.clear(); // else it keeps the room for the slow viewer
+				return answer && trackers.map((tracker, i) => tracker.stats().bpSkips - before[i]);
+			};
+			p.addSubscriber(viewer, '__cursor:other');
+			p.setBuffered(viewer, 5000);
+			expect(taken(same)).toEqual([0, 0, 1]);
+			expect(taken('1000/0')).toEqual([0, 1, 0]);
+			expect(taken('10/0')).toEqual([1, 0, 0]);
+			expect(taken('100/0')).toBe(false);
+		});
+
+		it.each(['/1', '/about', '1000/7'])('leaves a coalesced message of the application alone (key %s)', (key) => {
+			createCursor({ backpressure: { enabled: true, maxBufferedBytes: 1000 } });
+			for (const [event, data] of [['update', { title: 'new' }], ['update', null], ['bulk', { rows: 1 }]]) {
+				expect(receiveRelayed('page', key, event, data, null, p)).toBe(false);
+			}
+			expect(p.sentTo(viewer)).toEqual([]);
+		});
+
+		it('keeps a report that a delivery ended and began again', () => {
+			const { send } = p;
+			const report = () => here.viewport(viewer, 'board', { x: 0, y: 0, w: 1000, h: 1000 });
+			here.remove(viewer, p);
+			there.viewport(mover, 'board', { x: 0, y: 0, w: 1, h: 1 });
+			p.send = (...frame) => {
+				p.send = send;
+				report();
+				here.remove(viewer, p);
+				report();
+				return send(...frame);
+			};
+			to(500);
+			expect(p.send).toBe(send);
+			expect(() => here.remove(viewer, p)).not.toThrow();
+		});
+
+		it('does not speed up a delivery that moves a cursor each time', () => {
+			const { send } = p;
+			let moves = 0;
+			p.send = (ws, topic, event, data) => {
+				if (event === 'update') here.update(viewer, 'board', { x: ++moves % 100, y: 0 }, p);
+				return send(ws, topic, event, data);
+			};
+			to(1);
+			const timers = vi.getTimerCount();
+			const before = moves;
+			for (let x = 2; x < 7; x++) to(x);
+			// One for each frame that came in. The rest waits for the timer.
+			expect(moves - before).toBe(5);
+			expect(vi.getTimerCount()).toBe(timers);
+			p.send = send;
 		});
 	});
 
