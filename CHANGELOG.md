@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The `ETag` of a static file comes from its content. It stays the same across builds and servers while the file does, and a changed file always gets a new one, also when the build gives every file the same date. Browsers fetch each file once more after the update.
 - `platform.unsubscribe()` removes the connection from the topic however it joined.
-- Files, pages and endpoint answers go out as fast as the client takes them, and an answer stays open until the socket has all of it. A client that sends further requests on the same connection without reading the answer in front of them is now disconnected. Browsers and proxies do not do that. A client of your own that does should wait for each answer, or repeat the request on a new connection.
+- Files, pages and endpoint answers go out as fast as the client takes them, and an answer stays open until the socket has all of it. A client that sends its next request on the same connection before it has all of the answer in front of it can now be disconnected in the middle of that answer, if the answer is too large for the socket to take at once. Browsers and proxies do not do that. A client of your own that does should wait for each answer, or repeat the request on a new connection.
 - A graceful stop now waits until running downloads and pages have been delivered. It can take as long as the slowest of them, at most `SHUTDOWN_TIMEOUT` (30 seconds by default), so give the server at least that long before it is killed.
 - A stop with `CLUSTER_WORKERS` no longer aborts the process (exit code 134) when clients are still connected, also when `SHUTDOWN_TIMEOUT` ends it.
 - A POST without a body is answered even if its header arrives in several packets, as it does with a few cookies. An endpoint, a form action or an `authenticate` hook that read the body waited for an end that never came.
@@ -25,7 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- `platform.publishBatched()` gives every connection the events of its own topics and no others. Update if your application calls it or uses svelte-realtime.
+- `platform.publishBatched()` gives every connection the events of its own topics and no others. Update if your application calls it or uses svelte-realtime. It no longer goes through `platform.publish`: if your application puts a function of its own there, put one in place of `platform.publishBatched` as well. If the data of one event has no JSON form, such as a `BigInt`, the call throws and sends none of the events.
 - The replay plugin keeps the JSON form of an event, so a client that catches up gets exactly what the others got live, without the fields that a `toJSON()` leaves out. `replay.since()` returns that form too: a `Date` is an ISO string, a `Map` is `{}`, a `Buffer` is `{ type, data }`, and `undefined` is `null` or left out of its object. Code of yours that reads such values from `since()` has to convert them back, for example with `new Date(value)`. Data without a JSON form, such as a `BigInt`, still makes `replay.publish()` throw, but no longer stays in the buffer, where it made later replays of the topic fail.
 
 ## [0.5.12] - 2026-10-23
