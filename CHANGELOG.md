@@ -250,6 +250,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The [installation guide](./docs/installation.md#install-without-access-to-github) says
+  how to install without access to GitHub, and the [platform guide](./docs/platform.md)
+  why HTTP requests in flight have no built-in ceiling and how to set one.
 - `svelte-adapter-uws/plugins/smooth/commands` exports `createCommandBundler` alone, to be
   loaded with `import()` by apps that decide at run time whether they send binary commands.
 - A CRDT channel sends edits that are too large for one update together in parts when
@@ -759,6 +762,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The queue example that sets `maxPendingTotal` also sets `maxSize`. Without it one key
+  could take every waiting place, and pushes for all other keys were refused.
+- The guide for `ctx.rng` in smooth entities says that the page knows its numbers in
+  advance and that dice, loot or damage belong on the server.
 - A page that unsubscribes from a topic no longer ends a join that the server made with
   `ws.subscribe(topic)`. Without a `subscribe` hook the page got no events of that topic
   any more until it connected again. End it with `ws.unsubscribe` or `platform.unsubscribe`,
