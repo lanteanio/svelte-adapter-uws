@@ -124,6 +124,34 @@ export function resume(ws, { sessionId, lastSeenSeqs, platform }) {
 }
 ```
 
+### Counting who reads a topic
+
+A page can leave a topic while your async `subscribe` hook is still deciding. `unsubscribe` then runs at once, so that nobody stays in a room they left, and once more when the hook has finished. A plain number that goes up in one hook and down in the other ends up too low. Keep the connections instead:
+
+```js
+const readers = new Map(); // topic -> Set of connections
+const closed = new WeakSet();
+
+export async function subscribe(ws, topic) {
+  if (!(await mayRead(ws.getUserData(), topic)) || closed.has(ws)) return false;
+  if (!readers.has(topic)) readers.set(topic, new Set());
+  readers.get(topic).add(ws);
+}
+
+export function unsubscribe(ws, topic) {
+  const connections = readers.get(topic);
+  connections?.delete(ws);
+  if (connections?.size === 0) readers.delete(topic);
+}
+
+export function close(ws) {
+  closed.add(ws);
+  for (const topic of [...readers.keys()]) unsubscribe(ws, topic);
+}
+```
+
+`readers.get(topic)?.size ?? 0` is the number of readers in this process.
+
 ## Session resume
 
 On every WS open, the server stamps a session id and announces it to the client (`{"type":"welcome","wireRevision":1,"sessionId":"..."}`).
