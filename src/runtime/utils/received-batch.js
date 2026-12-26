@@ -4,6 +4,7 @@ import { BATCH_HOIST_CAP } from '../wire.js';
 import { collapseByCoalesceKey } from './backpressure.js';
 import { isClosePending } from './close-frame.js';
 import { completeSerializedEnvelope, envelopeData, resolveReceivedSeq, topicEpochValue, wrapBatchEnvelopes } from './epoch.js';
+import { GAP_EVENT, isGapNotice, mistakesGapNotice } from './gap-notice.js';
 import { esc } from './topic.js';
 import { WS_CAPS } from './ws-symbols.js';
 
@@ -172,6 +173,9 @@ function otherTopics(events, first) {
 	return topics;
 }
 
+// Another worker sends the frame without the name of its event.
+const isNotice = ({ topic, event, env }) => (event === undefined || event === GAP_EVENT) && isGapNotice(topic, env);
+
 function canShareBatch(messages, surface) {
 	const first = messages[0].topic;
 	return publishedLayout(surface, first, otherTopics(messages, first)) !== null;
@@ -182,7 +186,7 @@ function canShareBatch(messages, surface) {
 function publishBatchFrames(events, surface, observed) {
 	const first = events[0].topic;
 	const topics = otherTopics(events, first);
-	const layout = surface.publish ? publishedLayout(surface, first, topics) : 'mixed';
+	const layout = surface.publish && !events.some(isNotice) ? publishedLayout(surface, first, topics) : 'mixed';
 	if (layout === 'empty') {
 		surface.outcome?.(false);
 		return false;
@@ -214,7 +218,7 @@ function fanout(events, surface, observed) {
 	}
 
 	// Keep the native single-topic broadcast independent of the room size.
-	const native = surface.publish && !surface.authorization.armed;
+	const native = surface.publish && !surface.authorization.armed && !events.some(isNotice);
 	if (native) {
 		const count = surface.connections.size;
 		const capable = surface.capCounts.count('batch');
@@ -247,11 +251,14 @@ function sendToPeers(events, surface, peers, first, topics, published, observed)
 	let regular;
 	let hoisted;
 	let delivered = false;
+	const notice = events.some(isNotice);
 	for (const ws of peers) {
 		if (isClosePending(ws)) continue;
 		let userData;
 		try { userData = ws.getUserData(); } catch { continue; }
 		const caps = userData[WS_CAPS];
+		// As with a single notice, the topic counts as told.
+		const leaveOut = notice && mistakesGapNotice(userData);
 		let partial = false;
 		if (published && topics) {
 			try {
@@ -265,6 +272,7 @@ function sendToPeers(events, surface, peers, first, topics, published, observed)
 			// recipient before the next one.
 			for (const item of events) {
 				try { if (!ws.isSubscribed(item.topic)) continue; } catch { break; }
+				if (leaveOut && isNotice(item)) { delivered = true; continue; }
 				if (surface.authorization.armed) item.cache ??= surface.authorization.cache();
 				const status = surface.send(ws, userData, item.env, item.compress, item.cache, !published, item.topic);
 				if (status !== 2 || published) delivered = true;
@@ -280,6 +288,11 @@ function sendToPeers(events, surface, peers, first, topics, published, observed)
 				if (subset.length < events.length) visible = subset;
 			} else if (!ws.isSubscribed(first)) continue;
 		} catch { continue; }
+		if (leaveOut) {
+			delivered = true;
+			visible = visible.filter(item => !isNotice(item));
+			if (!visible.length) continue;
+		}
 		const hoist = caps.has(BATCH_HOIST_CAP);
 		let view;
 		if (visible !== events) view = framesFor(visible, hoist, surface, [], observed);

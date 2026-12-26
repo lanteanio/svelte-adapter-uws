@@ -83,8 +83,8 @@ page keeps its data until the next event, as it did with a 0.5 server.
 A client of your own that never sends a `hello` gets the notice. One that sends
 a `hello` has to list `relay.resync:1` in it.
 
-Publish the notice with `publish()`. In a `publishBatched()` it goes to every
-subscriber, also to the pages from before.
+The prereleases `0.6.0-next.94` to `next.98` name the token without knowing the
+notice. Reload a page that is still open on one of them.
 
 ## Events skipped for a slow client
 

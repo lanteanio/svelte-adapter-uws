@@ -330,7 +330,10 @@ export function publishGapNotice(topic, envelope, compress, cache = null) {
 	for (const ws of topicSubscribers.members(topic)) {
 		if (isClosePending(ws)) continue;
 		try {
-			if (!mistakesGapNotice(ws.getUserData())) deliveryAuthorization.send(ws, envelope, false, compress, topic, cache, null, topic);
+			const ud = ws.getUserData();
+			// A delivery policy can take a socket off the topic during the walk.
+			if (!receivesTopic(ud[WS_SUBSCRIPTIONS], topic)) continue;
+			if (!mistakesGapNotice(ud)) deliveryAuthorization.send(ws, envelope, false, compress, topic, cache, null, topic);
 			reached = true;
 		} catch { counters.closedWsAborts++; }
 	}
