@@ -211,7 +211,9 @@ export function platformContractHooks(contract) {
 		sockets.delete(id);
 		// The native close callback still owns the handle; probe after it returns.
 		setTimeout(() => {
-			const before = platform.closedWsAborts;
+			let before;
+			// The test can end its dev server before this runs. Its platform throws then.
+			try { before = platform.closedWsAborts; } catch { return; }
 			const result = platform.send(ws, 'contract', 'late', null);
 			closedSends.set(id, { result, aborts: platform.closedWsAborts - before });
 		}, 0);
