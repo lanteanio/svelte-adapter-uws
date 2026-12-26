@@ -179,9 +179,9 @@ export async function init() {
 ```
 
 To end a wait at once, listen for the signal itself with `process.once("SIGTERM", ...)` and
-`"SIGINT"`, and throw, or return if `shutdown` can undo what is there. That works in a single process only: Node delivers no signals to
-worker threads, so there the 5 seconds apply. An `init` that blocks the event loop, for example
-in a long synchronous loop, cannot be stopped this way.
+`"SIGINT"`, and throw, or return if `shutdown` can undo what is there. That works in a single
+process only: Node delivers no signals to worker threads, so there the 5 seconds apply. An `init`
+that blocks the event loop, for example in a long synchronous loop, cannot be stopped this way.
 
 ## Examples
 

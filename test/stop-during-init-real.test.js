@@ -102,7 +102,7 @@ describe.runIf(hasUWS)('a stop signal while init runs', () => {
 			expect(stopped.notes.filter((seen) => seen === note), note).toHaveLength(threads);
 		}
 		if (threads === 1) expect(stopped.notes).toEqual(['init', 'init done', 'shutdown', 'dispose', 'listener']);
-		expect(server.output).not.toMatch(/Ready for traffic|Worker thread \d+ (registered|listening)|Acceptor listening/);
+		expect(server.output).not.toMatch(/Ready for traffic|Warmed|Worker thread \d+ (registered|listening)|Acceptor listening/);
 	}, 60000);
 
 	it('does not serve either when init finishes during the load balancer delay', async () => {

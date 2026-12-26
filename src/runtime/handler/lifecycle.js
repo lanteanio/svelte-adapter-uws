@@ -525,8 +525,8 @@ let upgradesRefused = false;
 // The `shutdown` and `dispose` hooks undo what `init` set up, so they run only
 // once it is through. An app without `init`, or never started, has both run.
 let closingHooksDue = true;
-/** What `init` threw while the server was already stopping. @type {unknown} */
-let initError;
+/** Name of the error `init` threw while the server was already stopping. @type {string | null} */
+let initFailure = null;
 
 /**
  * Whether WebSocket upgrades are refused because the app's `shutdown` hook has
@@ -618,13 +618,14 @@ export async function start(host, port, opts) {
 	// primaryInit is configured.
 	if (WS_ENABLED && typeof wsModule.init === 'function') {
 		closingHooksDue = false;
+		initFailure = null;
 		try {
 			await wsModule.init({ platform, workerData: workerData?.app ?? null });
 			// Too late when `shutdown()` has already gone on without it.
 			closingHooksDue = !upgradesRefused;
 		} catch (error) {
 			if (lifecycle_state === 'starting') throw error;
-			initError = error;
+			initFailure = diagnosticError(error).name;
 		}
 	}
 	// The instance was told to stop meanwhile: nothing to announce or to warm.
@@ -731,10 +732,9 @@ export async function shutdown(ctx) {
 	// A hook that never settles (an await on a dependency that is already gone)
 	// no longer holds the listen socket once the budget is spent.
 	if (!closingHooksDue) {
-		const error = initError === undefined ? null : diagnosticError(initError);
 		emitLifecycleEvent('runtime.init.unfinished', 'The server stops before init has finished. The shutdown and dispose hooks do not run.',
-			{ threadId, error },
-			() => console.log(`[svelte-adapter-uws] ${error ? `init failed while stopping (${error.name})` : 'init has not finished'}, so the shutdown and dispose hooks do not run.`));
+			{ threadId, error: initFailure },
+			() => console.log(`[svelte-adapter-uws] ${initFailure ? `init failed while stopping (${initFailure})` : 'init has not finished'}, so the shutdown and dispose hooks do not run.`));
 	} else if (WS_ENABLED) {
 		await runClosingHook(wsModule, 'shutdown', ctx?.dispose && typeof wsModule.dispose === 'function'
 			? { ...hookContext, deferDispose: true }

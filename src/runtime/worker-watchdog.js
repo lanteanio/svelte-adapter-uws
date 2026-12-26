@@ -111,7 +111,8 @@ export function resolveBootTimeout(raw, floorMs) {
  * heartbeats while its `init` hook runs (or wedges); until the handler graph is live
  * (`booted`), only liveness, terminate and shutdown may act - relay / tls-reload
  * must be buffered and replayed in arrival order, never dispatched into a half-built
- * graph. The shutdown waits for `init` itself, for a limited time. This returns which of those four actions a message maps to.
+ * graph. The shutdown waits for `init` itself, for a limited time. This returns which
+ * of those four actions a message maps to.
  *
  * @param {string} type  the message `type`
  * @param {boolean} booted  has `start()` resolved and the handler graph gone live

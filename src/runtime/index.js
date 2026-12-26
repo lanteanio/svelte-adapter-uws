@@ -1968,8 +1968,9 @@ if (is_primary) {
 		// that never acks) and never boot-kills it; a genuine wedge stops acking and
 		// the primary's boot-deadline watchdog escalates the slot. Until the handler
 		// graph is live (`booted`), ONLY heartbeat (liveness), terminate and the
-		// shutdown are actioned - relay and other control traffic is buffered and replayed in
-		// arrival order once boot completes, never dispatched into a half-built graph.
+		// shutdown are actioned - relay and other control traffic is buffered and
+		// replayed in arrival order once boot completes, never dispatched into a
+		// half-built graph.
 		let booted = false;
 		/** @type {any[]} */
 		const boot_backlog = [];
