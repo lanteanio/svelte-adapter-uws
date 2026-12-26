@@ -253,6 +253,13 @@ describe('the Node baseline is one pinned version', () => {
 	});
 });
 
+it('installs the test app before the leak lane builds it', () => {
+	const { steps } = parse(read('.github/workflows/leak-lane.yml')).jobs.lane;
+	const install = steps.findIndex(step => step['working-directory'] === 'test/fixture' && step.run === 'npm ci');
+	expect(install).toBeGreaterThan(-1);
+	expect(install).toBeLessThan(steps.findIndex(step => /vitest|test:leak/.test(step.run)));
+});
+
 it('installs and runs the same browser on pushes and each night', () => {
 	const workflow = parse(testWorkflow);
 	expect(workflow.on.push.branches).toEqual(expect.arrayContaining(['main', 'dev']));

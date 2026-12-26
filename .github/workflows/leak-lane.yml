@@ -56,6 +56,10 @@ jobs:
           node-version-file: '.nvmrc'
           cache: 'npm'
       - run: npm ci
+      # The rules test and the lane both build the test app.
+      - name: Install fixture dependencies
+        working-directory: test/fixture
+        run: npm ci
       # The rules first and separately. They run in milliseconds, and a lane
       # whose verdict logic is broken cannot be trusted to report on anything -
       # so it is better to learn that here than from a green window.
