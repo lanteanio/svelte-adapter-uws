@@ -815,6 +815,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `SIGTERM` and `SIGINT` stop a server whose `init` hook never finishes. It used to stay until
+  it was killed, a cluster until `SHUTDOWN_TIMEOUT`. Now `init` gets up to 5 seconds, then the
+  server stops with exit code 0 and leaves out the `shutdown` and `dispose` hooks. See
+  [a stop while `init` runs](./docs/environment.md#a-stop-while-init-runs), also for what `init`
+  can clean up itself.
 - A graceful stop waits for the rest of answers of up to 64 KiB too. A visitor on a
   slow line got them cut off, while larger ones arrived whole.
 - `http_requests_total` and `http_request_duration_seconds` count files, pages and
