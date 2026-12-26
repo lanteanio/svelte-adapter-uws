@@ -2799,7 +2799,9 @@ export interface WebSocketHandler<UserData = unknown> {
 	 * export function subscribe(ws, topic, { platform }) {
 	 *   const { role, userId } = ws.getUserData();
 	 *   if (!userId) return 'UNAUTHENTICATED';
-	 *   if (topic.startsWith('admin') && role !== 'admin') return 'FORBIDDEN';
+	 *   if (topic === `user:${userId}`) return true;
+	 *   if (topic === 'admin' && role === 'admin') return true;
+	 *   return 'FORBIDDEN'; // every topic this hook does not know
 	 * }
 	 * ```
 	 */

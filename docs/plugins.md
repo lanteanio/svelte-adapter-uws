@@ -627,7 +627,9 @@ For authorized joins, `subscribe` calls `join()` for regular topics (a second jo
 
 ```js
 export function subscribe(ws, topic, ctx) {
-  if (topic === "vip" && !ws.getUserData().isVip) return false;
+  // This hook decides about every topic, so refuse the ones it does not know.
+  const allowed = topic === "room" || (topic === "vip" && ws.getUserData().isVip);
+  if (!allowed) return false;
   return presence.hooks.subscribe(ws, topic, ctx);
 }
 
@@ -654,7 +656,7 @@ Presence options follow the [option rules](#option-rules): `binary` must be a bo
 
 #### Repeated joins
 
-Every join sends the whole roster to the client and tells every member, so `snapshotRateLimit` also paces the joins of `presence.hooks.subscribe`. They have a budget of their own with the same settings, and its burst is at least `maxTopicsPerConnection` (100), so a page or a reconnect joins all its topics at once. A client that leaves a topic and joins it again within 250 ms joins when that time is over: its subscription works at once, but the roster arrives and other members see it up to 250 ms later. Fields that `presenceUpdate` or `presence.update` sets in that time appear with the join, as many as one update may hold (`maxFieldsBytes`). When it leaves before that, nobody hears of the second join. A direct `presence.join()` is not paced, so a `subscribe` hook of your own should call `presence.hooks.subscribe(ws, topic, ctx)` instead.
+Every join sends the whole roster to the client and tells every member, so `snapshotRateLimit` also paces the joins of `presence.hooks.subscribe`. They have a budget of their own with the same settings, and its burst is at least `maxTopicsPerConnection` (100), so a page or a reconnect joins all its topics at once. A client that leaves a topic and joins it again within 250 ms joins when that time is over: its subscription works at once, but the roster arrives and other members see it up to 250 ms later. Fields that `presenceUpdate` or `presence.update` sets in that time appear with the join, as many as one update may hold (`maxFieldsBytes`). When it leaves before that, nobody hears of the second join. A direct `presence.join()` is not paced, so a `subscribe` hook of your own should refuse the topics it does not know and then call `presence.hooks.subscribe(ws, topic, ctx)`.
 
 #### Binary wire mode
 

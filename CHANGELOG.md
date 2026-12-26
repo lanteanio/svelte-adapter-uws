@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- The `subscribe` hooks printed in the guides and type comments refuse the topics they
+  do not know. Returning nothing admits, and the older examples for presence, seeding
+  and the game lane did that for every topic. If you copied one, return `false` at the
+  end. See [the hook](./docs/hooks.md#subscribe-acknowledgements).
 - A client that may write to a CRDT document could make the authority copy or build it
   again for a small update, which took up to seconds each time, and could store one that
   took minutes to open. The authority now applies every update to the document in memory

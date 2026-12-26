@@ -293,6 +293,7 @@ export interface PresenceTracker<Selected extends Record<string, any> = Record<s
 	 * @example
 	 * ```js
 	 * export function subscribe(ws, topic, { platform }) {
+	 *   if (topic !== 'room') return false; // a topic this hook does not know
 	 *   presence.join(ws, topic, platform);
 	 * }
 	 * ```

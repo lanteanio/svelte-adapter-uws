@@ -946,6 +946,7 @@ By default only your server code publishes to a topic. The **game lane** lets an
 ```js run
 // In your join RPC / subscribe gate, once the connection is authorized:
 export function subscribe(ws, topic, { platform }) {
+  if (topic !== ws.getUserData().room) return false; // not the room of this player
   platform.grantPublish(ws, topic); // the client may now publish to this room
 }
 ```
