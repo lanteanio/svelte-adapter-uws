@@ -35,8 +35,14 @@ function value(depth = 0) {
 	])();
 }
 
-/** What both readers make of one payload: the value, or undefined for a refusal. */
-function both(bytes) {
+/**
+ * What both readers make of one payload: the value, or undefined for a refusal.
+ * In a frame the payload starts behind the header, so it starts inside its buffer here too.
+ */
+function both(payload) {
+	const frame = new Uint8Array(payload.length + 3);
+	frame.set(payload, 3);
+	const bytes = frame.subarray(3);
 	let shared;
 	try { shared = decodeValueExact(bytes); } catch { shared = undefined; }
 	return [readPayload(bytes), shared];
@@ -101,6 +107,16 @@ describe('the value reader of the browser client', () => {
 });
 
 describe('the frame reader of the browser client', () => {
+	it.each([
+		['seq 0 in a frame with an epoch', [4, 1, 5, 0, 7, 9]],
+		['the flag for an omitted seq in a frame with an epoch', [4, 129, 5, 1, 7, 9]],
+		['an epoch above 32 bits', [4, 1, 5, 1, 128, 128, 128, 128, 16, 9]],
+		['another tag', [5, 1, 5, 1, 7, 9]]
+	])('refuses %s, like the shared one', (_, bytes) => {
+		expect(parseBinaryFrame(Uint8Array.from(bytes))).toBeNull();
+		expect(readFrame(Uint8Array.from(bytes).buffer)).toBeNull();
+	});
+
 	it('agrees with the shared one on both frame tags', () => {
 		let accepted = 0, refused = 0;
 		for (let i = 0; i < 4000; i++) {
