@@ -217,7 +217,7 @@ export function flushCoalescedFor(ws, callerEntry, callerUserData, callerKey) {
 	if (!pending) return;
 	// Any flush ends the wait, an empty one too: the value that met pressure may
 	// have been the last one, and the next sendCoalesced must flush at once.
-	pending.awaitingDrain = false;
+	pending.startFlush();
 	if (pending.size === 0) return;
 	assert(pending instanceof Map, 'coalesce.pending-type', null);
 	let aborted = false;

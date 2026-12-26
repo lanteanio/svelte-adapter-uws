@@ -106,10 +106,13 @@ export function recordAdmissionRefusal(posture, reason) {
  * once per sample.
  *
  * Escalation is fast, relaxation is slow (asymmetric dwell), damping brief
- * spikes around a threshold. Under a continuing upgrade flood with quiet base
- * pressure, siege short-circuit refusals do not feed fresh capacity rejects,
- * so the rolling reject rate decays into an elevated probe while configured
- * admission ceilings stay enforced, then re-escalates if the flood persists.
+ * spikes around a threshold. Capacity rejects raise siege and their absence ends
+ * it, whatever the base pressure says: a signal that stays, such as one
+ * connection with many topics, must not keep a worker with free places shut.
+ * Under a continuing upgrade flood, siege short-circuit refusals do not feed
+ * fresh capacity rejects, so the rolling reject rate decays into an elevated
+ * probe while configured admission ceilings stay enforced, then re-escalates
+ * if the flood persists.
  *
  * The reject accounting is deliberately minimal: a single decayed integer that
  * counts only real admission-capacity rejects (`maxConcurrent`, cursor lane,
@@ -240,10 +243,10 @@ export function createPosture(cfg) {
 			// climbing to siege.
 			const siegeThreshold = siegeRejectRate();
 			const overCapacity = freshRejects >= siegeThreshold;
-			// While siege is shedding upgrades, wait for the real gate's rolling
-			// rate to fall below its entry threshold and base pressure to clear.
-			// Elevated still needs a quiet window before returning to normal.
-			const calm = !active && (level === 'siege' ? rejectedPerSecond < siegeThreshold : freshRejects === 0);
+			// While siege is shedding upgrades, wait only for the real gate's
+			// rolling rate to fall below its entry threshold. Elevated also
+			// needs base pressure to clear before returning to normal.
+			const calm = level === 'siege' ? rejectedPerSecond < siegeThreshold : !active && freshRejects === 0;
 
 			activeRun = active ? activeRun + 1 : 0;
 			overCapRun = overCapacity ? overCapRun + 1 : 0;

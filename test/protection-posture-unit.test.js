@@ -226,7 +226,7 @@ describe('createPosture escalation and relaxation', () => {
 		expect(posture.level).toBe('normal');
 	});
 
-	it('starts the recovery dwell only below the rolling admission threshold, and resets it on base pressure', () => {
+	it('starts the recovery dwell only below the rolling admission threshold', () => {
 		const posture = createPosture({ admission: makeGate(), getThresholds });
 		tickActive(posture, 5, true);
 		tickWithCapacityRejects(posture, 10, 4);
@@ -237,11 +237,30 @@ describe('createPosture escalation and relaxation', () => {
 		expect(posture.rejectedPerSecond).toBeGreaterThanOrEqual(4);
 		tickActive(posture, 9, false);
 		expect(posture.level).toBe('siege');
-		posture.tick(snapshot(true));
-		tickActive(posture, 9, false);
-		expect(posture.level).toBe('siege');
 		posture.tick(snapshot(false));
 		expect(posture.level).toBe('elevated');
+	});
+
+	it('leaves siege under base pressure that never clears, and elevated only once it does', () => {
+		const posture = createPosture({ admission: makeGate(), getThresholds });
+		tickActive(posture, 5, true);
+		tickWithCapacityRejects(posture, 10, 4);
+		expect(posture.level).toBe('siege');
+
+		// The entry tail (7 -> 3) is below the threshold of 4 after one sample.
+		tickActive(posture, 9, true);
+		expect(posture.level).toBe('siege');
+		posture.tick(snapshot(true));
+		expect(posture.level).toBe('elevated');
+
+		tickActive(posture, 30, true);
+		expect(posture.level).toBe('elevated');
+		tickActive(posture, 9, false);
+		posture.tick(snapshot(true));
+		tickActive(posture, 9, false);
+		expect(posture.level).toBe('elevated');
+		posture.tick(snapshot(false));
+		expect(posture.level).toBe('normal');
 	});
 
 	it('holds siege across the EWMA decay tail before counting the ten calm recovery samples', () => {
@@ -282,7 +301,7 @@ describe('createPosture escalation and relaxation', () => {
 		expect(posture.level).toBe('elevated');
 	});
 
-	it('probes elevated after recovery dwell under a continuing flood and re-escalates to siege', () => {
+	it.each([false, true])('probes elevated after recovery dwell under a continuing flood and re-escalates to siege (base pressure: %s)', (pressure) => {
 		const transitions = [];
 		const posture = createPosture({
 			admission: makeGate(),
@@ -293,18 +312,18 @@ describe('createPosture escalation and relaxation', () => {
 		tickWithCapacityRejects(posture, 10, 4);
 		expect(posture.level).toBe('siege');
 
-		// While siege short-circuits upgrades without counting fresh capacity rejects
-		// and base pressure stays quiet, the rolling rate decays and probes elevated.
+		// Siege short-circuits upgrades without counting fresh capacity rejects, so
+		// the rolling rate decays and probes elevated.
 		for (let i = 0; i < 10; i++) {
 			for (let j = 0; j < 20; j++) recordAdmissionRefusal(posture, 'siege');
-			posture.tick(snapshot(false));
+			posture.tick(snapshot(pressure));
 		}
 		expect(posture.level).toBe('elevated');
 
 		// Continuing flood hits the real admission ceiling again and re-escalates.
 		for (let i = 0; i < 10; i++) {
 			for (let j = 0; j < 4; j++) recordAdmissionRefusal(posture, 'over_capacity');
-			posture.tick(snapshot(false));
+			posture.tick(snapshot(pressure));
 		}
 		expect(posture.level).toBe('siege');
 		expect(transitions).toEqual([

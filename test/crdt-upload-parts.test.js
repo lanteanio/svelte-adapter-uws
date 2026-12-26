@@ -363,6 +363,26 @@ function editBoard({ channel, cards, order, text, mine }, steps, seed = 7) {
 		expect(JSON.stringify(test.view)).toBe(old);
 	});
 
+	it.each([
+		['replaces the new text', ({ text }) => text.insert(0, 'n'.repeat(14_000)), ({ text }) => { text.delete(0, 14_000); text.insert(0, 'z'.repeat(6000)); }],
+		['deletes the new text', ({ text }) => text.insert(0, 'n'.repeat(14_000)), ({ text }) => text.delete(0, 14_000)],
+		['replaces the new value of a key', ({ cards }) => cards.set('page', new Y.Text('n'.repeat(14_000))), ({ cards }) => cards.set('page', 1)]
+	])('counts what the document held in between when a later edit %s', async (_name, first, second) => {
+		const test = await open({ limits: { maxUpdateBytes: 4000, maxDocumentBytes: 30_000 } });
+		for (let i = 0; i < 6; i++) test.text.insert(0, 'o'.repeat(3000));
+		await test.done();
+		// The first edit does not fit beside the 18,000 characters it deletes,
+		// although the document is small again after the others.
+		await test.offline(() => {
+			test.channel.transact(() => { test.text.delete(0, 18_000); first(test); });
+			test.channel.transact(() => second(test));
+			test.channel.transact(() => test.order.insert(0, ...Array(6).fill('e'.repeat(1000))));
+		});
+		await vi.waitFor(() => expect(test.refused.length).toBeGreaterThan(0), 4000);
+		expect(test.refused).toEqual(['UPDATE_TOO_LARGE']);
+		expect(test.view).toEqual({ cards: {}, order: [], text: 'o'.repeat(18_000) });
+	});
+
 	it('replaces a text of short pieces, and one after the other, when there is room', async () => {
 		const test = await open({ limits: { maxUpdateBytes: 4000, maxDocumentBytes: 30_000 } });
 		for (let i = 0; i < 200; i++) test.text.insert(0, 'o'.repeat(60));

@@ -129,6 +129,27 @@ export function drainCoalescedEntry(pending, key, value, send) {
  */
 export class CoalescedQueue extends Map {
 	awaitingDrain = false;
+	/** Stands before the oldest entry while evictions follow each other. @type {Iterator<any> | null} */
+	#oldest = null;
+
+	/**
+	 * Drop the entry that was queued first. New entries go to the end, so one
+	 * iterator finds every next one: a fresh iterator would walk again over each
+	 * entry that was dropped before.
+	 */
+	dropOldest() {
+		this.#oldest ??= this.keys();
+		this.delete(this.#oldest.next().value);
+	}
+
+	/**
+	 * A flush ends the wait. It also lets go of the iterator, which would keep
+	 * the tables that the map leaves behind as it grows and shrinks.
+	 */
+	startFlush() {
+		this.awaitingDrain = false;
+		this.#oldest = null;
+	}
 }
 
 // Only nested drains need a set; the ordinary synchronous call owns one slot.

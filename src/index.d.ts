@@ -876,6 +876,8 @@ export interface WebSocketOptions {
 	 * site shares one bucket. IPv4, IPv4-mapped addresses and ranges whose
 	 * /64 is shared by unrelated clients (NAT64, Teredo, link-local) keep the
 	 * full address.
+	 *
+	 * An upgrade refused for its `Origin` does not count.
 	 * @default 10
 	 */
 	upgradeRateLimit?: number;
@@ -996,7 +998,7 @@ export interface WebSocketOptions {
 	 *   event-loop tick. Once the budget is spent, the actual upgrade
 	 *   call is deferred via `setImmediate` so the loop is not starved
 	 *   by 10K synchronous handshakes from one I/O batch. Pre-upgrade
-	 *   work (rate limit check, origin check, hook dispatch) still runs
+	 *   work (origin check, rate limit check, hook dispatch) still runs
 	 *   in the original tick; only the hand-off to the C++ upgrade
 	 *   path is paced. Its deferred queue is finite and sheds overflow with
 	 *   `503 Service Unavailable`.
@@ -1203,14 +1205,15 @@ export interface WebSocketOptions {
 	 *   to damp brief spikes. `normal -> elevated` on sustained
 	 *   `pressure.active`; `elevated -> siege` when over-capacity upgrade
 	 *   rejects run at twice the ceiling's admit rate. Siege steps down to
-	 *   `elevated` after ten consecutive samples with no base pressure and a
-	 *   rolling admission-capacity rejection rate below that threshold.
+	 *   `elevated` after ten consecutive samples with a rolling
+	 *   admission-capacity rejection rate below that threshold, whatever
+	 *   `platform.pressure` reports. `elevated -> normal` takes ten samples
+	 *   with no base pressure and no such rejection.
 	 *   Refusals made solely by siege contribute only to the `siege` refusal
 	 *   metric without counting as fresh admission-capacity rejects, so under a
-	 *   continuing upgrade flood with quiet base pressure, `'auto'` probes
-	 *   `elevated` after each recovery dwell (where configured admission
-	 *   ceilings still enforce bounds) and re-escalates to `siege` if the flood
-	 *   continues.
+	 *   continuing upgrade flood, `'auto'` probes `elevated` after each
+	 *   recovery dwell (where configured admission ceilings still enforce
+	 *   bounds) and re-escalates to `siege` if the flood continues.
 	 * - `'elevated'` / `'siege'`: pin a level for incident response or testing.
 	 *
 	 * At `'elevated'` every refusal widens its `Retry-After` jitter. At
@@ -1251,8 +1254,8 @@ export interface WebSocketOptions {
 	 *   then header collection, which answers either `ambiguous_framing` (for
 	 *   a framing header sent empty or sent twice) or `duplicate_header` (for
 	 *   a repeated `Host`, `Origin`, `Authorization`, `Proxy-Authorization`,
-	 *   or `Content-Type`). Then `ip_rate_limit` (rate or per-address
-	 *   connection ceiling), `bad_origin`,
+	 *   or `Content-Type`). Then `bad_origin`, `ip_rate_limit` (rate or
+	 *   per-address connection ceiling),
 	 *   `deferred_overflow`, `auth_timeout`, `auth_rejected`, `hook_error`.
 	 *   One more reason, `auth_rate_limit`, is emitted on the
 	 *   `connect({ auth: true })` preflight POST rather than on an upgrade -

@@ -20,6 +20,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A client that may write to a CRDT document could keep a worker busy for seconds with
   edits to one map key, and again whenever the document was opened. That work now counts
   against the budget of the update. The value of the key does not change.
+- With `protection: 'auto'`, a worker takes new WebSockets again about ten
+  seconds after a rush of refused ones has ended. While a pressure signal stayed
+  on, such as one connection with many topics, it went on answering `503` to
+  everybody with places free. See
+  [protection](./docs/adapter-options.md#backpressure-and-connection-limits).
+- A page of another site can no longer use up the `upgradeRateLimit` of its
+  visitor's address. A WebSocket upgrade that is refused for its `Origin` gets
+  `403` and does not count. It used to, so your own page then got `429` for the
+  visitor and for everybody else behind that address.
 - A `nat64Prefix` that cannot be read, such as one without its length or with
   quotes around it, now refuses every URL and address with `invalid-nat64-prefix`
   in `svelte-adapter-uws/safe-url` and in webhook delivery. It was ignored, so
@@ -920,7 +929,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `platform.grantPublish` returns `false` and counts in `platform.closedWsAborts`
   when the connection has closed or is closing, as documented. It used to return
   `true` and bind the room to nobody.
-- An `open` or `message` hook that freezes, seals or locks `ws.getUserData()`
+- An `open` or `message` hook that freezes `ws.getUserData()`
   gets its connection closed with 1011 and an error that names the cause. It
   used to end the process when that connection closed. Shared topic ids are
   released in any case. See [the socket methods](./docs/hooks.md).
@@ -949,7 +958,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `X-Request-ID` and is reported as `runtime.ssr.failed`, like other failures.
 - The build error for a `staticHeaders` value with a character above U+00FF, such
   as the euro sign, names that character instead of control characters.
-- A route's response with a `Content-Range` header is no longer compressed,
+- A route's response with a `Content-Range` in bytes is no longer compressed,
   whatever its status, so the range still counts the bytes that are sent.
 - A WebSocket upgrade that arrives while the `shutdown` hook runs, or is still
   waiting for the `upgrade` hook then, now gets `503` with a varying
