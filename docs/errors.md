@@ -1374,10 +1374,10 @@ searchable log prefix is:
 
 - **Code/event:** `ws.posture-export.disabled`
 - **Message prefix:** `[ws] posture export disabled: `
-- **Cause:** The posture export socket could not listen on its configured path, or its socket failed later in its life; the line says which. A stale socket file is removed automatically before every listen attempt, so the listen shape means a permission denial (including a stale path the process could not remove), a missing parent directory, or a Windows named pipe already taken.
+- **Cause:** The posture export socket could not listen on its configured path, or its socket failed later in its life; the line says which. A failed listen means that another process is listening there, that something other than a socket is there, that the parent directory is missing or not writable, or, on Windows, that the pipe is taken. Nothing at the path is removed except a socket that no process serves any more.
 - **Consequence:** The worker keeps serving traffic, but nothing can read its live pressure posture over that socket: an external supervisor watching it sees a connection failure rather than a posture, and any shedding decision built on it stops updating. A failed listen never had readers to lose; a later socket error drops whichever readers were connected.
-- **Automatic recovery:** None. The export is not retried for the life of the worker.
-- **Next action:** Read the shape on the line. For a failed listen, fix the directory permissions, create the missing parent directory, or point the export at a free path, then restart the worker - removing a stale socket file by hand is not the repair, because the runtime already removes one before every listen. For a later socket error the export is down until restart; its consumers key on the 1 Hz cadence stopping either way.
+- **Automatic recovery:** A failed listen is tried again every two seconds without another line, so the export comes up as soon as the path is free, for example when the process that this one replaces has stopped. A later socket error is not retried for the life of the process.
+- **Next action:** Read the reason on the line. For a failed listen, point the export at a free path, move away what is there, stop the other process, or repair the directory; the export then comes up without a restart. After a later socket error, restart the process; its consumers key on the 1 Hz cadence stopping either way.
 - **Runtime help:** `docs/errors.md#adapter-err-posture-export-disabled`
 - **Runtime sources:** [src/runtime/utils/posture-export.js](../src/runtime/utils/posture-export.js)
 

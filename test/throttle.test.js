@@ -754,6 +754,122 @@ describe('throttle plugin', () => {
 		});
 	});
 
+	describe('publishes made from a publish, and one that throws', () => {
+		it('throttle: a publish to the same topic from inside its own send waits for the next tick', () => {
+			const sent = [];
+			const t = throttle(100);
+			const platform = {
+				publish(topic, event, data) {
+					sent.push(data);
+					if (data === 1 || data === 2) t.publish(platform, topic, event, data + 1);
+					return true;
+				}
+			};
+
+			t.publish(platform, 'room', 'tick', 1);
+			expect(sent).toEqual([1]);
+			vi.advanceTimersByTime(100);
+			expect(sent).toEqual([1, 2]);
+			vi.advanceTimersByTime(100);
+			expect(sent).toEqual([1, 2, 3]);
+			vi.advanceTimersByTime(200);
+			expect(vi.getTimerCount()).toBe(0);
+		});
+
+		it('throttle: flush(topic) throw does not wedge the topic', () => {
+			let shouldThrow = false;
+			const published = [];
+			const platform = {
+				publish(topic, event, data) {
+					if (shouldThrow) throw new Error('flush-one-boom');
+					published.push(data);
+					return true;
+				}
+			};
+			const t = throttle(100);
+
+			t.publish(platform, 'room', 'evt', 1);
+			t.publish(platform, 'room', 'evt', 2);
+			shouldThrow = true;
+			expect(() => t.flush('room')).toThrow('flush-one-boom');
+			expect(vi.getTimerCount()).toBe(0);
+
+			// Topic is clean and accepts a fresh leading-edge publish immediately.
+			shouldThrow = false;
+			t.publish(platform, 'room', 'evt', 3);
+			expect(published).toEqual([1, 3]);
+		});
+
+		it('throttle: re-entrant publish to incoming topic during eviction does not leak timers or double-fire leading edge', () => {
+			const published = [];
+			const t = throttle(100, { maxTopics: 1 });
+			const platform = {
+				publish(topic, event, data) {
+					published.push({ topic, data });
+					if (topic === 'a' && data === 'a-trailing') {
+						t.publish(platform, 'b', 'evt', 'b-reentrant');
+					}
+					return true;
+				}
+			};
+
+			t.publish(platform, 'a', 'evt', 'a-leading');
+			t.publish(platform, 'a', 'evt', 'a-trailing');
+			// Incoming 'b' evicts 'a' (flushing 'a-trailing'), which re-entrantly
+			// publishes 'b-reentrant' (leading edge for 'b'). Outer 'b-outer' must
+			// coalesce onto 'b's existing state rather than overwriting and leaking its timer.
+			t.publish(platform, 'b', 'evt', 'b-outer');
+
+			expect(published).toEqual([
+				{ topic: 'a', data: 'a-leading' },
+				{ topic: 'a', data: 'a-trailing' },
+				{ topic: 'b', data: 'b-reentrant' }
+			]);
+			expect(vi.getTimerCount()).toBe(1);
+
+			t.cancel('b');
+			expect(vi.getTimerCount()).toBe(0);
+			vi.advanceTimersByTime(500);
+			expect(published).toHaveLength(3);
+		});
+
+		it('debounce: re-entrant publish to incoming topic during eviction does not leak timers or publish after cancel', () => {
+			const published = [];
+			const d = debounce(100, { maxTopics: 1 });
+			const platform = {
+				publish(topic, event, data) {
+					published.push({ topic, data });
+					if (topic === 'a' && data === 'a1') {
+						d.publish(platform, 'b', 'evt', 'b-reentrant');
+					}
+					return true;
+				}
+			};
+
+			d.publish(platform, 'a', 'evt', 'a1');
+			d.publish(platform, 'b', 'evt', 'b-outer');
+			expect(published).toEqual([{ topic: 'a', data: 'a1' }]);
+			expect(vi.getTimerCount()).toBe(1);
+
+			// Cancel must clear the single live timer; no ghost publish may fire.
+			d.cancel('b');
+			expect(vi.getTimerCount()).toBe(0);
+			vi.advanceTimersByTime(500);
+			expect(published).toEqual([{ topic: 'a', data: 'a1' }]);
+
+			// Without cancel, outer 'b-outer' replaces 'b-reentrant' cleanly.
+			d.publish(platform, 'a', 'evt', 'a1');
+			d.publish(platform, 'b', 'evt', 'b-outer');
+			vi.advanceTimersByTime(100);
+			expect(published).toEqual([
+				{ topic: 'a', data: 'a1' },
+				{ topic: 'a', data: 'a1' },
+				{ topic: 'b', data: 'b-outer' }
+			]);
+			expect(vi.getTimerCount()).toBe(0);
+		});
+	});
+
 	describe('maxTopicLength cap', () => {
 		it('throws on invalid maxTopicLength', () => {
 			expect(() => throttle(100, { maxTopicLength: 0 })).toThrow('positive integer');

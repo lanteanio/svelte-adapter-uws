@@ -58,7 +58,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `subscribe` hook that calls `platform.checkSubscribe` for the topic it is
   deciding no longer runs itself until the server is out of memory or, without
   `await`, forever. The call answers `RATE_LIMITED` once 4096 are waiting on one
-  connection or 16384 started without a pause, until none waits. A hook that starts the check in a function of its own and does not await that function is not covered. The server
+  connection or 16384 started without a pause, until none waits. A hook
+  that starts the check in a function of its own and does not await that
+  function is not covered. The server
   [names the cause once](./docs/errors.md#adapter-err-subscribe-hook-loop), also
   for a hook that calls `platform.subscribe`.
 - Every way to publish now reaches exactly the connections that are on the
@@ -323,6 +325,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Update `svelte-adapter-uws-extensions` in the same step. Handing a platform
   from an older `bus.wrap()` to `bridge.activate()` fails at startup, because
   it does not carry the new member. The error names this update.
+- `persist.store` of `createCrdtAuthority` can reject with `retryAfterMs` when it
+  only has to wait, for example for a lease. The last edit of a visitor who left is
+  then written after that time instead of 10 seconds, and `persistNow()` waits for it,
+  so a server that stops does not lose it. See
+  [the CRDT docs](./docs/plugins.md#crdt-documents-replicas-sync-persistence).
 - `createCrdtAuthority` takes `maxUpdateStructs`, a limit for the items in a
   single client update. A larger one is refused with `UPDATE_TOO_COMPLEX`. Off
   by default.
@@ -787,6 +794,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `INTERNAL_ERROR`. It now runs once for the subscribe and once for the check.
 - The members of a group no longer keep an entry for a visitor who left while the
   `subscribe` hook still waited, or whose connection may hold no further topic.
+- `postureExport` no longer deletes a file or link that is already at its path. The
+  servers built with 0.6.0-next.87 to 0.6.0-next.99 did that at each start and stop; 0.5
+  has no such option. Only a socket that no process serves any more is replaced. When
+  another server listens there, the new one leaves it alone and takes the path over once
+  that server stops. See [adapter options](./docs/adapter-options.md).
+- The client no longer reconnects without a pause when `maxReconnectInterval` or the delay
+  a draining server asked for is above 24.8 days, the longest a browser timer can wait. It
+  now waits that long.
+- The canvas fallback of the cursor plugin no longer fills the cursor list again when the
+  `viewport` getter took the canvas down, and a cursor worker sends its first viewport at
+  once.
+- With no reconnect attempt left, `failure` keeps the reason of a server that has just
+  closed the connection, for example code 4401. When the network or the tab came back
+  before the close event, it said `EXHAUSTED` without a code.
+- `decodeBinary` of a smooth channel with cells is no longer called for the last entity of a
+  frame that has bytes left over. Such a frame was already dropped afterwards.
 - A replay buffer whose first row was sent before the publish threw no longer gives a later
   row the same epoch and number, when another row was published during that call. A client
   with the first row was told that it had everything. The same holds when the buffer
@@ -808,6 +831,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   other workers, so their subscribers there get the message.
 - Binary presence frames with bytes after the last roster are dropped, like those
   of the other plugins.
+- CRDT documents whose store keeps failing no longer fill the memory. A minute after the
+  last visitor left they take [a 128th of the heap limit](./docs/plugins.md#crdt-documents-replicas-sync-persistence)
+  at most, past that the largest are dropped and reported. They also no longer keep a
+  process alive that has nothing else to do. A store that never answers needs a timeout
+  of its own.
+- A CRDT document that is edited while its store hangs no longer queues a full copy for
+  each save, about 1 GB an hour for a document of 0.9 MB. Only the newest state waits.
+- `persistNow()` of `createCrdtAuthority` lists a topic in `dirty` while a newer write of
+  it is under way. It answered `ok: true` without the newest edits.
 - A smooth channel draws the others as late for a user who moves as for one who only
   watches: twice the interval between position updates. Acknowledgements of the user's own
   commands used to count as well and shortened the delay to 32 ms, which made the others
@@ -1186,6 +1218,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `cursor(topic, { canvas })` takes over changed options such as `hideSelf`,
   `smooth`, `maxAge` and `mainThreadFeed` on the next mount. They used to be
   ignored until the canvas element was replaced. It warns when it cannot.
+- With `CLUSTER_WORKERS`, cursor moves reach the viewers on every worker also when
+  somebody reports a visible part, or with `backpressure`. They used to reach only
+  those on the mover's own worker, and everybody else kept the old position.
+- Somebody who opens a page no longer sees a cursor jump back for a moment. The
+  first positions could be newer than the ones the server sent next.
 - With `viewport` or `backpressure`, a cursor plugin viewer no longer [keeps
   cursors where nobody is](./docs/plugins.md#cutting-cursor-volume-opt-in-reducers).
   It gets the first position of somebody who leaves its visible part, and after

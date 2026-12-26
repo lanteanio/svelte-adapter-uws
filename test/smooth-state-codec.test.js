@@ -1288,3 +1288,26 @@ it('matches the published schema 1 acknowledgement and cell payload vectors', as
 		] } }
 	]);
 });
+
+it.each([
+	['update', '050002'],
+	['update-batch', '0700010502'],
+	['ack', '030f010000']
+])('uses the last free slot and sends the other number as a literal in %s', (event, prefix) => {
+	const enc = new SmoothEncodeDict(() => 1, { maxEntries: 4 });
+	const dec = new SmoothDecodeDict({ maxEntries: 4 });
+	const payload = (data, id) => {
+		const entry = { key: 'a', data };
+		return event === 'ack' ? { id, t: 1, state: data } : event === 'update' ? entry : { updates: [entry] };
+	};
+	const initial = payload({ x: 2, y: -1, hp: 2 }, 1);
+	const next = payload({ vx: 1, z: 1 }, 2);
+	expect(decodeSmooth(encodeSmooth(event, initial, enc), dec, 1).data).toEqual(initial);
+	// Three streams are live. Opening two more before removing them
+	// would exceed the limit. A refusal must leave the baseline intact.
+	const excess = Buffer.from(prefix + '0200030276780000017a00030001017800020179010268701fc000000fe0000000', 'hex');
+	expect(decodeSmooth(excess, dec, 1)).toBeNull();
+	const frame = encodeSmooth(event, next, enc);
+	expect(Buffer.from(frame).toString('hex')).toBe(prefix + '010003027678010000017aa1030001017800020179010268701fc0000000');
+	expect(decodeSmooth(frame, dec, 1).data).toEqual(next);
+});

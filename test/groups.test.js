@@ -301,6 +301,27 @@ describe('groups plugin - server', () => {
 			group.close(platform);
 			expect(group.join(mockWs(), platform)).toBe(false);
 		});
+
+		it('refuses a member when onJoin itself filled the group', () => {
+			let group;
+			let filled = false;
+			const fullCalls = [];
+			group = createGroup('filling', {
+				maxMembers: 1,
+				onJoin: () => {
+					if (!filled) {
+						filled = true;
+						group.join(mockWs(), platform);
+					}
+				},
+				onFull: (_ws, r) => fullCalls.push(r)
+			});
+			const late = mockWs();
+			expect(group.join(late, platform)).toBe(false);
+			expect(group.count()).toBe(1);
+			expect(group.has(late)).toBe(false);
+			expect(fullCalls).toEqual(['member']);
+		});
 	});
 
 	describe('leave', () => {
@@ -379,6 +400,7 @@ describe('groups plugin - server', () => {
 
 			expect(() => group.publish(platform, 'note', { count: 1n }, 'admin')).toThrow(TypeError);
 			expect(() => group.publish(platform, 42, {}, 'admin')).toThrow('event must be a string');
+			expect(() => group.publish(platform, 'no"te', {}, 'admin')).toThrow('contains invalid cha');
 			expect(() => group.publish({ publish() {} }, 'note', {}, 'admin')).toThrow('platform.send must be a function');
 		});
 
