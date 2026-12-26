@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fork } from 'node:child_process';
@@ -21,12 +22,12 @@ const MB = 1024 * 1024;
 const openssl = findOpenssl();
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
-const files = { memory: randomBytes(4 * MB), disk: randomBytes(21 * MB) };
+const files = { memory: randomBytes(4 * MB), disk: randomBytes(21 * MB), part: randomBytes(60 * 1024) };
 let dir;
 
 async function startServer(client) {
 	const port = await freePort();
-	const env = { ...process.env, ORIGIN: `${client === https ? 'https' : 'http'}://127.0.0.1:${port}` };
+	const env = { ...process.env, ADDRESS_HEADER: 'x-forwarded-for', ORIGIN: `${client === https ? 'https' : 'http'}://127.0.0.1:${port}` };
 	if (client === https) Object.assign(env, { SSL_CERT: path.join(dir, 'loopback.crt'), SSL_KEY: path.join(dir, 'loopback.key') });
 	const child = fork(fileURLToPath(new URL('./helpers/static-backpressure-child.js', import.meta.url)), [path.join(dir, 'static'), String(port)], {
 		execArgv: ['--expose-gc'], stdio: ['ignore', 'ignore', 'inherit', 'ipc'], env
@@ -37,6 +38,7 @@ async function startServer(client) {
 	});
 	return {
 		child,
+		port,
 		ask: (op, options) => new Promise((resolve) => { child.once('message', resolve); child.send({ id: 1, op, ...options }); }),
 		/** GET a path. `read` gets the response as it starts and may pause it. */
 		get: (target, read = () => {}, headers = {}) => new Promise((resolve, reject) => {
@@ -149,6 +151,43 @@ describe.runIf(hasUWS && process.platform === 'linux')('slow clients', () => {
 			await ask('time');
 			expect((await get('/test.txt')).complete).toBe(true);
 		}));
+	}, 60000);
+
+	// One client that does not read asks until an answer has to wait. The stop
+	// comes then, and the client reads after it.
+	it.concurrent.each([
+		['a file', 'GET /large-static/part'],
+		['a page', 'GET /'],
+		// The body names the target twice.
+		['an answer of the authenticate hook', 'POST /__ws/auth?' + 'x'.repeat(3000)]
+	])('get the rest of an answer after a stop has begun: %s', async (_name, target) => {
+		const { child, ask, port } = await startServer(http);
+		const stopped = new Promise((resolve) => child.once('exit', resolve));
+		try {
+			const socket = net.connect(port, '127.0.0.1');
+			await new Promise((resolve) => socket.once('connect', resolve));
+			socket.pause();
+			let asked = 0;
+			for (; asked < 5000; asked++) {
+				socket.write(`${target} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nX-Requested-With: XMLHttpRequest\r\nX-Auth-Echo: 1\r\nX-Forwarded-For: 10.1.${asked >> 8}.${asked & 255}\r\n\r\n`);
+				let seen;
+				do seen = await ask('inflight'); while (seen.requests === asked);
+				// A page takes a moment to render. One that is still open later waits for the socket.
+				for (let i = 0; seen.responses > 0 && i < 50; i++) { await delay(10); seen = await ask('inflight'); }
+				if (seen.responses > 0) break;
+			}
+			expect(asked).toBeLessThan(5000);
+			child.send({ op: 'stop', drain: true });
+			let text = '';
+			socket.setEncoding('latin1').on('data', (chunk) => { text += chunk; }).resume();
+			await new Promise((resolve) => socket.once('close', resolve));
+			const answers = text.split(/(?=HTTP\/1\.1 \d{3})/);
+			expect(answers).toHaveLength(asked + 1);
+			for (const answer of answers) {
+				const [head, body] = answer.split(/\r\n\r\n(.*)/s);
+				expect(body.length).toBe(Number(/content-length: (\d+)/i.exec(head)[1]));
+			}
+		} finally { child.kill('SIGKILL'); await stopped; }
 	}, 60000);
 
 	// Over TLS the write offset stands still until a whole chunk is out.

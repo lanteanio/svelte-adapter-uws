@@ -718,9 +718,10 @@ export function buildAccessibleCapacityRefusalPage() {
  * @param {{ cork(fn: () => void): void, writeStatus(status: string): unknown, writeHeader(name: string, value: string): unknown, end(body: string): unknown }} res
  * @param {{ body: string, lang: string | null, headers: Array<[string, string]>, varyAcceptLanguage: boolean }} page
  * @param {string} [status]
+ * @param {(body: string) => void} [end]
  * @returns {void}
  */
-export function sendWaitingRoomPage(res, page, status = '200 OK') {
+export function sendWaitingRoomPage(res, page, status = '200 OK', end = (body) => { res.end(body); }) {
 	res.cork(() => {
 		res.writeStatus(status);
 		res.writeHeader('content-type', 'text/html; charset=utf-8');
@@ -728,7 +729,7 @@ export function sendWaitingRoomPage(res, page, status = '200 OK') {
 		if (page.lang) res.writeHeader('content-language', page.lang);
 		if (page.varyAcceptLanguage) res.writeHeader('vary', 'Accept-Language');
 		for (const [name, value] of page.headers) res.writeHeader(name, value);
-		res.end(page.body);
+		end(page.body);
 	});
 }
 

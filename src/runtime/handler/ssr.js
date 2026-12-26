@@ -1293,12 +1293,15 @@ function writeHeaders(res, response, weakenEtag = false, addVaryAcceptEncoding =
 	return coded ? null : length;
 }
 
-// A complete body past this size that the socket does not take at once stays
-// in its own buffer while the socket drains: each tryEnd writes from the
+// A complete body that the socket does not take at once waits outside the
+// native buffer while the socket drains: each tryEnd writes from the
 // connection's offset into it. res.end() would copy the unsent remainder into
-// a per-connection native buffer, one copy per slow reader of a body the
-// application may share between requests. An answer that closes the
-// connection keeps res.end(), which is the only call that can carry the close.
+// a per-connection native buffer and report the response as finished, so every
+// further request of the connection would add its answer to it. An answer that
+// closes the connection keeps res.end(), the only call that can carry the close.
+// A body past this size waits in the application's own buffer, which it may
+// share between requests. A smaller one is copied when it has to wait, so the
+// application may use its buffer again as soon as it has returned the answer.
 const SSR_BACKPRESSURE_THRESHOLD = 64 * 1024;
 
 /**
@@ -1860,12 +1863,11 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 				state.responseStarted = true;
 				// A body that differs from the length its response declares is
 				// framed by that length, as a streamed one is (see FramedBody).
-				// A large body that keeps the connection goes out by tryEnd, which
-				// writes what the socket takes now and leaves the rest in `body`,
-				// not in a per-connection native copy (see endBoundedBody).
+				// A body that keeps the connection goes out by tryEnd, which writes
+				// what the socket takes now and leaves the rest to endBoundedBody.
 				/** @type {true | false | Promise<boolean>} */
 				let opened = true;
-				if (close !== false || body.byteLength <= SSR_BACKPRESSURE_THRESHOLD) {
+				if (close !== false) {
 					res.cork(() => {
 						const isEncoded = encoding !== '';
 						const length = writeHeaders(res, response, isEncoded, isEncoded, shared);
@@ -1887,7 +1889,7 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 						opened = framed.push(body, true);
 					});
 				} else if (!startBoundedBody(res, response, body, encoding, shared) && !state.aborted) {
-					await endBoundedBody(res, body, state);
+					await endBoundedBody(res, body.byteLength <= SSR_BACKPRESSURE_THRESHOLD ? new Uint8Array(body) : body, state);
 				}
 				if (framed !== null) {
 					// The finish path below ends or closes it, as for a stream.

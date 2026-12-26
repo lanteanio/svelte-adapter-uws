@@ -1234,8 +1234,9 @@ export interface WebSocketOptions {
 	 * - `http_requests_total{method,outcome}` - completed HTTP requests
 	 *   (counter), with a bounded verb and success/client-error/server-error/
 	 *   aborted outcome.
-	 * - `http_request_duration_seconds{method,outcome}` - HTTP completion
-	 *   duration (histogram with explicit fractional-second buckets).
+	 * - `http_request_duration_seconds{method,outcome}` - time until an answer
+	 *   is ready and handed to the socket, for a streamed one until its last
+	 *   piece is out (histogram with explicit fractional-second buckets).
 	 * - `upgrade_admitted_total` - upgrades accepted (counter).
 	 * - `upgrade_rejected_total{reason}` - upgrades rejected before open
 	 *   (counter). Reasons, roughly in the order the upgrade path can reach

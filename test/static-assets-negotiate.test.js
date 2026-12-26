@@ -76,6 +76,7 @@ function recorder() {
 		writeStatus(/** @type {string} */ status) { rec.status = status; return res; },
 		writeHeader(/** @type {string} */ key, /** @type {string} */ value) { rec.headers.push([key, value]); return res; },
 		end(/** @type {Buffer | undefined} */ body) { rec.body = body === undefined ? null : Buffer.from(body); return res; },
+		tryEnd(/** @type {Buffer} */ body) { rec.body = Buffer.from(body); return [true, true]; },
 		endWithoutBody(/** @type {number} */ length) { rec.bodyLength = length; return res; }
 	};
 	rec.res = res;

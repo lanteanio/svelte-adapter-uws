@@ -381,33 +381,36 @@ character Rollup will not put in a file name.
 uWS answers pipelined HTTP/1.1 requests only while each response is completed
 before the next request on the connection is parsed. If a route is still awaiting
 its first response bytes, parsing the next request closes the connection without
-answering either request. If a large static response has already written a prefix
-and is waiting for socket capacity, that close can truncate the first body and
-leave the next request unanswered.
+answering either request. If a response has already written a prefix and is
+waiting for socket capacity, that close can truncate its body and leave the next
+request unanswered.
 
-Large static responses deliberately retain one shared cache buffer and resume
-with `tryEnd` rather than copying the entire unsent body into a native buffer for
-every slow reader. This bounds retained memory even with many paused clients;
-HTTP/1.1 pipelining does not override that memory bound. The parser closes before
-JavaScript receives the later request, so the adapter cannot queue it. Clients
-should send one outstanding request per connection; a client that pipelines must
-detect incomplete bodies and retry eligible idempotent requests on a new
-connection, including a truncated first request. node:http, and therefore
-`vite dev`, queues pipelined requests instead. `test/http-pipelining-real.test.js`
-pins synchronous responses, waiting routes, and the Linux large-static case;
-`test/static-backpressure-real.test.js` pins bounded memory and complete delivery
-for slow clients without pipelining, and `test/slow-client-real.test.js` the
+An answer with a body goes out by `tryEnd`, whatever its size: what the socket
+does not take is written as it drains, and the response stays open until all of
+it is out. `end()` would copy the rest into a native buffer of the connection
+that has no limit, and report the response as finished. A static file waits in
+the shared cache. So does an SSR body over 64 KiB, the single chunk of an endpoint
+that serves a buffer it holds: the unsent part stays in that buffer. A smaller SSR
+body is copied once when it has to wait. HTTP/1.1 pipelining does not override
+that memory bound. The parser closes before JavaScript receives the later request,
+so the adapter cannot queue it. Clients should send one outstanding request per
+connection; a client that pipelines must detect incomplete bodies and retry
+eligible idempotent requests on a new connection, including a truncated first
+request. node:http, and therefore `vite dev`, queues pipelined requests instead.
+
+Two kinds of answers still end with the native call. One that closes the connection
+behind an unread request body needs `end()`, the only call that carries the
+close. Answers without a body (HEAD, 204, 304, redirects) and short fixed texts
+have nothing that could wait outside the native buffer. A `Response` built from a
+buffer is copied once per request by the Fetch layer itself; the per-connection
+saving is for a body stream that hands over the application's own buffer.
+
+`test/http-pipelining-real.test.js` pins synchronous responses, waiting routes, and
+the Linux large-static case. `test/unread-answers-real.test.js` pins the bound for
+small files, pages and the authenticate answer, `test/static-backpressure-real.test.js`
+bounded memory and complete delivery for slow clients without pipelining, and
+`test/slow-client-real.test.js` the
 [time limit](./tuning.md#connection-management-uws-defaults) for every response.
-
-A complete SSR body over 64 KiB, the single chunk of an endpoint that serves a
-buffer it holds, takes the same `tryEnd` path when its answer keeps the
-connection: the unsent part stays in that buffer and the request stays in
-flight until the body is out or the client is gone, so the pipelining position
-above applies to it as well. An answer that closes the connection behind an
-unread request body is written with `end()`, the only call that carries the
-close, and so copies its unsent remainder. A `Response` built from a buffer is
-copied once per request by the Fetch layer itself; the per-connection saving is
-for a body stream that hands over the application's own buffer.
 `test/ssr-large-body-backpressure-real.test.js` pins complete delivery to paused
 readers on the credentialed, POST and declared-length anonymous lanes, and on
 Linux the release of an abandoned request and bounded memory for eight paused

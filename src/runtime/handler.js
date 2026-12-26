@@ -39,7 +39,7 @@ import { DIVERGENCE_TOPIC_LIMIT, summarizeTopicSequences } from './divergence-di
 import { createConsistencyAuditor } from './auditor.js';
 import { buildConnectionAuditSnapshot } from './audit-snapshot.js';
 import { structuralResourceProbes, createResourceGrowthAuditor } from './leak-probes.js';
-import { trackHttp, onHttpAborted, METHODS, send400, send413, send500, endText, endBodyless, bodylessCanClose, sendHandshakeRefusal, assertResponseStatus, declaresBody, refuseRequest, refuseHeaders, scanFraming, sendFramingRefusal, settleEscapedRequest } from './handler/http-helpers.js';
+import { trackHttp, onHttpAborted, endBody, METHODS, send400, send413, send500, endText, endBodyless, bodylessCanClose, sendHandshakeRefusal, assertResponseStatus, declaresBody, refuseRequest, refuseHeaders, scanFraming, sendFramingRefusal, settleEscapedRequest } from './handler/http-helpers.js';
 import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readUwsHandshake, readUwsUpgradeRequest } from './utils/ws-handshake.js';
 import { invalidRequestTarget } from './utils/request-target.js';
 import { acquireState, releaseState, openRequestSignal, closeRequestSignal } from './handler/state-pool.js';
@@ -452,6 +452,9 @@ const guardFraming = (handler, checkTarget) => (res, req) => {
 	}
 	handler(res, req);
 };
+
+/** @param {import('uWebSockets.js').HttpResponse} res */
+const endPage = (res) => (/** @type {string} */ body) => endBody(res, Buffer.from(body));
 
 const route = (method, ...args) => {
 	// Ahead of the metric wrapper, so a refusal is counted like any other
@@ -1907,7 +1910,10 @@ if (WS_ENABLED) {
 							}
 							for (const c of nominated?.has('set-cookie') ? [] : result.headers.getSetCookie()) res.writeHeader('set-cookie', responseHeaderBytes(c));
 							for (const c of cookies._serialize()) res.writeHeader('set-cookie', c);
-							if (buf) res.end(buf, close);
+							if (buf) {
+								if (close) res.end(buf, true);
+								else endBody(res, buf);
+							}
 							// Bodyless: what a 204 or 304 may say about its length is
 							// endBodyless's rule; `end()` would write a zero.
 							else endBodyless(res, result.status, responseContentLength(result.headers), false, close);
@@ -2048,7 +2054,7 @@ if (WS_ENABLED) {
 				currentQueueDepth(),
 				createWaitingRoomRequest(req)
 			);
-			sendWaitingRoomPage(res, page);
+			sendWaitingRoomPage(res, page, undefined, endPage(res));
 		});
 	}
 
@@ -4252,7 +4258,7 @@ if (WS_ENABLED) {
 			sendWaitingRoomPage(res, WAITING_ROOM.renderResponse(
 				undefined,
 				createWaitingRoomRequest(req)
-			));
+			), undefined, endPage(res));
 			return;
 		}
 		// Both capacity refusals below, the accessible page and the plain one.
@@ -4264,7 +4270,7 @@ if (WS_ENABLED) {
 				dir: 'ltr',
 				headers: [['retry-after', String(navigationRetryAfter())]],
 				varyAcceptLanguage: false
-			}, '503 Service Unavailable');
+			}, '503 Service Unavailable', endPage(res));
 			return;
 		}
 		const retryAfter = navigationRetryAfter();

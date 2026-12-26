@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Files, pages and endpoint answers of up to 64 KiB wait for the socket, as larger ones
+  do. What a visitor has not read yet used to be kept for the connection without a limit.
+  A client that sends further requests on the same connection and does not read the
+  answers in front of them is now disconnected. Browsers and proxies do not do that; a
+  client of your own should wait for each answer. Answers without a body still have
+  no such limit. See [HTTP pipelining](./docs/architecture.md#http-pipelining).
 - A client that may write to a CRDT document could make the authority copy or build it
   again for a small update, which took up to seconds each time, and could store one that
   took minutes to open. The authority now applies every update to the document in memory
@@ -768,6 +774,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A graceful stop waits for the rest of answers of up to 64 KiB too. A visitor on a
+  slow line got them cut off, while larger ones arrived whole.
+- `http_requests_total` and `http_request_duration_seconds` count files, pages and
+  endpoint answers over 64 KiB and streams with a `Content-Length`. Only the ones a
+  visitor broke off were counted, so error shares read too high.
 - A page that unsubscribes from a topic no longer ends a join that the server made with
   `ws.subscribe(topic)`. Without a `subscribe` hook the page got no events of that topic
   any more until it connected again. End it with `ws.unsubscribe` or `platform.unsubscribe`,

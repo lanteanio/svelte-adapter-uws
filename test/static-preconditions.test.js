@@ -46,6 +46,7 @@ function recorder() {
 		writeStatus(s) { rec.status = s; return res; },
 		writeHeader(k, v) { rec.headers.push([k, v]); return res; },
 		end(b) { rec.body = b === undefined ? null : Buffer.from(b); return res; },
+		tryEnd(b) { rec.body = Buffer.from(b); return [true, true]; },
 		endWithoutBody(n) { rec.bodyLength = n; return res; }
 	};
 	rec.res = res;
