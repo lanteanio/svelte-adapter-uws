@@ -43,7 +43,7 @@ import { readSubscribeHooks, hasAuthorizingSubscribeHook, wireSubscribeArmed, ca
 import { containFilterRejection } from './runtime/utils/callback-result.js';
 import { noteRefusedSubscribe, noticeOpenSubscribe, noticeUngrantedSubscribe, noticeUnheldSnapshot } from './runtime/utils/open-subscribe-notice.js';
 import { noticeSubscribeLoop } from './runtime/utils/subscribe-loop-notice.js';
-import { openSharedRecords, reportsClosed, beginPendingSubscribe, runningServerGrants, pendingSubscribeTotal, beginSubscribeCheck, endSubscribeCheck, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, joinedByServer, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, landPendingSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, leaveDirect, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, requiresObserverMembership, isSubscriptionSettled, observableSubscriptions, subscribedTopics, isSettledSubscriptionRegistry, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP, leaveAsPage, askHookAlone } from './runtime/utils/ws-symbols.js';
+import { openSharedRecords, reportsClosed, beginPendingSubscribe, runningServerGrants, pendingSubscribeTotal, beginSubscribeCheck, endSubscribeCheck, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, joinedByServer, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, landPendingSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, answerEarlyRequests, isPendingSubscribeCancelled, releaseDerivedSubscriptions, leaveDirect, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, requiresObserverMembership, isSubscriptionSettled, observableSubscriptions, subscribedTopics, isSettledSubscriptionRegistry, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_SYNC_TOPIC_EPOCH, WS_RELEASE_MEMBERSHIP, leaveAsPage, askHookAlone } from './runtime/utils/ws-symbols.js';
 import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, ingressRefusedFrame, WIRE_INGRESS_CAP } from './runtime/handler/ingress.js';
 import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe } from './runtime/handler/liveness.js';
 import { registerGameIngress, relayClientGame, GAME_FANOUT_CAP, GAME_FANOUT_SCHEMA_VERSION, gameRoomUsesJson, markGameRoomJson, gameAnnouncementReceipt, gameDeliveryReceipt, hasGameFanoutRecipient, encodeGameCompact, prepareGamePublish } from './runtime/handler/game-ingress.js';
@@ -894,6 +894,7 @@ export async function createTestServer(input = {}) {
 
 	/** @param {any} ws @param {string} topic @param {number | string | null} ref */
 	function sendSubscribedT(ws, topic, ref) {
+		try { answerEarlyRequests(ws.getUserData(), topic); } catch { /* the socket has closed */ }
 		if (ref === null) return CONTROL_DELIVERED_T;
 		// Mirror the production handler: carry the topic's current generation
 		// on the ack, read from the per-connection platform's topicEpoch so a

@@ -417,8 +417,12 @@ export function runningServerGrants(ws, topics, refused) {
  * Serve a client's snapshot request, after a server grant that is still running
  * for the topic. For message frames only: a subscribe hook that waited for the
  * grant it decides would never end.
+ *
+ * With `tap`, a request that `serve` refuses with FORBIDDEN is served again, once,
+ * when the connection's own subscribe to the topic goes through: a page of 0.5 asks
+ * first and subscribes afterwards.
  * @template T
- * @param {any} ws @param {string} topic @param {() => T | Promise<T>} serve
+ * @param {any} ws @param {string} topic @param {(again: boolean) => T | Promise<T>} serve
  * @param {string} [tap] - the topic `serve` subscribes the socket to; an unsubscribe of it ends the wait too
  * @returns {Promise<T | undefined>} undefined, without a call of `serve`, once the socket has closed or left `tap`
  */
@@ -431,7 +435,58 @@ export async function afterServerGrant(ws, topic, serve, tap) {
 		else if (!(await pendingSubscribe(ws, tap, () => grant.then(() => true))).live) return undefined;
 		if (isSubscriptionSettled(ws)) return undefined;
 	}
-	return serve();
+	const ud = ws.getUserData();
+	// A client of 0.6 says so in its first frame and asks again by itself.
+	if (!tap?.endsWith(topic) || ud[WS_CAPS]?.has('hello.ok:1') || !(ud[WS_SUBSCRIPTIONS] instanceof Set)) return serve(false);
+	return serveEarly(ud, tap, tap.slice(0, tap.length - topic.length), serve);
+}
+
+// Shared by the application and runtime copies: the snapshot requests of a connection
+// that run or were refused before its subscribe, by the topic they subscribe to.
+// `prefixes` holds what these topics put in front of the page's topic.
+const EARLY_REQUESTS = /* @__PURE__ */ Symbol.for('adapter-uws.early-snapshot-requests');
+
+/**
+ * @param {any} ud @param {string} tap @param {string} prefix @param {(again: boolean) => any} serve
+ */
+async function serveEarly(ud, tap, prefix, serve) {
+	const early = ud[WS_SUBSCRIPTIONS][EARLY_REQUESTS] ??= Object.assign(new Map(), { prefixes: new Set() });
+	if (early.size >= MAX_PENDING_SUBSCRIBES_PER_CONNECTION && !early.has(tap)) return serve(false);
+	const request = { serve, running: true, landed: false };
+	early.prefixes.add(prefix);
+	early.set(tap, request);
+	let answer;
+	try {
+		answer = await serve(false);
+	} catch (err) {
+		if (early.get(tap) === request) early.delete(tap);
+		throw err;
+	}
+	request.running = false;
+	// Gone when the page has left the tap, replaced when it asked anew.
+	if (early.get(tap) !== request || (answer === 'FORBIDDEN' && !request.landed)) return answer;
+	early.delete(tap);
+	return answer === 'FORBIDDEN' ? serve(true) : answer;
+}
+
+/**
+ * The connection's subscribe to `topic` is confirmed: serve the snapshot requests
+ * that came before it. The next turn does, because the caller is in the middle of
+ * its answers.
+ * @param {any} ud @param {string} topic
+ */
+export function answerEarlyRequests(ud, topic) {
+	const early = ud[WS_SUBSCRIPTIONS]?.[EARLY_REQUESTS];
+	if (early === undefined || early.size === 0) return;
+	for (const prefix of early.prefixes) {
+		const request = early.get(prefix + topic);
+		if (request === undefined) continue;
+		if (request.running) request.landed = true;
+		else {
+			early.delete(prefix + topic);
+			Promise.resolve(true).then(request.serve).catch(() => {});
+		}
+	}
 }
 
 /**
@@ -874,6 +929,7 @@ function closeEnrolment(ws, ud, topic, token, allowed, granted) {
  */
 export function tombstonePendingSubscribe(ud, topic) {
 	if (watched !== null && watched.topic === topic && watched.ud === ud) watched.left = true;
+	ud[WS_SUBSCRIPTIONS]?.[EARLY_REQUESTS]?.delete(topic);
 	const pending = ud[WS_PENDING_SUBSCRIBES];
 	if (!pending) return false;
 	const entry = pending.get(topic);
@@ -1412,6 +1468,7 @@ export function accountClosedLogicalSubscriptions(subscriptions) {
 	if (state === REGISTRY_SETTLED) return 0;
 	const count = subscriptions.size;
 	states.set(subscriptions, REGISTRY_SETTLED);
+	/** @type {any} */ (subscriptions)[EARLY_REQUESTS]?.clear();
 	// Released per topic rather than as one summed delta, so the sink's
 	// per-topic subscriber counts settle with the total. One cold call per
 	// held membership, on the close path only. Run before removal listeners so

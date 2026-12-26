@@ -1903,7 +1903,10 @@ export function createPresence(options = {}) {
 					}
 				}
 				if (env && env.type === 'presence-snapshot' && typeof env.topic === 'string') {
-					afterServerGrant(ws, env.topic, () => observe(ws, env.topic, platform, true), TOPIC_PREFIX + env.topic).catch(() => {});
+					afterServerGrant(ws, env.topic, (again) => {
+						if (again) snapshots?.refund(ws);
+						return observe(ws, env.topic, platform, true);
+					}, TOPIC_PREFIX + env.topic).catch(() => {});
 					return true;
 				}
 				if (env && env.type === 'presence-update' && typeof env.topic === 'string' && env.fields && typeof env.fields === 'object') {

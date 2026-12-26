@@ -171,6 +171,11 @@ export function createSnapshotRateLimit(label, option, second, minBurst = 1) {
 			const bucket = sockets.get(ws);
 			if (bucket?.topics.delete(topic) && bucket.waiting?.has(topic)) schedule(bucket, deadlineNow(), 0);
 		},
+		/** A refused request is served after all: it counts once. */
+		refund(ws) {
+			const bucket = sockets.get(ws);
+			if (bucket) bucket.tokens = Math.min(burst, bucket.tokens + 1);
+		},
 		close(ws) {
 			cancel(sockets.get(ws));
 			sockets.delete(ws);

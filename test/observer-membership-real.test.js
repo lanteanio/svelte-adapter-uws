@@ -4,6 +4,7 @@ import * as handler from './fixture/src/hooks.ws.observer-membership.js';
 import * as client from '../src/client.js';
 import { cursor } from '../src/plugins/cursor/client.js';
 import { presence } from '../src/plugins/presence/client.js';
+import { afterServerGrant } from '../src/subscriptions.js';
 
 const surfaces = [
 	['built runtime', hasUWS, async () => {
@@ -60,6 +61,67 @@ for (const [name, enabled, start] of surfaces) {
 			} finally {
 				member.close();
 				observer.close();
+			}
+		});
+
+		// The order of a page of 0.5: the lists first, then the subscribe.
+		const early = (client, topic, hello) => {
+			if (hello) client.send(hello);
+			client.send({ type: 'presence-snapshot', topic });
+			client.send({ type: 'cursor-snapshot', topic });
+			if (!hello) client.send({ type: 'hello', caps: ['batch'] });
+		};
+		const lists = (client, topic) => client.frames.map((raw) => JSON.parse(raw))
+			.filter((f) => (f.topic === '__cursor:' + topic && f.event === 'catalog') || (f.topic === '__presence:' + topic && f.event === 'state'))
+			.map((f) => f.topic).sort();
+		const taps = async (client, topic) => {
+			client.send({ type: 'read-presence-tap', topic, ref: topic });
+			const presenceTap = (await client.waitFor((f) => f?.event === 'presence-tap' && f.data.ref === topic, 4000)).parsed.data.tap;
+			client.send({ type: 'read-tap', topic });
+			return [presenceTap, (await client.waitFor((f) => f?.event === 'cursor-tap', 4000)).parsed.data.held];
+		};
+
+		it.each([
+			['answers lists asked for before the subscribe, once it has gone through', undefined, false, 1],
+			['leaves a client that asks again itself to do so', { type: 'hello', wireRevision: 1, caps: ['batch', 'hello.ok:1'] }, false, 0],
+			['drops the lists that the page has given back', undefined, true, 0]
+		])('%s', async (label, hello, givesBack, answers) => {
+			const topic = 'presence-reconnect-early-' + answers + givesBack;
+			const client = await connectRealClient(server.url + '?id=early');
+			try {
+				early(client, topic, hello);
+				if (givesBack) for (const prefix of ['__presence:', '__cursor:']) client.send({ type: 'unsubscribe', topic: prefix + topic });
+				client.send({ type: 'subscribe-batch', topics: [topic], ref: 1 });
+				expect(await client.waitFor((f) => f?.event === 'presence-base-pending' && f.data.topic === topic, 4000)).toBeTruthy();
+				expect(lists(client, topic)).toEqual([]);
+				client.send({ type: 'allow-presence-base' });
+				expect(await client.waitFor((f) => f?.type === 'subscribed' && f.topic === topic, 4000)).toBeTruthy();
+				expect(await taps(client, topic)).toEqual([answers === 1, answers === 1]);
+				expect(lists(client, topic)).toEqual(answers ? ['__cursor:' + topic, '__presence:' + topic] : []);
+				// Once: a second subscribe brings nothing.
+				client.send({ type: 'subscribe', topic, ref: 2 });
+				await expect.poll(() => client.frames.filter((raw) => raw.includes('"presence-base-pending"')).length, { timeout: 4000 }).toBe(2);
+				client.send({ type: 'allow-presence-base' });
+				expect(await client.waitFor((f) => f?.type === 'subscribed' && f.ref === 2, 4000)).toBeTruthy();
+				await taps(client, topic);
+				expect(lists(client, topic)).toHaveLength(answers * 2);
+			} finally {
+				client.close();
+			}
+		});
+
+		it('sends no lists for a topic that the hook refuses or nobody subscribes to', async () => {
+			const client = await connectRealClient(server.url + '?id=refused');
+			try {
+				for (const topic of ['refused-room', 'never-room']) early(client, topic);
+				client.send({ type: 'subscribe', topic: 'refused-room', ref: 1 });
+				expect(await client.waitFor((f) => f?.type === 'subscribe-denied' && f.ref === 1, 4000)).toBeTruthy();
+				for (const topic of ['refused-room', 'never-room']) {
+					expect(await taps(client, topic)).toEqual([false, false]);
+					expect(lists(client, topic)).toEqual([]);
+				}
+			} finally {
+				client.close();
 			}
 		});
 
@@ -156,3 +218,37 @@ for (const [name, enabled, start] of surfaces) {
 		}, 15_000);
 	});
 }
+
+it.runIf(hasUWS)('serves a request of a plugin of your own again when the subscribe goes through while it is being refused', async () => {
+	const { createTestServer } = await import('../src/testing.js');
+	const calls = [];
+	let answer;
+	const server = await createTestServer({
+		handler: {
+			subscribe() {},
+			message(ws, { data }) {
+				const { type, topic } = JSON.parse(Buffer.from(data).toString());
+				if (type === 'answer') answer('FORBIDDEN');
+				if (type === 'list') afterServerGrant(ws, topic, (again) => {
+					calls.push(again);
+					return again || new Promise((resolve) => { answer = resolve; });
+				}, '__own-list:' + topic);
+			}
+		}
+	});
+	const client = await connectRealClient(server.wsUrl);
+	try {
+		client.send({ type: 'list', topic: 'room' });
+		client.send({ type: 'subscribe', topic: 'room', ref: 1 });
+		expect(await client.waitFor((f) => f?.type === 'subscribed' && f.ref === 1, 4000)).toBeTruthy();
+		expect(calls).toEqual([false]);
+		client.send({ type: 'answer' });
+		await expect.poll(() => calls, { timeout: 4000 }).toEqual([false, true]);
+		client.send({ type: 'subscribe', topic: 'room', ref: 2 });
+		expect(await client.waitFor((f) => f?.type === 'subscribed' && f.ref === 2, 4000)).toBeTruthy();
+		expect(calls).toEqual([false, true]);
+	} finally {
+		client.close();
+		await server.close();
+	}
+});

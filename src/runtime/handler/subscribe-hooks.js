@@ -3,7 +3,7 @@ import { setTimer } from '../runtime.js';
 import { isNativeError } from 'node:util/types';
 import { wsModule } from '../ws-handler-bridge.js';
 import { WS_COALESCED, WS_PLATFORM, assert, drainCoalesced, drainCoalescedEntry, hasMatchingPrefixSubscribeGate, isSubscriptionSettled, runPrefixSubscribeGate, supersededCoalesced, topicEpochValue } from '../utils.js';
-import { joinedByServer } from '../utils/ws-symbols.js';
+import { answerEarlyRequests, joinedByServer } from '../utils/ws-symbols.js';
 import { hasAuthorizingSubscribeHook, readSubscribeHooks } from '../utils/subscribe-policy.js';
 import { ALLOW_NON_ASCII_TOPICS } from './config.js';
 import { counters, wsConnections } from './state.js';
@@ -116,6 +116,7 @@ function resolveSubscribedEpoch(ws, topic) {
 }
 
 export function sendSubscribed(ws, topic, ref) {
+	try { answerEarlyRequests(ws.getUserData(), topic); } catch { /* the socket has closed */ }
 	if (ref === null) return CONTROL_DELIVERED;
 	const epoch = resolveSubscribedEpoch(ws, topic);
 	return sendControl(ws, JSON.stringify({ type: 'subscribed', topic, ref, epoch }));
