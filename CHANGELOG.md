@@ -20,6 +20,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A client that may write to a CRDT document could keep a worker busy for seconds with
   edits to one map key, and again whenever the document was opened. That work now counts
   against the budget of the update. The value of the key does not change.
+- With `protection: 'auto'`, a worker takes new WebSockets again about ten
+  seconds after a rush of refused ones has ended. While a pressure signal stayed
+  on, such as one connection with many topics, it went on answering `503` to
+  everybody with places free. See
+  [protection](./docs/adapter-options.md#backpressure-and-connection-limits).
+- A page of another site can no longer use up the `upgradeRateLimit` of its
+  visitor's address. A WebSocket upgrade that is refused for its `Origin` gets
+  `403` and does not count. It used to, so your own page then got `429` for the
+  visitor and for everybody else behind that address.
 - A `nat64Prefix` that cannot be read, such as one without its length or with
   quotes around it, now refuses every URL and address with `invalid-nat64-prefix`
   in `svelte-adapter-uws/safe-url` and in webhook delivery. It was ignored, so

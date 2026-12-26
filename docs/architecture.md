@@ -242,11 +242,13 @@ even when the memberships belong to one client. Clipping each contribution at
 50 would prevent the mean from reaching 50 unless every connection reached
 that count, masking concentrated membership load.
 
-The same uncapped mean reduces newly issued flow-control lease windows above
-25 subscriptions per connection, including windows granted to other clients
-on the worker. With `protection: 'auto'`, five consecutive active pressure
-samples move a normal worker to elevated posture. The subscription signal can
-therefore affect other clients' grants and admission posture; it is deliberately
+Newly issued flow-control lease windows shrink above a mean of 25 subscriptions
+per connection, including windows granted to other clients on the worker. In
+that mean one connection counts for at most 100, so a single heavy client
+narrows mainly its own window. With `protection: 'auto'`, five consecutive
+active pressure samples move a normal worker to elevated posture, which refuses
+nobody. The subscription signal neither starts siege nor prolongs it. It can
+therefore affect other clients' grants and their retry delay; it is deliberately
 a worker-wide response to shared cost.
 
 Operators can change `websocket.pressure.subscriberRatio`, or set it to `false`
