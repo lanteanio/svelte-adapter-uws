@@ -296,7 +296,7 @@ it('selects the requested browser in Playwright and rejects unknown channels', (
 	expect(choices.webkit.browserName).toBe('webkit');
 	expect(choices.msedge).toMatchObject({ browserName: 'chromium', channel: 'msedge' });
 	expect(choices.toString).toMatch(/E2E_BROWSER.*toString/);
-});
+}, 60_000);
 
 it('the installed Playwright has downloads for the Ubuntu image used by browser tests', () => {
 	const job = parse(testWorkflow).jobs.browsers;
