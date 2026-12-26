@@ -1,4 +1,5 @@
 import { runClosingHook, whenAborted } from '../utils/closing-hook.js';
+import { reportInitHookError } from '../utils/hook-failure-diagnostic.js';
 import { takeWaitingConnections } from '../utils/accept-queue.js';
 import { createConnectionCeiling, peerKey } from '../utils/connection-ceiling.js';
 import { countOpenFds, readFdLimits, LOW_FD_SOFT_LIMIT } from '../utils/fd-limit.js';
@@ -522,6 +523,10 @@ export function beginDrain() {
 
 let upgradesRefused = false;
 
+// The `shutdown` and `dispose` hooks undo what `init` set up, so they run only
+// once it is through. An app without `init`, or never started, has both run.
+let closingHooksDue = true;
+
 /**
  * Whether WebSocket upgrades are refused because the app's `shutdown` hook has
  * started. Draining alone does not refuse them: until the balancer has noticed,
@@ -548,7 +553,8 @@ export function refusesUpgrades() {
  * Listen failure logs and exits the process (preserves prior behavior).
  * Init-hook failure rejects the promise - boot is loud or nothing; the
  * caller decides whether to abort or recover. A rejected init leaves the
- * instance `starting`, so readiness never turns green for it.
+ * instance `starting`, so readiness never turns green for it. Once the instance
+ * is draining, a rejection is reported and only ends the wait for `init`.
  *
  * @param {string} host
  * @param {number} port
@@ -610,8 +616,18 @@ export async function start(host, port, opts) {
 	// identically to every worker; null in single-process mode and when no
 	// primaryInit is configured.
 	if (WS_ENABLED && typeof wsModule.init === 'function') {
-		await wsModule.init({ platform, workerData: workerData?.app ?? null });
+		closingHooksDue = false;
+		try {
+			await wsModule.init({ platform, workerData: workerData?.app ?? null });
+			// Too late when `shutdown()` has already gone on without it.
+			closingHooksDue = !upgradesRefused;
+		} catch (error) {
+			if (lifecycle_state === 'starting') throw error;
+			reportInitHookError(threadId, error);
+		}
 	}
+	// The instance was told to stop meanwhile: nothing to announce or to warm.
+	if (lifecycle_state !== 'starting') return boundPort;
 	if (WS_ENABLED) {
 		const notices = workerData?.startupNotices;
 		noticeOpenSubscribe({
@@ -646,8 +662,8 @@ export async function start(host, port, opts) {
 	}
 
 	// Readiness commits here, and only from `starting`: a shutdown that raced
-	// boot (a SIGTERM during a slow init) already moved this instance on, and
-	// must not be pulled back into rotation by its own init finishing.
+	// the warmup already moved this instance on, and must not be pulled back
+	// into rotation by its own boot finishing.
 	if (lifecycle_state === 'starting') {
 		setLifecycleState('ready');
 		if (doListen) {
@@ -667,7 +683,8 @@ export async function start(host, port, opts) {
  * Order of operations:
  *   1. Enter the draining state (readiness 503) if the caller has not already
  *      done so before its load-balancer delay.
- *   2. Fire the user's `hooks.ws.shutdown` hook (if any) so app-level code
+ *   2. Fire the user's `hooks.ws.shutdown` hook (if any, and not while `init`
+ *      is unfinished: there is nothing complete to undo) so app-level code
  *      can flush cron state, last metrics, external bridge teardown, etc.
  *      Async hooks are awaited, but only until `ctx.signal` aborts - with no
  *      budget configured there is no signal and the await is unbounded. A hook that
@@ -712,7 +729,11 @@ export async function shutdown(ctx) {
 	};
 	// A hook that never settles (an await on a dependency that is already gone)
 	// no longer holds the listen socket once the budget is spent.
-	if (WS_ENABLED) {
+	if (!closingHooksDue) {
+		emitLifecycleEvent('runtime.init.unfinished', 'The server stops before init has finished. The shutdown and dispose hooks do not run.',
+			{ threadId },
+			() => console.log(`[svelte-adapter-uws] ${threadId ? `[worker ${threadId}] ` : ''}init has not finished, so the shutdown and dispose hooks do not run.`));
+	} else if (WS_ENABLED) {
 		await runClosingHook(wsModule, 'shutdown', ctx?.dispose && typeof wsModule.dispose === 'function'
 			? { ...hookContext, deferDispose: true }
 			: hookContext);
@@ -783,7 +804,7 @@ export async function shutdown(ctx) {
  * @param {{ reason: string, signal: AbortSignal | null, deadline: number | null }} ctx
  */
 export async function dispose(ctx) {
-	if (WS_ENABLED) await runClosingHook(wsModule, 'dispose', { platform, ...ctx });
+	if (WS_ENABLED && closingHooksDue) await runClosingHook(wsModule, 'dispose', { platform, ...ctx });
 }
 
 let appClosed = false;

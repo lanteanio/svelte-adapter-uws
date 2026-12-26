@@ -109,9 +109,10 @@ export function resolveBootTimeout(raw, floorMs) {
  * The worker's boot-time gate for an inbound primary control message. The worker
  * registers its message handler BEFORE `await start()` so it answers liveness
  * heartbeats while its `init` hook runs (or wedges); until the handler graph is live
- * (`booted`), only liveness and terminate may act - relay / shutdown / tls-reload
+ * (`booted`), only liveness, terminate and shutdown may act - relay / tls-reload
  * must be buffered and replayed in arrival order, never dispatched into a half-built
- * graph. This returns which of those four actions a message maps to.
+ * graph. The shutdown waits for `init` itself, for a limited time. This returns which
+ * of those four actions a message maps to.
  *
  * @param {string} type  the message `type`
  * @param {boolean} booted  has `start()` resolved and the handler graph gone live
@@ -120,7 +121,7 @@ export function resolveBootTimeout(raw, floorMs) {
 export function routeWorkerMessage(type, booted) {
 	if (type === 'heartbeat') return 'ack';
 	if (type === 'terminate') return 'terminate';
-	return booted ? 'dispatch' : 'buffer';
+	return booted || type === 'shutdown' ? 'dispatch' : 'buffer';
 }
 
 /**

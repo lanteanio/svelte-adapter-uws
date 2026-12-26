@@ -587,7 +587,7 @@ WebSocket debug lines and legacy console warnings and errors remain separate.
 | Routes | `runtime.websocket.auth-registered`, `runtime.websocket.registered`, `runtime.websocket.client-path`, `runtime.admin.registered` |
 | Serving | `runtime.listen.bound`, `runtime.warmup.done`, `runtime.ready` |
 | TLS | `tls.watch.started`, `tls.reload.served`, `tls.reload.recovered`, `tls.primary.watch-started`, `tls.primary.recovered` |
-| Shutdown | `runtime.shutdown.started`, `runtime.draining`, `runtime.shutdown.waiting`, `runtime.shutdown.unbounded`, `runtime.shutdown.complete` |
+| Shutdown | `runtime.shutdown.started`, `runtime.draining`, `runtime.shutdown.waiting`, `runtime.shutdown.unbounded`, `runtime.init.unfinished`, `runtime.shutdown.complete` |
 | Cluster | `cluster.starting`, `cluster.worker.registered`, `cluster.worker.listening`, `cluster.compute.ready`, `cluster.worker.restarting`, `cluster.acceptor.bound`, `cluster.acceptor.paused` |
 | Cluster shutdown | `cluster.boot.cancelled`, `cluster.boot.shutdown-pending`, `cluster.shutdown.started`, `cluster.draining`, `cluster.shutdown.waiting`, `cluster.shutdown.unbounded` |
 

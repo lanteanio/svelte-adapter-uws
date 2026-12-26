@@ -128,10 +128,15 @@ describe('routeWorkerMessage - the worker boot-time control gate', () => {
 		expect(routeWorkerMessage('terminate', true)).toBe('terminate');
 	});
 
-	it('buffers relay / shutdown / tls-reload while still booting, dispatches them once booted', () => {
-		for (const type of ['publish', 'publish-batched', 'shutdown', 'tls-reload']) {
+	it('buffers relay / tls-reload while still booting, dispatches them once booted', () => {
+		for (const type of ['publish', 'publish-batched', 'tls-reload']) {
 			expect(routeWorkerMessage(type, false)).toBe('buffer');
 			expect(routeWorkerMessage(type, true)).toBe('dispatch');
 		}
+	});
+
+	it('dispatches a shutdown whether or not boot has completed: an init may never settle', () => {
+		expect(routeWorkerMessage('shutdown', false)).toBe('dispatch');
+		expect(routeWorkerMessage('shutdown', true)).toBe('dispatch');
 	});
 });

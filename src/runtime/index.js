@@ -64,6 +64,12 @@ const port_raw = env('PORT', '3000');
 // within half of it.
 const WORKER_EXIT_GRACE_MS = 5000;
 
+// How long a shutdown waits for an `init` that is still running. Long enough for
+// one that is nearly through, short enough that a supervisor which kills after 10
+// seconds never has to. At most half of SHUTDOWN_TIMEOUT, so that the requests
+// and the cleanup keep the rest.
+const INIT_STOP_WAIT_MS = 5000;
+
 /**
  * The registered refusal lines keep their searchable prefix, which names the
  * setting unprefixed; under an envPrefix this tail names the variable the
@@ -1572,7 +1578,7 @@ if (is_primary) {
 	// here directly (the same instance the handler graph above loaded) because
 	// entering the draining state and closing the sockets are two separate acts
 	// at two separate moments - see the drain-before-delay ordering below.
-	const { beginDrain, abortInFlightRequests } = await import('./handler/lifecycle.js');
+	const { beginDrain, isDraining, abortInFlightRequests } = await import('./handler/lifecycle.js');
 	const { closeRelayRingWriter } = await import('./handler/relay.js');
 
 	// A boot-time signal or a primary drain message can precede shutdown.
@@ -1719,6 +1725,11 @@ if (is_primary) {
 	// declared ahead of both branches rather than after them.
 	let shutting_down = false;
 
+	// Settles once `start()` is through and the relay traffic it held back is
+	// delivered. Never when `init` never settles.
+	/** @type {PromiseWithResolvers<void>} */
+	const { promise: boot, resolve: bootEnded } = Promise.withResolvers();
+
 	// Node stores a timer delay in a signed 32-bit int and silently rearms
 	// anything larger to 1ms, so this is the longest "never" a timer can express.
 	const MAX_TIMER_MS = 2147483647;
@@ -1860,6 +1871,13 @@ if (is_primary) {
 		let drained = false;
 		let cleaned = false;
 		try {
+			// A stop during `init` lets it finish, so that the hooks below can undo
+			// its work, but only for a limited time: it may wait for something that
+			// never comes. Without a budget nothing is cut off, `init` neither.
+			await (bounded
+				? Promise.race([boot, new Promise((resolve) => setTimer(resolve, Math.min(INIT_STOP_WAIT_MS, budget_ms / 2)))])
+				: boot);
+
 			// Step 3: the hooks.ws `shutdown` hook flushes app state (last metrics,
 			// cron drain, external bridge teardown), then the listen socket closes and
 			// WebSocket clients get their 1001. The hook is bounded inside shutdown()
@@ -1918,31 +1936,14 @@ if (is_primary) {
 		// and nothing in the log to say it happened. The window is as long as a
 		// user's warmup takes.
 		//
-		// A signal that arrives mid-boot is LATCHED rather than dispatched: running
-		// the drain against a half-built handler graph is the other way to lose the
-		// same requests. The latch is spent once `start()` has resolved, so the
-		// shutdown always runs against a complete server.
-		// Readiness leaves the rotation on the signal itself, and only the teardown
-		// waits for boot - the same split the worker branch makes when it actions a
-		// primary `drain` ahead of its boot gate but buffers `shutdown` behind it.
-		// Deferring the drain too would keep readiness answering 200 for the whole
-		// warmup while the process is already condemned, so a balancer would keep
-		// routing to it until the orchestrator's patience ran out and SIGKILL took
-		// the requests with it. The lifecycle module holds this line from its side:
-		// a boot that finishes after the drain must not pull the instance back into
+		// A signal that arrives mid-boot starts the shutdown at once: readiness
+		// leaves the rotation and the load-balancer delay runs. The teardown waits
+		// for `init`, so that it meets a complete server, but no longer than
+		// INIT_STOP_WAIT_MS. The lifecycle module holds the line from its side: a
+		// boot that finishes after the drain must not pull the instance back into
 		// rotation.
-		/** @type {'SIGINT' | 'SIGTERM' | null} */
-		let boot_signal = null;
-		let booted = false;
-		/** @param {'SIGINT' | 'SIGTERM'} reason */
-		const onSignal = (reason) => {
-			if (booted) { graceful_shutdown(reason); return; }
-			if (boot_signal) { exitWorkerClean(1); return; }
-			boot_signal = reason;
-			reportDrain(() => console.log('[svelte-adapter-uws] Readiness now reports NOT ready (draining); still accepting.'));
-		};
-		process.on('SIGTERM', () => onSignal('SIGTERM'));
-		process.on('SIGINT', () => onSignal('SIGINT'));
+		process.on('SIGTERM', () => graceful_shutdown('SIGTERM'));
+		process.on('SIGINT', () => graceful_shutdown('SIGINT'));
 
 		// Single-process mode (no clustering). Awaiting `start()` lets the
 		// hooks.ws `init` hook run to completion (cron registration, warmup
@@ -1950,13 +1951,12 @@ if (is_primary) {
 		// surfaces as an unhandled promise rejection and crashes the
 		// process - which is the right behavior for boot failure.
 		await start(host, port);
-		booted = true;
+		bootEnded();
 		// An instance that took a signal mid-boot is already draining and about to
 		// exit, so it never announces itself READY - telling the supervisor it came
 		// up, one tick before it goes down, is how a rolling deploy convinces itself
 		// the new instance is healthy.
-		if (boot_signal) graceful_shutdown(boot_signal);
-		else sdReadyOnce();
+		if (!shutting_down) sdReadyOnce();
 	} else {
 		// Worker thread startup depends on role, then clustering mode.
 		const role = workerData?.role ?? 'io';
@@ -1967,9 +1967,10 @@ if (is_primary) {
 		// keeps acking, so the primary tells it apart from a wedge (a blocked loop
 		// that never acks) and never boot-kills it; a genuine wedge stops acking and
 		// the primary's boot-deadline watchdog escalates the slot. Until the handler
-		// graph is live (`booted`), ONLY heartbeat (liveness) and terminate are
-		// actioned - relay and other control traffic is buffered and replayed in
-		// arrival order once boot completes, never dispatched into a half-built graph.
+		// graph is live (`booted`), ONLY heartbeat (liveness), terminate and the
+		// shutdown are actioned - relay and other control traffic is buffered and
+		// replayed in arrival order once boot completes, never dispatched into a
+		// half-built graph.
 		let booted = false;
 		/** @type {any[]} */
 		const boot_backlog = [];
@@ -2068,8 +2069,8 @@ if (is_primary) {
 			} else if (action === 'dispatch') {
 				dispatchControl(msg);
 			} else {
-				// buffer: handler graph not built yet - hold relay / shutdown /
-				// tls-reload until boot completes, then replay in arrival order.
+				// buffer: handler graph not built yet - hold relay / tls-reload
+				// until boot completes, then replay in arrival order.
 				boot_backlog.push(msg);
 			}
 		});
@@ -2080,7 +2081,7 @@ if (is_primary) {
 			// bind a listen socket, so a latency-critical tick pays no connection-I/O
 			// jitter. `ready` is posted once init resolves, in any cluster mode.
 			await start(host, port, { listen: false });
-			parentPort.postMessage({ type: 'ready', role });
+			if (!isDraining()) parentPort.postMessage({ type: 'ready', role });
 		} else if (workerData?.mode === 'reuseport') {
 			// Reuseport: each worker listens on the shared port directly.
 			// The kernel distributes incoming connections via SO_REUSEPORT.
@@ -2088,7 +2089,7 @@ if (is_primary) {
 			// the hook resolves so the primary's worker-ready bookkeeping
 			// matches actual readiness.
 			await start(host, port);
-			parentPort.postMessage({ type: 'ready', role });
+			if (!isDraining()) parentPort.postMessage({ type: 'ready', role });
 		} else {
 			// Acceptor: fire the app's `init` hook (listen:false - the primary's
 			// acceptor owns the listen socket and distributes connections to this
@@ -2103,9 +2104,9 @@ if (is_primary) {
 			// Its sockets are counted so a leaving worker can wait for the last.
 			trackAppSockets();
 			await start(host, port, { listen: false, serves: true });
-			// A worker that started leaving during boot (its warmup still ran to
-			// the end) never registers: its App is closed or closing.
-			if (!workerExiting) parentPort.postMessage({ type: 'descriptor', descriptor: getDescriptor() });
+			// A worker that was told to stop during boot never registers: it would
+			// be handed connections on its way out, or its App is already closing.
+			if (!workerExiting && !isDraining()) parentPort.postMessage({ type: 'descriptor', descriptor: getDescriptor() });
 		}
 
 		// Handler graph is live: drain any relay / control traffic that arrived
@@ -2113,6 +2114,7 @@ if (is_primary) {
 		booted = true;
 		for (const msg of boot_backlog) dispatchControl(msg);
 		boot_backlog.length = 0;
+		bootEnded();
 
 		// Shared-memory relay rings (when the primary enabled them): outbound
 		// relays ride the up ring (see handler/relay.js), and inbound frames -

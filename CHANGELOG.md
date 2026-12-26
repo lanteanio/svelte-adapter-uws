@@ -831,6 +831,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `undefined` in it.
 - A cursor tracker with `viewport` or `backpressure` that is no longer used leaves nothing
   behind. Without `CLUSTER_WORKERS` each one left a small entry until the process ended.
+- `SIGTERM` and `SIGINT` stop a server while the `init` hook of `hooks.ws` never finishes. It used
+  to stay until it was killed, a cluster until `SHUTDOWN_TIMEOUT`. Now `init` gets up to 5 seconds,
+  then the server stops with exit code 0 and leaves out the `shutdown` and `dispose` hooks. A
+  migration in `init` can ask for more time. See
+  [a stop while `init` runs](./docs/environment.md#a-stop-while-init-runs).
 - A graceful stop waits for the rest of answers of up to 64 KiB too. A visitor on a
   slow line got them cut off, while larger ones arrived whole.
 - `http_requests_total` and `http_request_duration_seconds` count files, pages and
