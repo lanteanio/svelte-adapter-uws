@@ -65,7 +65,7 @@ import { MAX_PROJECTION_DEPTH, exceedsDepth } from '../_shared/sensitive.js';
 import { monotonicNow, wallEpoch, randomBytes as runtimeRandomBytes, setTimer, clearTimer } from '../../runtime/runtime.js';
 import { detachName } from '../../runtime/utils/topic.js';
 import { createFixedDelayQueue, createDeadlineQueue } from '../../runtime/utils/timing-wheel.js';
-import { workerRelay } from '../../runtime/utils/worker-relay.js';
+import { addReceiver, workerRelay } from '../../runtime/utils/worker-relay.js';
 import { readPluginOptions, assertBooleanOption, assertTimerCeiling } from '../_shared/options.js';
 import { createSnapshotRateLimit, SNAPSHOT_RATE_LIMIT_KEYS } from '../_shared/snapshot-rate-limit.js';
 
@@ -1241,7 +1241,7 @@ export function createCursor(options = {}) {
 		receiver.key = limit + ++workerRelay.made;
 		// Also without connections: a viewer that platform.subscribe put on the
 		// channel is not known here.
-		workerRelay.receivers.add(new WeakRef(receiver));
+		addReceiver(receiver);
 	}
 
 	/** Send positions to one viewer: one as `update`, several as `bulk`, none as nothing. */

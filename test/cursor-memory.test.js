@@ -46,3 +46,22 @@ it.each([
 ])('lets a young collection free the sent positions of %s', (_, movers, options, limit) => {
 	expect(flushes(movers, options)).toBeLessThan(limit);
 }, 40000);
+
+it.each(['viewport', 'backpressure'])('leaves nothing behind of a dropped tracker with %s, without another worker', (option) => {
+	const script = `
+const { createCursor } = await import(${JSON.stringify(new URL('../src/plugins/cursor/server.js', import.meta.url).href)});
+const { workerRelay } = await import(${JSON.stringify(new URL('../src/runtime/utils/worker-relay.js', import.meta.url).href)});
+const kept = createCursor({ ${option}: true });
+for (let i = 0; i < 500; i++) createCursor({ ${option}: true }).clear();
+const made = workerRelay.receivers.size;
+const end = performance.now() + 10000;
+while (workerRelay.receivers.size > 1 && performance.now() < end) { await new Promise((resolve) => setTimeout(resolve, 5)); global.gc(); }
+kept.clear();
+console.log(JSON.stringify([made, workerRelay.receivers.size]));
+process.exit(0);
+`;
+	const output = execFileSync(process.execPath, ['--expose-gc', '--input-type=module', '--eval', script], {
+		encoding: 'utf8', timeout: 30000, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true
+	});
+	expect(JSON.parse(output)).toEqual([501, 1]);
+}, 40000);

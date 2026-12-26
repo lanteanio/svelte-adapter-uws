@@ -164,6 +164,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of the application made with `createPinnedLookup`. The lookup now calls back
   after it has returned, as `dns.lookup` does, so code that calls it directly
   has to wait for the callback.
+- **BREAKING** `deliverWebhook` sends nothing when `maxRedirects` or a value of `retry` is
+  no usable number, and the error names the option. It used the default instead, so
+  `maxRedirects: '0'` followed redirects and `attempts: '1'` sent three requests. Text
+  that is a number now counts as one, see [the options](./docs/adapter-options.md#sending-a-webhook-deliverwebhook-and-the-delivery-controls).
+- **BREAKING** `createPinnedLookup` allows private addresses only with `allowPrivate: true`,
+  and `validateRedirectHop` a downgrade to `http:` only with `allowDowngrade: true`. Any
+  other value that is not empty did the same, also the text `'false'`.
 - `deliverWebhook` closes the response as soon as its status line arrives.
   It used to drain the unused body in the background after the delivery had
   settled, so a receiver that trickled its body kept sockets open beyond any
@@ -407,6 +414,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The server logs once per process that a connection has reached `maxTopicsPerConnection`
+  (100) of the presence plugin. It gets the messages of further topics, but nobody sees it
+  in their rosters, and 0.5 had no such limit. See
+  [the default changes](./docs/migrations/0.5-to-0.6.md#default-changes).
 - A client update that would take a CRDT document within a few hundred bytes of
   `maxDocumentBytes` can be refused with `DOCUMENT_TOO_LARGE`. These bytes are left to
   what another instance accepted at the same moment. `documentBytes` in a result of
@@ -815,6 +826,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `crud()` no longer loses rows when its starting data has an empty slot, `null` or
+  `undefined` in it.
+- A cursor tracker with `viewport` or `backpressure` that is no longer used leaves nothing
+  behind. Without `CLUSTER_WORKERS` each one left a small entry until the process ended.
 - A graceful stop waits for the rest of answers of up to 64 KiB too. A visitor on a
   slow line got them cut off, while larger ones arrived whole.
 - `http_requests_total` and `http_request_duration_seconds` count files, pages and

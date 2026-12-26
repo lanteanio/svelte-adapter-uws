@@ -1377,7 +1377,7 @@ export function createPinnedLookup(addresses, options) {
 		}
 	}
 
-	const allowPrivate = Boolean(options && options.allowPrivate);
+	const allowPrivate = options?.allowPrivate === true;
 	// Explicit indexed loop rather than `.map()` so sparse array holes
 	// (`new Array(2)`, `[, '93.184.216.34']`) throw eagerly instead of leaving
 	// empty slots that crash at lookup time.
@@ -1528,7 +1528,7 @@ export async function validateRedirectHop(fromUrl, location, options) {
 		return { safe: false, reason: 'bad-scheme' };
 	}
 
-	const allowDowngrade = Boolean(options && options.allowDowngrade);
+	const allowDowngrade = options?.allowDowngrade === true;
 	if (!allowDowngrade && from.protocol === 'https:' && next.protocol === 'http:') {
 		return { safe: false, reason: 'protocol-downgrade' };
 	}

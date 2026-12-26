@@ -246,8 +246,9 @@ export interface PresenceOptions<UserData = unknown, Selected extends Record<str
 	 * `maxTotalFieldsBytes` is a per-topic/user budget. Without a separate
 	 * membership cap, one connection could multiply that budget by the global
 	 * one-million-topic registry limit. At the defaults, the two options bound
-	 * one connection's retained dynamic fields to about 6.25 MiB. A join beyond
-	 * this cap is a silent no-op.
+	 * one connection's retained dynamic fields to about 6.25 MiB. A connection
+	 * gets the messages of a topic beyond the cap without being in its roster,
+	 * and the server logs that once per process.
 	 *
 	 * @default 100
 	 */
