@@ -1567,6 +1567,27 @@ describe('persistence schedule', () => {
 		expect(at.get('last')).toHaveLength(2);
 	});
 
+	it('writes an edit that comes after the same bytes were refused several times', async () => {
+		const written = [];
+		let busy = true;
+		auth = createCrdtAuthority({ persist: { store: async (_topic, bytes) => {
+			const doc = new Y.Doc();
+			Y.applyUpdate(doc, bytes);
+			written.push(Object.keys(doc.getMap('root').toJSON()).sort().join());
+			if (busy) throw Object.assign(new Error('lease held'), { retryAfterMs: 200 });
+		} } });
+		await auth.acquire('t');
+		edit('t', 'a');
+		auth.release('t');
+		await vi.advanceTimersByTimeAsync(700);
+		expect(written.length).toBeGreaterThan(2);
+		edit('t', 'b');
+		busy = false;
+		await vi.advanceTimersByTimeAsync(5000);
+		expect(written.at(-1)).toBe('a,b');
+		expect(auth.size()).toBe(0);
+	});
+
 	it('writes nothing any more for a document erased while its store waits', async () => {
 		const store = vi.fn(async () => { throw Object.assign(new Error('lease held'), { retryAfterMs: 200 }); });
 		auth = createCrdtAuthority({ persist: { store } });

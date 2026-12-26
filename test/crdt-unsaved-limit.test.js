@@ -119,6 +119,20 @@ describe('documents nobody has open while the store fails', () => {
 		expect(authority.has('page')).toBe(false);
 	});
 
+	it('counts what was edited while the write was under way', async () => {
+		const authority = serve();
+		await leave(authority, 'page');
+		for (const name of ['a', 'b', 'c']) await leave(authority, name, LARGE);
+		await vi.advanceTimersByTimeAsync(MINUTE + 5000);
+		const writes = holdPage();
+		await vi.advanceTimersByTimeAsync(10_000);
+		edit(authority, 'page', 2 * LARGE, 'relayed');
+		expect(dropped).toEqual([]);
+		writes[0].refuse();
+		await vi.advanceTimersByTimeAsync(600);
+		expect(dropped).toEqual(['page']);
+	});
+
 	it('drops no small one in the place of a large one that is being written, and the large one after it', async () => {
 		const authority = serve();
 		for (const name of ['a', 'b', 'c']) await leave(authority, name, LARGE);
