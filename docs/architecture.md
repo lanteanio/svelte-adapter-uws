@@ -398,10 +398,8 @@ connection; a client that pipelines must detect incomplete bodies and retry
 eligible idempotent requests on a new connection, including a truncated first
 request. node:http, and therefore `vite dev`, queues pipelined requests instead.
 
-Two kinds of answers still end with the native call. One that closes the connection
-behind an unread request body needs `end()`, the only call that carries the
-close. Answers without a body (HEAD, 204, 304, redirects) and short fixed texts
-have nothing that could wait outside the native buffer. A `Response` built from a
+An answer that closes the connection behind an unread request body ends with the
+native `end()`, the only call that carries the close. A `Response` built from a
 buffer is copied once per request by the Fetch layer itself; the per-connection
 saving is for a body stream that hands over the application's own buffer.
 

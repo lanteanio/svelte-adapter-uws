@@ -30,8 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   do. What a visitor has not read yet used to be kept for the connection without a limit.
   A client that sends several requests on one connection before it has read the answers
   can now be disconnected, also one that reads as fast as it can. Browsers and proxies do
-  not do that; a client of your own should wait for each answer. Answers without a body still have
-  no such limit. See [HTTP pipelining](./docs/architecture.md#http-pipelining).
+  not do that; a client of your own should wait for each answer.
+  See [HTTP pipelining](./docs/architecture.md#http-pipelining).
 - The `subscribe` hooks printed in the guides and type comments refuse the topics they
   do not know. Returning nothing admits, and the older examples for presence, seeding
   and the game lane did that for every topic. If you copied one, return `false` at the
