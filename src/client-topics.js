@@ -465,14 +465,12 @@ function createTopicPlane(connection, link) {
 		const ws = openSocket();
 		if (!ws) return;
 		const topics = [...new Set(batch)].filter(topic => !topicRefCounts.has(topic));
-		if (topics.length === 0) return;
-		if (topics.length === 1) {
-			ws.send(JSON.stringify({ type: 'unsubscribe', topic: topics[0] }));
-		} else {
-			for (const { topics: chunk } of chunkSubscriptions(topics, false)) {
-				ws.send(JSON.stringify({ type: 'unsubscribe-batch', topics: chunk }));
-			}
-		}
+		for (const { topics: chunk } of chunkSubscriptions(topics, false)) sendUnsubscribe(ws, chunk);
+	}
+
+	/** @param {WebSocket} ws @param {string[]} topics */
+	function sendUnsubscribe(ws, topics) {
+		ws.send(JSON.stringify(topics.length > 1 ? { type: 'unsubscribe-batch', topics } : { type: 'unsubscribe', topic: topics[0] }));
 		for (const topic of topics) notifySubscribeAck({ type: 'left', topic });
 	}
 
@@ -702,8 +700,7 @@ function createTopicPlane(connection, link) {
 				}
 				pendingUnsubscribes.push(topic);
 			} else {
-				ws.send(JSON.stringify({ type: 'unsubscribe', topic }));
-				notifySubscribeAck({ type: 'left', topic });
+				sendUnsubscribe(ws, [topic]);
 			}
 		}
 	}
