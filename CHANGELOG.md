@@ -838,6 +838,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [a stop while `init` runs](./docs/environment.md#a-stop-while-init-runs).
 - A graceful stop waits for the rest of answers of up to 64 KiB too. A visitor on a
   slow line got them cut off, while larger ones arrived whole.
+- On Windows, a visitor who has not read an answer yet still gets it after the server has
+  stopped. Without `CLUSTER_WORKERS` the server left its connections open when it
+  exited, and Windows resets those, which throws away what was not read.
 - `http_requests_total` and `http_request_duration_seconds` count files, pages and
   endpoint answers over 64 KiB and streams with a `Content-Length`. Only the ones a
   visitor broke off were counted, so error shares read too high.

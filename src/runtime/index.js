@@ -1611,7 +1611,9 @@ if (is_primary) {
 	// (`uv_loop_close() while having open handles`). Close the App (drops all
 	// sockets, incl. the listen socket), let ONE real loop turn run so uv's close
 	// callbacks complete, then exit. The main thread (single-process) has no
-	// worker-teardown hazard and exits directly.
+	// worker-teardown hazard and exits in the same turn. It closes the App for the
+	// clients: Windows resets a connection whose socket is still open when the
+	// process ends, and with it goes every answer its client has not read yet.
 	let workerExiting = false;
 	// An acceptor io worker is handed its connections by the primary, and only
 	// it has to be dropped from the hand-off before it closes; a reuseport
@@ -1625,7 +1627,11 @@ if (is_primary) {
 		// Guarded so nothing it runs can keep the App open below: a thread torn
 		// down around live uWS handles takes the whole process with it.
 		try { abortInFlightRequests(); } catch { /* the exit below still stands */ }
-		if (isMainThread) { process.exit(code); return; }
+		if (isMainThread) {
+			try { forceCloseApp(); } catch { /* the exit below still stands */ }
+			process.exit(code);
+			return;
+		}
 		if (workerExiting) return;
 		workerExiting = true;
 		// The counts since the last scrape, among them the fatal assertion that may

@@ -20,9 +20,10 @@ function dial(port) {
 	socket.on('error', (error) => { text += error.code; });
 	return {
 		socket,
+		text: () => text,
 		connected: once(socket, 'connect'),
 		answer: new Promise((resolve) => socket.on('close', () => resolve(text))),
-		post: () => socket.write('POST /ssr-echo HTTP/1.1\r\nHost: x\r\nContent-Type: application/octet-stream\r\nContent-Length: 4\r\n\r\nform')
+		post: (body = 'form') => socket.write(`POST /ssr-echo HTTP/1.1\r\nHost: x\r\nContent-Type: application/octet-stream\r\nContent-Length: ${body.length}\r\n\r\n${body}`)
 	};
 }
 
@@ -97,6 +98,36 @@ describe.skipIf(!hasUWS)('a stop of the built server', () => {
 
 		for (const answer of await Promise.all(answers)) expect(answer, output()).toMatch(/^HTTP\/1\.1 200[^]*form$/);
 		expect(await exited, output()).toEqual([0, null]);
+	}, REAL_BOOT_BUDGET_MS * 2);
+
+	// Windows resets a connection that is still open when its process ends, and the
+	// client then loses what it has not read.
+	it.each([4, 40000])('leaves an answer of %i bytes to a client that reads it after the end', async (size) => {
+		const body = 'form'.repeat(size / 4);
+		const { port, printed, exited, output } = await startBuilt({}, 'Ready for traffic');
+		const late = async () => {
+			const client = dial(port);
+			client.socket.pause();
+			await client.connected;
+			client.post(body);
+			return client;
+		};
+		const before = await late();
+		// Answered behind the first one, so that one has been written.
+		const other = dial(port);
+		other.post(body);
+		while (!other.text().endsWith(body)) await once(other.socket, 'data');
+		child.send(1);
+		await printed('held 1;');
+		const during = await late();
+		child.stdin.write('.');
+		expect(await exited, output()).toEqual([0, null]);
+
+		for (const client of [before, during]) {
+			client.socket.resume();
+			const answer = await client.answer;
+			expect(answer.slice(0, 12) + answer.slice(-body.length - 4), output()).toBe('HTTP/1.1 200\r\n\r\n' + body);
+		}
 	}, REAL_BOOT_BUDGET_MS * 2);
 
 	it('leaves the cleanup its time when new connections keep coming', async () => {

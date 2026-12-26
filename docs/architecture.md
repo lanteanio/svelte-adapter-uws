@@ -407,7 +407,7 @@ saving is for a body stream that hands over the application's own buffer.
 
 `test/http-pipelining-real.test.js` pins synchronous responses, waiting routes, and
 the Linux large-static case. `test/unread-answers-real.test.js` pins the bound for
-small files, pages and the authenticate answer, `test/static-backpressure-real.test.js`
+small files and pages, `test/static-backpressure-real.test.js`
 bounded memory and complete delivery for slow clients without pipelining, and
 `test/slow-client-real.test.js` the
 [time limit](./tuning.md#connection-management-uws-defaults) for every response.
