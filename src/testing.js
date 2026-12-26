@@ -4181,8 +4181,8 @@ export async function createTestServer(input = {}) {
 			const startedAt = processMonotonicNow();
 			// Ahead of every capacity answer below, as production does it: the
 			// handshake takes an options object rather than a handler, so the
-			// route wrapper never sees it, and the capacity refusals keep their
-			// connections.
+			// route wrapper never sees it, and a request parsed behind a capacity
+			// refusal keeps the connection open.
 			if (framingRefusal(req.getHeader('transfer-encoding') || undefined, undefined) !== null) {
 				mUpgradeRejectedT?.inc({ reason: 'ambiguous_framing' });
 				sendFramingRefusal(res);
@@ -4223,7 +4223,7 @@ export async function createTestServer(input = {}) {
 					res.writeStatus('503 Service Unavailable');
 					res.writeHeader('content-type', 'text/plain');
 					res.writeHeader('retry-after', String(retryAfter));
-					res.end(text);
+					res.end(text, true);
 				});
 			};
 			const refuseShutdownUpgrade = (onRefuse) => {
@@ -4361,7 +4361,7 @@ export async function createTestServer(input = {}) {
 					res.cork(() => {
 						res.writeStatus('429 Too Many Requests');
 						res.writeHeader('content-type', 'text/plain');
-						res.end('Too many upgrade requests');
+						res.end('Too many upgrade requests', true);
 					});
 					return;
 				}
@@ -4441,7 +4441,7 @@ export async function createTestServer(input = {}) {
 						res.cork(() => {
 							res.writeStatus('401 Unauthorized');
 							res.writeHeader('content-type', 'text/plain');
-							res.end('Unauthorized');
+							res.end('Unauthorized', true);
 						});
 						releaseInFlight();
 						return;
@@ -4523,7 +4523,7 @@ export async function createTestServer(input = {}) {
 							res.writeStatus('500 Internal Server Error');
 							res.writeHeader('content-type', 'text/plain');
 							res.writeHeader('x-request-id', wsRequestId);
-							res.end('Internal Server Error');
+							res.end('Internal Server Error', true);
 						});
 					}
 				});

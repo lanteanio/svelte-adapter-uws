@@ -58,6 +58,7 @@ generate and ship their own runtime-owned references on the same release channel
 | [ADAPTER-ERR-SUBSCRIPTION-SINK-DISPLACED](#adapter-err-subscription-sink-displaced) | `runtime.subscription-accounting.sink-displaced` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.subscription-accounting event=runtime.subscription-accounting.sink-displaced severity=warn] A second adapter runtime in this worker took over the subscription accounting sink. One subscription total is now frozen and the other is charged releases it never matched.` |
 | [ADAPTER-ERR-CONTROL-EGRESS-EXHAUSTED](#adapter-err-control-egress-exhausted) | `control-egress.exhausted` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.control-egress event=control-egress.exhausted severity=warn] A connection exhausted its control-frame egress budget and was closed.` |
 | [ADAPTER-ERR-LOOP-HELD](#adapter-err-loop-held) | `ws.loop-held` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket event=ws.loop-held severity=warn] A connection sent faster than its frames could be handled, kept everything else waiting and was closed.` |
+| [ADAPTER-ERR-DESCRIPTORS-LOW](#adapter-err-descriptors-low) | `runtime.connection.descriptors-low` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.connection event=runtime.connection.descriptors-low severity=warn] New connections are closed because the process has nearly no file descriptors left.` |
 | [ADAPTER-ERR-SUBSCRIBE-OPEN](#adapter-err-subscribe-open) | `runtime.subscription.open` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.subscription event=runtime.subscription.open severity=warn] Any client can subscribe to any topic. Check access in subscribeBatch if present, or in subscribe. To require a server grant for each topic, set websocket.authorizeWireSubscribe to "strict". Set it to false to declare public access.` |
 | [ADAPTER-ERR-SUBSCRIBE-UNGRANTED](#adapter-err-subscribe-ungranted) | `runtime.subscription.ungranted` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.subscription event=runtime.subscription.ungranted severity=warn] A client subscription was refused because the handler exports upgrade and nothing granted the topic. Grant it with platform.subscribe(ws, topic), or check access in subscribeBatch if present or in subscribe. Only if every topic is public, set websocket.authorizeWireSubscribe to false.` |
 | [ADAPTER-ERR-SNAPSHOT-UNHELD](#adapter-err-snapshot-unheld) | `runtime.subscription.snapshot-unheld` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.subscription event=runtime.subscription.snapshot-unheld severity=warn] A client asked for the snapshot of a topic its connection does not hold, such as the people or the cursors of a room, and was refused. Its page stays empty. Read the topic on that page with on(topic), or grant it on the server with platform.subscribe(ws, topic).` |
@@ -176,6 +177,7 @@ Indexed events:
 - `runtime.subscription-accounting.sink-displaced` - [ADAPTER-ERR-SUBSCRIPTION-SINK-DISPLACED](#adapter-err-subscription-sink-displaced)
 - `control-egress.exhausted` - [ADAPTER-ERR-CONTROL-EGRESS-EXHAUSTED](#adapter-err-control-egress-exhausted)
 - `ws.loop-held` - [ADAPTER-ERR-LOOP-HELD](#adapter-err-loop-held)
+- `runtime.connection.descriptors-low` - [ADAPTER-ERR-DESCRIPTORS-LOW](#adapter-err-descriptors-low)
 - `runtime.subscription.open` - [ADAPTER-ERR-SUBSCRIBE-OPEN](#adapter-err-subscribe-open)
 - `runtime.subscription.ungranted` - [ADAPTER-ERR-SUBSCRIBE-UNGRANTED](#adapter-err-subscribe-ungranted)
 - `runtime.subscription.snapshot-unheld` - [ADAPTER-ERR-SNAPSHOT-UNHELD](#adapter-err-snapshot-unheld)
@@ -775,6 +777,18 @@ searchable log prefix is:
 - **Next action:** Find the client by requestId. For an import of your own, send a part, wait for an answer and send the next, or make the message hook faster. Limits on ordinary traffic belong into websocket.messageAdmission.
 - **Runtime help:** `docs/errors.md#adapter-err-loop-held`
 - **Runtime sources:** [src/runtime/handler.js](../src/runtime/handler.js)
+
+<a id="adapter-err-descriptors-low"></a>
+## `ADAPTER-ERR-DESCRIPTORS-LOW`
+
+- **Code/event:** `runtime.connection.descriptors-low`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.connection event=runtime.connection.descriptors-low severity=warn] New connections are closed because the process has nearly no file descriptors left.`
+- **Cause:** Each HTTP connection and each WebSocket holds one file descriptor. The server keeps an eighth of the limit of the process (32 to 1,024) for files, databases and itself. The attribute `scope` is `process` when the connections have taken everything else. It is `address` when three quarters are taken and one public address holds more than a quarter by itself.
+- **Consequence:** New connections are closed at once, all of them or those of that address. Open connections go on.
+- **Automatic recovery:** New connections are taken again as soon as others have closed. The line is written at most once a minute per worker.
+- **Next action:** Raise the limit of descriptors (ulimit -n, LimitNOFILE, nofile) if your visitors need more connections. For `address`, limit the connections of one address in the firewall or in the proxy. If that address is a proxy of yours, set ADDRESS_HEADER or TRUSTED_PROXIES.
+- **Runtime help:** `docs/errors.md#adapter-err-descriptors-low`
+- **Runtime sources:** [src/runtime/handler/lifecycle.js](../src/runtime/handler/lifecycle.js)
 
 <a id="adapter-err-subscribe-open"></a>
 ## `ADAPTER-ERR-SUBSCRIBE-OPEN`

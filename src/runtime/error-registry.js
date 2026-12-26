@@ -73,6 +73,7 @@ export const ADAPTER_ERROR_IDS = Object.freeze({
 	SUBSCRIPTION_SINK_DISPLACED: 'ADAPTER-ERR-SUBSCRIPTION-SINK-DISPLACED',
 	CONTROL_EGRESS_EXHAUSTED: 'ADAPTER-ERR-CONTROL-EGRESS-EXHAUSTED',
 	LOOP_HELD: 'ADAPTER-ERR-LOOP-HELD',
+	DESCRIPTORS_LOW: 'ADAPTER-ERR-DESCRIPTORS-LOW',
 	SUBSCRIBE_OPEN: 'ADAPTER-ERR-SUBSCRIBE-OPEN',
 	SUBSCRIBE_UNGRANTED: 'ADAPTER-ERR-SUBSCRIBE-UNGRANTED',
 	SNAPSHOT_UNHELD: 'ADAPTER-ERR-SNAPSHOT-UNHELD',
@@ -861,6 +862,23 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		sources: Object.freeze(['src/runtime/handler.js']),
 		anchor: 'adapter-err-loop-held',
 		help: 'docs/errors.md#adapter-err-loop-held'
+	}),
+	Object.freeze({
+		id: ADAPTER_ERROR_IDS.DESCRIPTORS_LOW,
+		code: null,
+		event: 'runtime.connection.descriptors-low',
+		component: 'runtime.connection',
+		severity: 'warn',
+		emission: 'direct',
+		problemPrefix: 'New connections are closed because the process has nearly no file descriptors left.',
+		messagePrefix: direct('runtime.connection', 'runtime.connection.descriptors-low', 'warn', 'New connections are closed because the process has nearly no file descriptors left.'),
+		cause: 'Each HTTP connection and each WebSocket holds one file descriptor. The server keeps an eighth of the limit of the process (32 to 1,024) for files, databases and itself. The attribute `scope` is `process` when the connections have taken everything else. It is `address` when three quarters are taken and one public address holds more than a quarter by itself.',
+		consequence: 'New connections are closed at once, all of them or those of that address. Open connections go on.',
+		automaticRecovery: 'New connections are taken again as soon as others have closed. The line is written at most once a minute per worker.',
+		nextAction: 'Raise the limit of descriptors (ulimit -n, LimitNOFILE, nofile) if your visitors need more connections. For `address`, limit the connections of one address in the firewall or in the proxy. If that address is a proxy of yours, set ADDRESS_HEADER or TRUSTED_PROXIES.',
+		sources: Object.freeze(['src/runtime/handler/lifecycle.js']),
+		anchor: 'adapter-err-descriptors-low',
+		help: 'docs/errors.md#adapter-err-descriptors-low'
 	}),
 	Object.freeze({
 		id: ADAPTER_ERROR_IDS.SUBSCRIBE_OPEN,

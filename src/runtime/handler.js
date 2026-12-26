@@ -254,7 +254,7 @@ import { platform, resolveSharedTopicOnSubscribe, cancelRequestTimer } from './h
 import { readBody, handleSSR, answerBody } from './handler/ssr.js';
 import { readResponseBytes, discardResponseBody } from './handler/response-body.js';
 import { upgradeRefusalResponse, readUpgradeRefusal, writeUpgradeRefusal, discardUpgradeRefusal } from './handler/upgrade-refusal.js';
-import { requestDone, trackPendingResponse, isDraining, refusesUpgrades, lifecycleState, noteUpgradedSocketClosed } from './handler/lifecycle.js';
+import { requestDone, trackPendingResponse, isDraining, refusesUpgrades, lifecycleState, noteUpgrading, noteUpgraded, noteUpgradedSocketClosed } from './handler/lifecycle.js';
 // The lifecycle module's whole public surface, re-exported here because
 // handler.js is the module the built runtime imports: a caller reaching into
 // handler/lifecycle.js directly depends on the file split rather than on the
@@ -2109,10 +2109,10 @@ if (WS_ENABLED) {
 			const startedAt = processMonotonicNow();
 			// AHEAD of every capacity answer below. The handshake does not go
 			// through the route wrapper - uWS takes an options object here, not
-			// a handler - and a refusal written by the siege, over-capacity or
-			// connection-capacity paths keeps its connection, so an ambiguous
-			// handshake arriving while the gate is full would be answered 503
-			// on a connection whose remaining bytes are the ones in dispute.
+			// a handler - and the close flag of a refusal written inside this read
+			// is reset by a request parsed behind it, so an ambiguous handshake
+			// arriving while the gate is full would be answered 503 on a
+			// connection whose remaining bytes are the ones in dispute.
 			//
 			// One lookup, the same one every route pays; the whole rule is
 			// asked further down, where the header set is built, and by every
@@ -2193,13 +2193,14 @@ if (WS_ENABLED) {
 					? WAITING_ROOM.jitteredRetryAfter(spread)
 					: jitterRetryAfter(REFUSAL_RETRY_AFTER_SECONDS, spread);
 			};
+			// A refused upgrade closes its connection, which would keep a descriptor.
 			const serveUpgradeRefusal = (text = 'Server is at upgrade capacity, please retry') => {
 				const retryAfter = refusalRetryAfter();
 				res.cork(() => {
 					res.writeStatus('503 Service Unavailable');
 					res.writeHeader('content-type', 'text/plain');
 					res.writeHeader('retry-after', String(retryAfter));
-					res.end(text);
+					res.end(text, true);
 				});
 			};
 
@@ -2357,7 +2358,7 @@ if (WS_ENABLED) {
 				res.cork(() => {
 					res.writeStatus('403 Forbidden');
 					res.writeHeader('content-type', 'text/plain');
-					res.end('Origin not allowed');
+					res.end('Origin not allowed', true);
 				});
 				releaseInFlight();
 				return;
@@ -2388,7 +2389,7 @@ if (WS_ENABLED) {
 					res.cork(() => {
 						res.writeStatus('429 Too Many Requests');
 						res.writeHeader('content-type', 'text/plain');
-						res.end('Too many upgrade requests');
+						res.end('Too many upgrade requests', true);
 					});
 					// Proxy-collapse advisory: this rejection was keyed on a
 					// loopback/private address while no ADDRESS_HEADER is configured,
@@ -2438,6 +2439,7 @@ if (WS_ENABLED) {
 				const prevCarry = pendingUpgradeCarry;
 				pendingUpgradeCarry = carry;
 				try {
+					noteUpgrading(res);
 					res.upgrade(userData, secKey, secProtocol, secExtensions, context);
 				} finally {
 					const unconsumed = pendingUpgradeCarry === carry;
@@ -2541,7 +2543,7 @@ if (WS_ENABLED) {
 						res.cork(() => {
 							res.writeStatus('504 Gateway Timeout');
 							res.writeHeader('content-type', 'text/plain');
-							res.end('Upgrade timed out');
+							res.end('Upgrade timed out', true);
 						});
 					}
 					releaseInFlight();
@@ -2631,7 +2633,7 @@ if (WS_ENABLED) {
 						res.cork(() => {
 							res.writeStatus('401 Unauthorized');
 							res.writeHeader('content-type', 'text/plain');
-							res.end('Unauthorized');
+							res.end('Unauthorized', true);
 						});
 						releaseInFlight();
 						return;
@@ -2738,7 +2740,7 @@ if (WS_ENABLED) {
 							res.writeStatus('500 Internal Server Error');
 							res.writeHeader('content-type', 'text/plain');
 							res.writeHeader('x-request-id', wsRequestId);
-							res.end('Internal Server Error');
+							res.end('Internal Server Error', true);
 						});
 					}
 					releaseInFlight();
@@ -2752,6 +2754,7 @@ if (WS_ENABLED) {
 		open: (ws) => {
 			const carry = pendingUpgradeCarry;
 			pendingUpgradeCarry = null;
+			noteUpgraded(ws);
 			if (failedOpenConnections.has(ws)) return;
 			if (needsConnectionPermit) {
 				const permitRestored = admission.attachConnectionPermit(ws, carry?.permit);
@@ -4086,7 +4089,7 @@ if (WS_ENABLED) {
 			firstMessage?.cancel(ws);
 			clearPendingClose(ws);
 			failedOpenPendingCloses.delete(ws);
-			noteUpgradedSocketClosed();
+			noteUpgradedSocketClosed(ws);
 			deliveryAuthorization.closed(ws);
 			skippedEvents.closed(ws);
 			messageAdmission.close(ws);
