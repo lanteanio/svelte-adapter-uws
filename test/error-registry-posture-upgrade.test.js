@@ -1,19 +1,17 @@
 // ADAPTER-ERR-POSTURE-EXPORT-DISABLED and ADAPTER-ERR-UPGRADE-DEFERRED,
 // driven from the conditions they claim.
 //
-// The posture-export entry names what actually reaches its line: a stale
-// socket file is removed automatically before every listen, so the listen
-// shape means a permission problem, a missing parent directory, or a taken
-// Windows pipe - and the absorbed stale-file case must come up with no line
-// at all. The upgrade entry's next action says the reported error cannot be
-// the upgrade hook, because the hook resolved before the completion was
-// deferred; the case drives a deferred completion that throws and holds the
-// line to one emission with the queue draining on.
+// The posture-export cases bind the listen shape of the line; what happens to
+// something that is already at the path is in posture-export-path. The upgrade
+// entry's next action says the reported error cannot be the upgrade hook,
+// because the hook resolved before the completion was deferred; the case
+// drives a deferred completion that throws and holds the line to one emission
+// with the queue draining on.
 
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { parseDiagnostic, setOperationalEventSink } from '../src/runtime/diagnostic.js';
 import { createServer } from 'node:net';
-import { mkdtempSync, rmSync, closeSync, openSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startPostureExport } from '../src/runtime/utils/posture-export.js';
@@ -25,7 +23,6 @@ afterEach(() => {
 });
 
 const isWindows = process.platform === 'win32';
-const describeUnix = isWindows ? describe.skip : describe;
 const describeWin = isWindows ? describe : describe.skip;
 
 function flushTicks(n = 3) {
@@ -48,26 +45,6 @@ describe('ADAPTER-ERR-POSTURE-EXPORT-DISABLED', () => {
 			// Disabled means inert, not broken: the sampler keeps calling this.
 			expect(() => exporter.broadcast()).not.toThrow();
 			expect(exporter.clientCount()).toBe(0);
-		} finally {
-			exporter.close();
-			rmSync(dir, { recursive: true, force: true });
-		}
-	});
-});
-
-describeUnix('ADAPTER-ERR-POSTURE-EXPORT-DISABLED: the absorbed stale file', () => {
-	it('a stale socket file is repaired silently and the export comes up', async () => {
-		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-		const dir = mkdtempSync(join(tmpdir(), 'posture-stale-'));
-		const stale = join(dir, 'posture.sock');
-		// A dead process's leftover: a plain file at the socket path.
-		closeSync(openSync(stale, 'w'));
-		const exporter = startPostureExport(stale, () => ({ v: 1, posture: 'normal' }));
-		await flushTicks();
-		try {
-			const indexed = warn.mock.calls.map((c) => String(c[0]))
-				.filter((l) => l.includes('[ADAPTER-ERR-POSTURE-EXPORT-DISABLED]'));
-			expect(indexed, 'the documented typical repair must not print the failure line').toEqual([]);
 		} finally {
 			exporter.close();
 			rmSync(dir, { recursive: true, force: true });

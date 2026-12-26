@@ -569,3 +569,27 @@ it('declines nested BigInt in single and batched cell states instead of silently
 	expect(encodeCell('update', { ...entry, t: 10 })).toBeNull();
 	expect(encodeCell('cell-batch', { entries: [entry], t: 10 })).toBeNull();
 });
+
+it.each(['update', 'cell-batch'])('rejects trailing data before dispatching the final %s binary value', event => {
+	const entry = { key: 'id', data: true };
+	const data = event === 'update' ? { ...entry, t: 1 } : { t: 1, entries: [entry] };
+	const frame = encodeCell(event, data, { encodeBinary: () => Uint8Array.of(1) });
+	let reads = 0;
+	const decodeBinary = bytes => { reads++; return bytes[0]; };
+	expect(decodeCell(Uint8Array.of(...frame, 0), 1, { decodeBinary })).toBeNull();
+	expect(reads).toBe(0);
+	expect(decodeCell(frame, 1, { decodeBinary })).not.toBeNull();
+	expect(reads).toBe(1);
+});
+
+it('can force a full stamp on one frame of a compact stream', () => {
+	const t = 1700000123456;
+	const frame = encodeCell('update', { key: 'p1', data: { x: 2, y: 3 }, t, fullT: true }, { fullTimestamp: false });
+	expect(frame[1] & CELL_FLAG_FULL_T).toBe(CELL_FLAG_FULL_T);
+	// Decodes exact timestamp regardless of refEpochMs!
+	expect(decodeCell(frame, 1, { refEpochMs: 0 })).toEqual({
+		event: 'update',
+		data: { key: 'p1', data: { x: 2, y: 3 } },
+		t
+	});
+});

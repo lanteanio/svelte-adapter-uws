@@ -787,6 +787,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `INTERNAL_ERROR`. It now runs once for the subscribe and once for the check.
 - The members of a group no longer keep an entry for a visitor who left while the
   `subscribe` hook still waited, or whose connection may hold no further topic.
+- `postureExport` no longer deletes a file or link that is already at its path. The
+  servers built with 0.6.0-next.87 to 0.6.0-next.99 did that at each start and stop; 0.5
+  has no such option. Only a socket that no process serves any more is replaced. When
+  another server listens there, the new one leaves it alone and takes the path over once
+  that server stops. See [adapter options](./docs/adapter-options.md).
+- The client no longer reconnects without a pause when `maxReconnectInterval` or the delay
+  a draining server asked for is above 24.8 days, the longest a browser timer can wait. It
+  now waits that long.
+- The canvas fallback of the cursor plugin no longer fills the cursor list again when the
+  `viewport` getter took the canvas down, and a cursor worker sends its first viewport at
+  once.
+- With no reconnect attempt left, `failure` keeps the reason of a server that has just
+  closed the connection, for example code 4401. When the network or the tab came back
+  before the close event, it said `EXHAUSTED` without a code.
+- `decodeBinary` of a smooth channel with cells is no longer called for the last entity of a
+  frame that has bytes left over. Such a frame was already dropped afterwards.
 - A replay buffer whose first row was sent before the publish threw no longer gives a later
   row the same epoch and number, when another row was published during that call. A client
   with the first row was told that it had everything. The same holds when the buffer
