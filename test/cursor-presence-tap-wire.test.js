@@ -211,6 +211,10 @@ describeUWS('cursor + presence tap channels over a real uWS server', () => {
 		// Nothing that waits for this cooldown arrives within the test.
 		await startServer({ cooldownMs: 60_000 });
 		const c = await client('viewer');
+		// A page that does not say this is answered by itself after the subscribe.
+		c.send({ type: 'hello', wireRevision: 1, caps: ['hello.ok:1'] });
+		await c.sync();
+		c.clear();
 		requestBoth(c, 'room');
 		await subscribeBase(c, 'room');
 		requestBoth(c, 'room');
