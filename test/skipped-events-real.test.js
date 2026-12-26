@@ -71,10 +71,14 @@ describe.each(serverSurfaces)('a client that is too slow on %s', (_surface, boot
 		for (const { ws } of [slow, old]) ws.pause();
 		const buffered = () => [slow, old].map(({ socket }) => server.platform.bufferedAmount(socket));
 		const each = kind === 'publish' ? 1 : 2;
-		let n = 0;
+		let n = 0, held = [];
 		for (let skipped = 0; skipped < 20 && n < 2000; n++) {
-			if (buffered().every((bytes) => bytes > 1024 * 1024)) skipped++;
 			kinds[kind](a, { n, text });
+			// A message that is skipped leaves the buffer as it was. With a policy that starts
+			// at half the size, because the server also keeps each held message in parsed form.
+			const before = held;
+			held = buffered();
+			if (held.every((bytes, i) => bytes > 0 && bytes === before[i])) skipped++;
 			// The client that keeps up runs in this process too.
 			if (n % 5 === 0) await expect.poll(() => quick.numbers.length, { timeout: 20_000 }).toBe((n + 1) * each);
 		}
