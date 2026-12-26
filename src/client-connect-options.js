@@ -67,15 +67,17 @@ export function createAuthPreflight({ url, auth, debug }) {
 		async run(current, done) {
 			const target = getAuthUrl();
 			let ok = !target, status = 0, reason = 'network error', waitMs;
+			/** @type {typeof inFlight} */
+			let request = null;
 			if (target) {
-				const abort = new AbortController();
+				const abort = typeof AbortController === 'function' ? new AbortController() : null;
 				// Bounded like the handshake: an abandoned preflight rejects and is
 				// retried as a transient failure.
-				const timer = setTimer(() => abort.abort(), ATTEMPT_TIMEOUT_MS);
-				const request = inFlight = {
+				const timer = abort && setTimer(() => abort.abort(), ATTEMPT_TIMEOUT_MS);
+				request = inFlight = {
 					abort() {
 						clearTimer(timer);
-						abort.abort();
+						abort?.abort();
 					}
 				};
 				try {
@@ -83,7 +85,7 @@ export function createAuthPreflight({ url, auth, debug }) {
 						method: 'POST',
 						credentials: 'include',
 						headers: { 'x-requested-with': 'XMLHttpRequest' },
-						signal: abort.signal
+						signal: abort?.signal
 					});
 					status = resp.status;
 					ok = resp.ok;
@@ -94,11 +96,11 @@ export function createAuthPreflight({ url, auth, debug }) {
 					if (debug) console.warn('[ws] auth preflight network error:', err);
 				}
 				clearTimer(timer);
-				if (inFlight === request) inFlight = null;
-			} else {
-				// The socket opens after connect() has returned, as with a request.
-				await null;
 			}
+			// The outcome comes after connect() has returned, also without a request
+			// and when fetch throws at once.
+			await null;
+			if (inFlight === request) inFlight = null;
 			if (!current()) return;
 			if (ok) return done(null);
 			const throttle = status === 429;
@@ -211,7 +213,7 @@ export function createUrlResolver(resolveUrl) {
 		 * @param {(urlOrFail: any, terminal?: boolean, floorMs?: number, refetchDelayMs?: number) => void} done
 		 */
 		run(attempt, lastCloseCode, lastCloseReason, debug, setHandle, done) {
-			const abort = new AbortController();
+			const abort = typeof AbortController === 'function' ? new AbortController() : null;
 			let settled = false;
 			function settle() {
 				settled = true;
@@ -232,16 +234,16 @@ export function createUrlResolver(resolveUrl) {
 				}
 			};
 			const timer = setTimer(() => {
-				abort.abort();
+				abort?.abort();
 				finish(['unavailable', null, 'url provider timed out']);
 			}, PROVIDER_TIMEOUT_MS);
 			setHandle({
 				abort() {
 					settle();
-					abort.abort();
+					abort?.abort();
 				}
 			});
-			new Promise((resolve) => resolve(resolveUrl({ attempt, signal: abort.signal, lastCloseCode, lastCloseReason }))).then(
+			new Promise((resolve) => resolve(resolveUrl({ attempt, signal: abort?.signal ?? /** @type {any} */ ({ aborted: false }), lastCloseCode, lastCloseReason }))).then(
 				(raw) => finish(normalizeResolveResult(raw)),
 				() => finish(['unavailable', null, UNAVAILABLE_DIAG])
 			);
