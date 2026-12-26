@@ -192,14 +192,18 @@ export function createCrdtChannel(options) {
 	let applying = false;
 	/** The bytes that the local transaction in progress deletes, without replaced map values: those go when the new ones arrive. */
 	let deletedBytes = 0;
-	/** The same for each local edit that may have to be cut. @type {WeakMap<Uint8Array, number>} */
+	/** The same with replaced map values: how much smaller the document gets. */
+	let goneBytes = 0;
+	/** Both for each local edit, but for one key press. @type {WeakMap<Uint8Array, [number, number]>} */
 	const deletedBy = new WeakMap();
 	const doc = new Y.Doc({
 		gc: options.gc !== false,
 		gcFilter(item) {
 			if (applying) return true;
 			const nested = item.content instanceof Y.ContentType ? detachTypeTree(item.content.type, detached ??= new Y.Doc()) : 0;
-			if (item.parentSub === null || item.right === null) deletedBytes += nested + contentBytes(item);
+			const bytes = nested + contentBytes(item);
+			goneBytes += bytes;
+			if (item.parentSub === null || item.right === null) deletedBytes += bytes;
 			return true;
 		}
 	});
@@ -344,8 +348,8 @@ export function createCrdtChannel(options) {
 	// server lacks in one merged blob, so nothing is lost and nothing needs a
 	// queue.
 	function onDocUpdate(update, origin, _doc, transaction) {
-		if (deletedBytes > 0 && update.length > Math.min(partBytes, KEPT_EDIT_BYTES)) deletedBy.set(update, deletedBytes);
-		deletedBytes = 0;
+		if (goneBytes > 0 && Math.max(goneBytes, update.length) > 64) deletedBy.set(update, [deletedBytes, goneBytes]);
+		deletedBytes = goneBytes = 0;
 		if (destroyed || origin === REMOTE_ORIGIN) return;
 		if (restoring || access?.write === false) {
 			if (transaction.meta.has(REMOTE_ORIGIN)) return;
@@ -541,11 +545,11 @@ export function createCrdtChannel(options) {
 			let size = Y.encodeStateAsUpdate(doc).length;
 			const parts = [];
 			for (let i = edits.length - 1; i >= 0; i--) {
-				const edit = edits[i], deleted = deletedBy.get(edit) ?? 0;
+				const edit = edits[i], [deleted, gone] = deletedBy.get(edit) ?? [0, 0];
 				// Nothing of an edit goes up that the document has no room for beside what it deletes.
 				const own = fits(edit) || size + deleted > maxDocumentBytes - relayRoom(maxDocumentBytes) ? null : cut(edit, partBytes);
 				parts.push(...(own?.reverse() ?? [edit]));
-				size += deleted - edit.length;
+				size += gone - edit.length;
 			}
 			edits = parts.reverse();
 		}
