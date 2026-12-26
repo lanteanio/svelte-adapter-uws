@@ -164,6 +164,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of the application made with `createPinnedLookup`. The lookup now calls back
   after it has returned, as `dns.lookup` does, so code that calls it directly
   has to wait for the callback.
+- **BREAKING** `deliverWebhook` sends nothing when `maxRedirects` or a value of `retry` is
+  no usable number, and the error names the option. It used the default instead, so
+  `maxRedirects: '0'` followed redirects and `attempts: '1'` sent three requests. Text
+  that is a number now counts as one, see [the options](./docs/adapter-options.md#sending-a-webhook-deliverwebhook-and-the-delivery-controls).
+- **BREAKING** `createPinnedLookup` allows private addresses only with `allowPrivate: true`,
+  and `validateRedirectHop` a downgrade to `http:` only with `allowDowngrade: true`. Any
+  other value that is not empty did the same, also the text `'false'`.
 - `deliverWebhook` closes the response as soon as its status line arrives.
   It used to drain the unused body in the background after the delivery had
   settled, so a receiver that trickled its body kept sockets open beyond any

@@ -998,6 +998,8 @@ if (!outcome.ok) {
 
 `timeoutMs` (one attempt) and `callbackTimeoutMs` (one of your callbacks) default to 10000 and go from 1 to 2147483647 milliseconds. With any other value, `Infinity` included, nothing is sent and the outcome is `ok: false` with `attempts: 0`.
 
+The same holds for `maxRedirects` (an integer of 0 or more, default 5) and for `retry`: `attempts` (an integer of 1 or more, default 3), `initialDelayMs` (100), `maxDelayMs` (5000) and `backoffMultiplier` (2), each 0 or more. Text that is a number, such as `'0'` from an environment variable, counts as that number.
+
 The same happens when `idempotencyKey` returns more than 256 characters or one that an HTTP header cannot carry. Tab, printable ASCII and Latin-1 are allowed; hash or encode other text, such as an order number in Chinese.
 
 Three controls, three different questions, and the scoping differs on purpose:

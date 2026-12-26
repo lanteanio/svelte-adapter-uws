@@ -893,6 +893,44 @@ describe('deliverWebhook with controls (hooks)', () => {
 		expect(srv.received).toHaveLength(1);
 	});
 
+	const bad = ['abc', '', true, {}, NaN, -1];
+	it.each([
+		['maxRedirects', 'an integer of 0 or more', [...bad, 0.5, Infinity]],
+		['retry.attempts', 'an integer of 1 or more', [...bad, 0, '0', 1.5, Infinity]],
+		['retry.initialDelayMs', 'a number of 0 or more', bad],
+		['retry.maxDelayMs', 'a number of 0 or more', bad],
+		['retry.backoffMultiplier', 'a number of 0 or more', bad]
+	])('sends nothing when %s is not %s', async (name, rule, values) => {
+		for (const value of values) {
+			const [option, field] = name.split('.');
+			const transform = () => { throw new Error('ran'); };
+			const outcome = await deliverWebhook(cfg({ [option]: field ? { [field]: value } : value, transform }), 't', 'e', {});
+			expect(outcome).toMatchObject({ ok: false, attempts: 0, err: { message: 'outbound webhook: ' + name + ' must be ' + rule } });
+		}
+		expect(srv.received).toHaveLength(0);
+	});
+
+	it('sends nothing when retry is not an object', async () => {
+		for (const retry of [0, 1, false, '1']) {
+			expect(await deliverWebhook(cfg({ retry }), 't', 'e', {})).toMatchObject({ ok: false, attempts: 0, err: { message: 'outbound webhook: retry must be an object' } });
+		}
+		expect(srv.received).toHaveLength(0);
+	});
+
+	it('reads a number given as text, and takes null for the default', async () => {
+		srv.set((req, res) => { res.writeHead(302, { location: req.url + 'x' }); res.end(); });
+		expect(await deliverWebhook(cfg({ maxRedirects: '0' }), 't', 'e', {})).toMatchObject({ ok: false, err: { message: expect.stringContaining('too many redirects (>0)') } });
+		expect(srv.received).toHaveLength(1);
+		expect(await deliverWebhook(cfg({ maxRedirects: null }), 't', 'e', {})).toMatchObject({ ok: false, err: { message: expect.stringContaining('too many redirects (>5)') } });
+		expect(srv.received).toHaveLength(7);
+
+		srv.set((_req, res) => { res.writeHead(500); res.end(); });
+		expect(await deliverWebhook(cfg({ retry: { attempts: '1' } }), 't', 'e', {})).toMatchObject({ ok: false, attempts: 1 });
+		expect(await deliverWebhook(cfg({ retry: { attempts: null, initialDelayMs: '1', maxDelayMs: Infinity, backoffMultiplier: 0.5 } }), 't', 'e', {})).toMatchObject({ ok: false, attempts: 3 });
+		expect(await deliverWebhook(cfg({ retry: { attempts: 2, initialDelayMs: 1e12, maxDelayMs: '1' } }), 't', 'e', {})).toMatchObject({ ok: false, attempts: 2 });
+		expect(srv.received).toHaveLength(13);
+	});
+
 	it('refuses an idempotency key no header can carry, without a retry or a verdict on the endpoint', async () => {
 		const taken = [];
 		const hooks = { key: 'k', breaker: createWebhookBreaker({ failureThreshold: 1 }), budget: { take: (key) => { taken.push(key); return true; } } };

@@ -322,6 +322,35 @@ function readDeadline(config, name) {
 	return ms;
 }
 
+/**
+ * Read a number from the config. Text that is a number counts as one, as an
+ * environment variable gives it. Anything else ends the delivery: the default in
+ * its place would send more requests than the config asks for.
+ * @param {any} value @param {string} name @param {number} min @param {number} fallback
+ */
+function readNumber(value, name, min, fallback, integer = false) {
+	if (value == null) return fallback;
+	const n = typeof value === 'string' && value.trim() !== '' ? Number(value) : value;
+	if (typeof n !== 'number' || !(n >= min) || (integer && !Number.isInteger(n))) {
+		throw new Error('outbound webhook: ' + name + ' must be ' + (integer ? 'an integer' : 'a number') + ' of ' + min + ' or more');
+	}
+	return n;
+}
+
+/** Read what bounds one delivery, before anything of it starts. @param {any} config */
+function readLimits(config) {
+	const retry = config.retry ?? {};
+	if (typeof retry !== 'object') throw new Error('outbound webhook: retry must be an object');
+	return {
+		timeoutMs: readDeadline(config, 'timeoutMs'),
+		maxRedirects: readNumber(config.maxRedirects, 'maxRedirects', 0, 5, true),
+		attempts: readNumber(retry.attempts, 'retry.attempts', 1, 3, true),
+		initialDelayMs: readNumber(retry.initialDelayMs, 'retry.initialDelayMs', 0, 100),
+		maxDelayMs: Math.max(1, readNumber(retry.maxDelayMs, 'retry.maxDelayMs', 0, 5000)),
+		backoff: readNumber(retry.backoffMultiplier, 'retry.backoffMultiplier', 0, 2)
+	};
+}
+
 /** Backoff sleep through the runtime timer seam; unref'd so it never holds the loop. */
 function sleep(ms) {
 	return new Promise((resolve) => {
@@ -695,13 +724,8 @@ function headersForHop(hopUrl, initialOrigin, headers) {
  * `{ kind: 'delivered' }`, `{ kind: 'redirect', location }`, or
  * `{ kind: 'failed', err, attempts }` (terminal; the caller reports it).
  */
-async function attemptDelivery(url, lookup, headers, body, config, hooks) {
-	const retry = config.retry || {};
-	const attempts = Number.isInteger(retry.attempts) && retry.attempts > 0 ? retry.attempts : 3;
-	const initialDelayMs = retry.initialDelayMs ?? 100;
-	const maxDelayMs = Math.max(1, retry.maxDelayMs ?? 5000);
-	const backoff = retry.backoffMultiplier ?? 2;
-	const timeoutMs = readDeadline(config, 'timeoutMs');
+async function attemptDelivery(url, lookup, headers, body, limits, hooks) {
+	const { attempts, initialDelayMs, maxDelayMs, backoff, timeoutMs } = limits;
 	const budget = hooks && hooks.budget;
 
 	let lastErr;
@@ -757,8 +781,8 @@ async function attemptDelivery(url, lookup, headers, body, config, hooks) {
  *
  * @returns {Promise<{ ok: true } | { ok: false, err: Error, attempts: number }>}
  */
-async function deliverToUrl(initialUrl, headers, body, config, hooks) {
-	const maxRedirects = Number.isInteger(config.maxRedirects) && config.maxRedirects >= 0 ? config.maxRedirects : 5;
+async function deliverToUrl(initialUrl, headers, body, config, limits, hooks) {
+	const { maxRedirects } = limits;
 	// Keep the raw initial URL for hop 0's ssrfGate check so raw empty userinfo
 	// (`https://@host/`) is caught before `new URL().href` strips it, while
 	// canonicalising `url` for loop detection and cross-origin header stripping.
@@ -831,7 +855,7 @@ async function deliverToUrl(initialUrl, headers, body, config, hooks) {
 			}
 		}
 
-		const result = await attemptDelivery(url, gate.lookup, headersForHop(url, initialOrigin, headers), body, config, hooks);
+		const result = await attemptDelivery(url, gate.lookup, headersForHop(url, initialOrigin, headers), body, limits, hooks);
 		if (result.kind === 'delivered') return { ok: true };
 		if (result.kind === 'failed') {
 			return { ok: false, err: result.err, attempts: result.attempts };
@@ -893,7 +917,7 @@ async function deliverToUrl(initialUrl, headers, body, config, hooks) {
 export async function deliverWebhook(config, topic, event, data, hooks) {
 	try {
 		const cbMs = readDeadline(config, 'callbackTimeoutMs');
-		readDeadline(config, 'timeoutMs');
+		const limits = readLimits(config);
 		const payload = config.transform
 			? await callWithTimeout(() => config.transform(event, data), cbMs, 'transform')
 			: { event, data };
@@ -981,7 +1005,7 @@ export async function deliverWebhook(config, topic, event, data, hooks) {
 				headers['x-webhook-signature'] = signature;
 			}
 
-			const outcome = await deliverToUrl(url, headers, body, config, hooks);
+			const outcome = await deliverToUrl(url, headers, body, config, limits, hooks);
 			if (breaker) {
 				if (outcome.ok) {
 					breaker.success(breakerKey);

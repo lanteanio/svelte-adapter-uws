@@ -1730,6 +1730,10 @@ describe('safe-url: TOCTOU pinning (checkUrlResolved + createPinnedLookup + vali
 		const privLookup = createPinnedLookup(['127.0.0.1'], { allowPrivate: true });
 		expect(await answerOf(privLookup, 'local.test')).toEqual({ err: null, addr: '127.0.0.1', fam: 4 });
 		expect(() => createPinnedLookup(['localhost'], { allowPrivate: true })).toThrow(TypeError);
+		// Only `true` opts in, not the text of an environment variable.
+		for (const allowPrivate of ['false', 'true', 1]) {
+			expect(() => createPinnedLookup(['127.0.0.1'], /** @type {any} */ ({ allowPrivate }))).toThrow(TypeError);
+		}
 	});
 
 	it('createPinnedLookup never calls back before it has returned', async () => {
@@ -1892,6 +1896,12 @@ describe('safe-url: TOCTOU pinning (checkUrlResolved + createPinnedLookup + vali
 				resolve: async () => ['127.0.0.1']
 			})
 		).toEqual({ safe: false, reason: 'loopback' });
+
+		// Only `true` permits a downgrade, not the text of an environment variable.
+		for (const allowDowngrade of ['false', 'true', 1]) {
+			expect(await validateRedirectHop('https://a.example/', 'http://b.example/ok', /** @type {any} */ ({ allowDowngrade, resolve })))
+				.toEqual({ safe: false, reason: 'protocol-downgrade' });
+		}
 
 		// Explicit allowDowngrade permits https -> http when destination is safe.
 		expect(

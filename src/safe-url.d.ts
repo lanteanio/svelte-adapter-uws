@@ -196,7 +196,8 @@ export interface PinnedLookupOptions {
 	/**
 	 * Set `true` only when deliberately pinning non-public IP literals (e.g.
 	 * alongside `mode: 'off'`). Default `false`: every address is verified
-	 * against `classifyAddress` and blocked ranges throw `TypeError`.
+	 * against `classifyAddress` and blocked ranges throw `TypeError`. Any
+	 * value but `true` counts as `false`.
 	 */
 	allowPrivate?: boolean;
 	/** Forwarded to `classifyAddress` when `allowPrivate` is not `true`. */
@@ -249,7 +250,7 @@ export interface PinnedLookupFunction {
 export interface ValidateRedirectOptions extends SafeUrlOptions {
 	/**
 	 * Permit an `https:` to `http:` redirect. Default `false` (fails closed
-	 * with `protocol-downgrade`).
+	 * with `protocol-downgrade`), and any value but `true` counts as `false`.
 	 */
 	allowDowngrade?: boolean;
 }

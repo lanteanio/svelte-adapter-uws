@@ -62,15 +62,16 @@ export interface WebhookDeliveryConfig<Event = string, Data = any> {
 	/** A second secret that ALSO signs (comma-appended) during a key rotation, so
 	 * a receiver still verifying the old key keeps accepting deliveries. */
 	previousSecret?: string;
-	/** Retry policy for one delivery (5xx / 429 / network error / timeout). */
+	/** Retry policy for one delivery (5xx / 429 / network error / timeout). A value
+	 * out of its range ends the delivery before a request, with `attempts: 0`. */
 	retry?: {
-		/** Max attempts (default 3). */
+		/** Max attempts (default 3), an integer of 1 or more. */
 		attempts?: number;
-		/** First backoff ceiling in ms (default 100). */
+		/** First backoff ceiling in ms (default 100), 0 or more. */
 		initialDelayMs?: number;
-		/** Backoff ceiling cap in ms (default 5000). No wait is longer than 2147483647 ms. */
+		/** Backoff ceiling cap in ms (default 5000), 0 or more. No wait is longer than 2147483647 ms. */
 		maxDelayMs?: number;
-		/** Exponential multiplier (default 2). */
+		/** Exponential multiplier (default 2), 0 or more. */
 		backoffMultiplier?: number;
 	};
 	/** SSRF posture: 'strict' (default) / 'allowlist' enforce the private-range
@@ -93,7 +94,8 @@ export interface WebhookDeliveryConfig<Event = string, Data = any> {
 	 * rebinding pin and range check are unchanged. 0 disables. Default 30000
 	 * with the built-in resolver, 0 with a custom `resolve`. */
 	pinCacheMs?: number;
-	/** Max redirect hops, each re-gated (default 5). */
+	/** Max redirect hops, each re-gated (default 5). An integer of 0 or more, 0
+	 * follows none. Any other value ends the delivery before a request. */
 	maxRedirects?: number;
 	/** Per-attempt absolute deadline in ms covering DNS+connect+TTFB+body (default 10000, from 1 to 2147483647). */
 	timeoutMs?: number;
