@@ -46,7 +46,7 @@ import { encodePresence, PRESENCE_CAPABILITY, PRESENCE_SCHEMA_VERSION } from './
 import { setTimer, clearTimer, setIntervalTimer, clearIntervalTimer } from '../../runtime/runtime.js';
 import { detachName } from '../../runtime/utils/topic.js';
 import { createFixedDelayQueue } from '../../runtime/utils/timing-wheel.js';
-import { trackedSubscribe, trackedUnsubscribe, subscribeMemberTap, releaseMemberTap, observeSubscriptionRemovals, registerDerivedTopicPrefix, markSideEffectHooks, afterServerGrant, authorizeDerivedSubscribe, isValidWireTopic } from '../../runtime/utils.js';
+import { trackedSubscribe, trackedUnsubscribe, observableSubscriptions, subscribeMemberTap, releaseMemberTap, observeSubscriptionRemovals, registerDerivedTopicPrefix, markSideEffectHooks, afterServerGrant, authorizeDerivedSubscribe, isValidWireTopic } from '../../runtime/utils.js';
 import { isSensitiveFieldName, isStructurallyUnsafeFieldName, MAX_PROJECTION_DEPTH, exceedsDepth, isUnsafeProjectionFieldName } from '../_shared/sensitive.js';
 import { readPluginOptions, assertBooleanOption, assertStringArrayOption, assertTimerCeiling } from '../_shared/options.js';
 import { mayHoldAfterClose } from '../../runtime/utils/close-contract.js';
@@ -1482,12 +1482,23 @@ export function createPresence(options = {}) {
 		const presenceTopic = TOPIC_PREFIX + topic;
 		let reason = null;
 		let passed = false;
+		const holds = (name) => observableSubscriptions(ws, name)?.has(name) === true;
+		/** @type {{ requireGrant: true, tap: string, tapOnly?: boolean }} */
+		const check = { requireGrant: true, tap: presenceTopic };
 		const allowed = await authorizeDerivedSubscribe(ws, topic, async () => {
 			if (limited && snapshots && (reason = await snapshots.request(ws, topic)) !== null) return reason;
 			passed = limited;
-			reason = await platform.checkSubscribe(ws, topic, { requireGrant: true });
+			reason = await platform.checkSubscribe(ws, topic, check);
 			return reason;
 		}, { tap: presenceTopic, inHook: !limited, install: () => {
+			// Let through because join() has put it on the channel: it gets the list and
+			// stays a member. An observer would keep the channel, and with it the list,
+			// after it has been taken out of the room.
+			if (check.tapOnly && !holds(topic)) {
+				if (!holds(presenceTopic)) return false;
+				emitTo(ws, presenceTopic, 'state', snapshotState(topicPresence.get(topic)), platform);
+				return true;
+			}
 			// Record the observer interest BEFORE subscribing so leaveTopic knows
 			// the socket still wants the channel even after its participant role
 			// (if any) leaves.

@@ -11,6 +11,7 @@
 
 import { describe, it, expect } from 'vitest';
 import {
+	deniesUngrantedObserve,
 	hasAuthorizingSubscribeHook,
 	carriesPreParsedEnvelope,
 	deniesWireSystemTopicSubscribe,
@@ -20,7 +21,7 @@ import {
 	recoverIsRevoked,
 	exceedsSubscriptionCap
 } from '../src/runtime/utils/subscribe-policy.js';
-import { registerPluginOwnedPrefix, isPluginOwnedTopic, markSideEffectHooks } from '../src/runtime/utils/ws-symbols.js';
+import { WS_SUBSCRIPTIONS, registerPluginOwnedPrefix, isPluginOwnedTopic, markSideEffectHooks } from '../src/runtime/utils/ws-symbols.js';
 
 registerPluginOwnedPrefix('__policytest:');
 
@@ -306,4 +307,20 @@ describe('hasAuthorizingSubscribeHook', () => {
 		expect(hasAuthorizingSubscribeHook({ subscribe: appSub, subscribeBatch: false })).toBe(true);
 		expect(hasAuthorizingSubscribeHook({ subscribe: appSub, subscribeBatch: {} })).toBe(false);
 	});
+});
+
+it('counts only a confirmed channel of the very topic like the topic itself', () => {
+	const subs = new Set(['held', '__list:room', '__cursor:__move:room', 'list:room', '__list:other']);
+	const ws = { getUserData: () => ({ [WS_SUBSCRIPTIONS]: subs }) };
+	const denies = (tap, topic = 'room') => deniesUngrantedObserve(true, false, subs, topic, ws, { tap });
+	expect(denies('__list:room')).toBe(false);
+	const answers = [[true, 'room'], [false, 'room'], [true, 'held']].map(([armed, topic]) => {
+		const options = { tap: '__list:' + topic };
+		return [deniesUngrantedObserve(armed, false, subs, topic, ws, options), options.tapOnly];
+	});
+	expect(answers).toEqual([[false, true], [false, undefined], [false, undefined]]);
+	for (const tap of [undefined, 7, 'room', 'list:room', '__list:other', '__cursor:room', '__cursor:__move:room']) {
+		expect(denies(tap), String(tap)).toBe(true);
+	}
+	expect(denies('__list:room', 'oom')).toBe(true);
 });

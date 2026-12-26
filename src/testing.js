@@ -3551,7 +3551,7 @@ export async function createTestServer(input = {}) {
 				observerRequiresMembership = requiresObserverMembership(handler.subscribe, handler.subscribeBatch);
 				const granted = observableSubscriptions(ws, topic);
 				if (granted === undefined) { closedWsAbortsT++; return 'FORBIDDEN'; }
-				if (deniesUngrantedObserve(wireSubscribeArmed(SUBSCRIBE_AUTHZ_T, ws.getUserData()), observerRequiresMembership, granted, topic)) {
+				if (deniesUngrantedObserve(wireSubscribeArmed(SUBSCRIBE_AUTHZ_T, ws.getUserData()), observerRequiresMembership, granted, topic, ws, opts)) {
 					// A simulated run must not depend on what an earlier one reported.
 					if (!options.__app) noticeUnheldSnapshot(ws, topic, SUBSCRIBE_AUTHZ_T);
 					return 'FORBIDDEN';
@@ -3571,7 +3571,7 @@ export async function createTestServer(input = {}) {
 				// not produce an allow answer after it is gone.
 				const granted = observableSubscriptions(ws, topic);
 				if (granted === undefined) { closedWsAbortsT++; return 'FORBIDDEN'; }
-				if (deniesUngrantedObserve(wireSubscribeArmed(SUBSCRIBE_AUTHZ_T, ws.getUserData()), observerRequiresMembership, granted, topic)) {
+				if (deniesUngrantedObserve(wireSubscribeArmed(SUBSCRIBE_AUTHZ_T, ws.getUserData()), observerRequiresMembership, granted, topic, ws, opts)) {
 					return 'FORBIDDEN';
 				}
 			}

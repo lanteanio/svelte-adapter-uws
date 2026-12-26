@@ -29,6 +29,13 @@ export async function subscribe(ws, topic, ctx) {
 		// This application hook authorizes the base topic without joining presence.
 		return;
 	}
+	if (topic.startsWith('late-')) {
+		if (!ctx.authorizationOnly) return;
+		ctx.platform.send(ws, 'probe', 'late-check', { topic });
+		if (topic.startsWith('late-refused-')) return false;
+		if (topic.startsWith('late-wait-')) await new Promise(resolve => { pendingPresenceGrants.set(ws, resolve); });
+		return;
+	}
 	if (topic.startsWith('reconnect-')) await new Promise(resolve => setTimeout(resolve, 70));
 	// The socket can close while the delayed grant is outstanding.
 	if (!stopping && checks.has(ws)) return presence.hooks.subscribe(ws, topic, ctx);
@@ -38,6 +45,25 @@ export function message(ws, ctx) {
 	const msg = ctx.msg ?? JSON.parse(Buffer.from(ctx.data).toString());
 	if (msg.type === 'read-tap') {
 		ctx.platform.send(ws, 'probe', 'cursor-tap', { held: ws.isSubscribed('__cursor:' + msg.topic) });
+		return;
+	}
+	if (msg.type === 'enter' || msg.type === 'enter-raw') {
+		if (msg.type === 'enter-raw') {
+			ws.subscribe('__cursor:' + msg.topic);
+			ws.subscribe('__presence:' + msg.topic);
+		} else presence.join(ws, msg.topic, ctx.platform);
+		Promise.resolve(msg.type === 'enter' && cursors.attach(ws, msg.topic, ctx.platform))
+			.then(() => ctx.platform.send(ws, 'probe', 'entered', { topic: msg.topic }), () => {});
+		return;
+	}
+	if (msg.type === 'take-out') {
+		cursors.detach(ws, msg.topic, ctx.platform);
+		presence.hooks.unsubscribe(ws, msg.topic, ctx);
+		ctx.platform.send(ws, 'probe', 'taken-out', { topic: msg.topic });
+		return;
+	}
+	if (msg.type === 'cursor') {
+		cursors.hooks.message(ws, ctx);
 		return;
 	}
 	if (msg.type === 'allow-presence-base') {

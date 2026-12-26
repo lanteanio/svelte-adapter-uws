@@ -2962,6 +2962,8 @@ export const platform = {
 	 * serve an unheld observer without invoking plugin join hooks.
 	 * Observer mode uses the configured client wire-topic alphabet. Ordinary
 	 * server checks may authorize a topic before establishing membership.
+	 * `tap` names the plugin's own channel of the topic, such as
+	 * `__cursor:{topic}`. Confirmed membership of it counts as well.
 	 *
 	 * @example
 	 * ```js
@@ -3004,7 +3006,7 @@ export const platform = {
 			observerRequiresMembership = requiresObserverMembership(wsModule.subscribe, wsModule.subscribeBatch);
 			const granted = observableSubscriptions(ws, topic);
 			if (granted === undefined) { counters.closedWsAborts++; return 'FORBIDDEN'; }
-			if (deniesUngrantedObserve(wireSubscribeArmed(subscribeAuth.enabled, ws.getUserData()), observerRequiresMembership, granted, topic)) {
+			if (deniesUngrantedObserve(wireSubscribeArmed(subscribeAuth.enabled, ws.getUserData()), observerRequiresMembership, granted, topic, ws, options)) {
 				noticeUnheldSnapshot(ws, topic, subscribeAuth.enabled, workerData?.startupNotices);
 				return 'FORBIDDEN';
 			}
@@ -3025,7 +3027,7 @@ export const platform = {
 			// revoke-then-regrant is visible because the topic is present again.
 			const granted = observableSubscriptions(ws, topic);
 			if (granted === undefined) { counters.closedWsAborts++; return 'FORBIDDEN'; }
-			if (deniesUngrantedObserve(wireSubscribeArmed(subscribeAuth.enabled, ws.getUserData()), observerRequiresMembership, granted, topic)) {
+			if (deniesUngrantedObserve(wireSubscribeArmed(subscribeAuth.enabled, ws.getUserData()), observerRequiresMembership, granted, topic, ws, options)) {
 				return 'FORBIDDEN';
 			}
 		}

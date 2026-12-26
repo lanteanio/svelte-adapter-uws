@@ -824,6 +824,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   could take every waiting place, and pushes for all other keys were refused.
 - The guide for `ctx.rng` in smooth entities says that the page knows its numbers in
   advance and that dice, loot or damage belong on the server.
+- A page that shows cursors or members only after the server has put it in the room with
+  `cursors.attach` or `presence.join` sees the people at once, as with 0.5. It saw nobody
+  for up to 30 seconds. `platform.checkSubscribe` takes the channel of a plugin as `tap`.
 - A page still open on 0.5 gets the cursor list and the presence list again when it reconnects
   to a 0.6 server that accepts its subscribe to the topic. It asks before it subscribes and
   got no answer, so every person was there with an old cursor and a new one.
