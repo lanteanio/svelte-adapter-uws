@@ -11,7 +11,7 @@ import { clientWritable as writable, subscribeWithCleanup } from './client-store
 import { requestNFrame } from './runtime/wire.js';
 import { monotonicNow, setTimer, clearTimer, microtask, dispersedReconnectDelay } from './client-runtime.js';
 import { formatDiagnostic } from './client-diagnostic.js';
-import { SOCKET_OPEN, singleton, wireCodecs, provideTopicPlane, readBinaryFrame, isSourceGapFrame, utf8ByteLength } from './client-connection.js';
+import { SOCKET_OPEN, singleton, wireCodecs, provideTopicPlane, readBinaryFrame, utf8ByteLength } from './client-connection.js';
 
 /**
  * Topics a framework has marked SERVER-MANAGED: the server subscribes the
@@ -137,8 +137,7 @@ function createTopicPlane(connection, link) {
 	/** @type {Map<string, number>} */
 	const lastSeenSeqs = frames.seqs;
 
-	/** @type {Map<string, { ref: number, highest?: number, highestEpoch?: number }>} */
-	const pendingRecoveries = new Map();
+	const pendingRecoveries = frames.recoveries;
 
 	/** @type {Map<string, number>} */
 	const lastSeenEpochs = frames.epochs;
@@ -209,9 +208,6 @@ function createTopicPlane(connection, link) {
 	// for more at a low-water mark. The deadline is absolute (set when the
 	// window arrives) and compared against the wall clock; never decremented.
 	// A window granted before this plane attached carries over unspent.
-	let _flowActive = frames.leaseActive;
-	let _flowAvail = frames.lease?.count ?? 0;
-	let _flowExpiresAt = frames.lease?.expiresAt ?? 0;
 	const _FLOW_LOW_WATER = 64;
 	const _FLOW_REQUEST_N = 256;
 	const _FLOW_MAX_QUEUE = 256;
@@ -238,7 +234,7 @@ function createTopicPlane(connection, link) {
 	let _onFlowDegraded = null;
 
 	function _flowFresh() {
-		return _flowAvail > 0 && monotonicNow() < _flowExpiresAt;
+		return frames.lease?.count > 0 && monotonicNow() < frames.lease.expiresAt;
 	}
 	function _setFlowDegraded(d) {
 		if (d === _flowDegraded) return;
@@ -246,9 +242,9 @@ function createTopicPlane(connection, link) {
 		if (_onFlowDegraded) _onFlowDegraded(d);
 	}
 	function _maybeReplenish() {
-		if (!_flowActive) return;
+		if (!frames.leaseActive) return;
 		if (_flowReplenishSent) return; // at most one request per window
-		if (_flowQueue.length > 0 || !_flowFresh() || _flowAvail <= _FLOW_LOW_WATER) {
+		if (_flowQueue.length > 0 || !_flowFresh() || frames.lease.count <= _FLOW_LOW_WATER) {
 			_flowReplenishSent = true;
 			const ws = openSocket();
 			if (ws) {
@@ -280,8 +276,8 @@ function createTopicPlane(connection, link) {
 	}
 	// Gate one flow-controlled send. Return false only when the queue drops it.
 	function _flowSend(doSend) {
-		if (!_flowActive) { doSend(); return true; }
-		if (_flowFresh()) { _flowAvail--; doSend(); _maybeReplenish(); return true; }
+		if (!frames.leaseActive) { doSend(); return true; }
+		if (_flowFresh()) { frames.lease.count--; doSend(); _maybeReplenish(); return true; }
 		if (_flowQueue.length < _FLOW_MAX_QUEUE) {
 			_flowQueue.push(doSend);
 			_setFlowDegraded(true);
@@ -293,18 +289,14 @@ function createTopicPlane(connection, link) {
 		_setFlowDegraded(true);
 		return false;
 	}
-	// Apply a fresh window and drain the queue in FIFO order.
-	/** @param {{ count: number, expiresAt: number }} window */
-	function _applyFlowWindow(window) {
-		_flowActive = true;
-		_flowExpiresAt = window.expiresAt;
-		_flowAvail = window.count;
-		// A fresh window clears the replenish latch so the next low-water
-		// crossing can ask for more again.
+	// A fresh window: drain the queue in FIFO order.
+	function _applyFlowWindow() {
+		// It clears the replenish latch so the next low-water crossing can ask
+		// for more again.
 		_flowReplenishSent = false;
-		while (_flowAvail > 0 && _flowQueue.length > 0) {
+		while (frames.lease?.count > 0 && _flowQueue.length > 0) {
 			const doSend = _flowQueue.shift();
-			_flowAvail--;
+			frames.lease.count--;
 			if (doSend) doSend();
 		}
 		if (_flowQueue.length === 0) _setFlowDegraded(false);
@@ -754,87 +746,21 @@ function createTopicPlane(connection, link) {
 		return { subscribe: wrappedSubscribe, scan: makeScan({ subscribe: wrappedSubscribe }) };
 	}
 
-	// Dispatch a single inbound event envelope through the per-topic
-	// store ladder. Extracted so that a batched frame ({type:'batch',
-	// events:[...]}) can drive each contained event through the same
-	// path - indistinguishable from N individual frames except for
-	// the latency drop and the lower onmessage bill.
-	//
-	// The frame state in client-connection.js keeps the same sequence rules
-	// for the frames before a plane attaches; test/client-late-plane.test.js
-	// compares the two copies, so change both together.
-	//
-	// `json` says the frame arrived as JSON text, the only carriage of an
-	// external-source gap notice (PROTOCOL.md section 4.1). Binary frames pass
-	// nothing, so they are never marked.
+	// Dispatch one inbound event through the per-topic store ladder. Every
+	// event of a batched frame ({type:'batch', events:[...]}) takes the same
+	// path - indistinguishable from N individual frames except for the latency
+	// drop and the lower onmessage bill.
 	/**
 	 * @param {any} msg
 	 * @param {boolean} [json]
 	 */
 	function dispatchEvent(msg, json) {
-		/** @type {import('./client.js').WSEvent} */
-		const wsEvent = { topic: msg.topic, event: msg.event, data: msg.data };
-		// Additive frame metadata rides the dispatched envelope: `t` is a
-		// codec-reconstructed server stamp (the time axis interpolation
-		// ingests), `seq` the per-topic sequence. Consumers that never read
-		// them are unaffected - the store merges ignore extra fields.
-		if (typeof msg.id === 'string' || Number.isFinite(msg.id)) wsEvent.id = msg.id;
-		if (typeof msg.t === 'number') wsEvent.t = msg.t;
-		if (typeof msg.seq === 'number') {
-			wsEvent.seq = msg.seq;
-			if (typeof msg.epoch === 'number' && (msg.epoch >>> 0) === msg.epoch) wsEvent.epoch = msg.epoch;
-		}
-		if (typeof msg.j === 'number') wsEvent.j = msg.j;
-		if (json === true && msg.event === '__realtime.gap' && isSourceGapFrame(msg)) wsEvent.sourceGap = true;
-		if (debug) console.log('[ws] <-', msg.topic, msg.event, msg.data);
-		if (typeof msg.seq === 'number') {
-			const frameEpoch = wsEvent.epoch;
-			const ackedEpoch = lastSeenEpochs.get(msg.topic);
-			if (frameEpoch !== undefined && Number.isSafeInteger(msg.seq) && msg.seq > 0 && (ackedEpoch === undefined || frameEpoch === ackedEpoch)) {
-				const pending = pendingRecoveries.size === 0 ? undefined : pendingRecoveries.get(msg.topic);
-				if (pending) {
-					if (pending.highest === undefined || msg.seq > pending.highest) {
-						pending.highest = msg.seq;
-						pending.highestEpoch = frameEpoch;
-					}
-				} else {
-					const prev = lastSeenSeqs.get(msg.topic);
-					if (prev === undefined || msg.seq > prev) lastSeenSeqs.set(msg.topic, msg.seq);
-					if (ackedEpoch === undefined) frames.recordEpoch(msg.topic, frameEpoch);
-				}
-			}
-		} else if ((msg.event === 'truncated' || msg.event === 'rehydrate' || msg.event === 'gap' ||
-			msg.event === 'denied' || (msg.event === 'end' && msg.data?.truncated === true)) &&
-			typeof msg.topic === 'string' && msg.topic.startsWith('__replay:')) {
-			// A lost window invalidates the offset, not its sequence-space
-			// identity. Truncation keeps that identity; a gap keeps the old
-			// epoch so the server's new one forces a cold rehydrate. Only an
-			// explicit rehydrate announces the replacement generation.
-			const baseTopic = msg.topic.slice('__replay:'.length);
-			lastSeenSeqs.delete(baseTopic);
-			const pending = pendingRecoveries.get(baseTopic);
-			if (pending) { pending.highest = undefined; pending.lost = true; }
-			if (msg.event === 'rehydrate' && typeof msg.data?.epoch === 'number') {
-				frames.recordEpoch(baseTopic, msg.data.epoch);
-			}
-		} else if (pendingRecoveries.size > 0 && msg.event === 'msg' && msg.data && msg.data.reqId === undefined && msg.topic?.startsWith?.('__replay:')) {
-			// A replayed message belongs to the epoch this recovery asked with. One
-			// with a reqId answers a request that may start above the offset.
-			const baseTopic = msg.topic.slice('__replay:'.length);
-			const pending = pendingRecoveries.get(baseTopic);
-			const { seq } = msg.data;
-			if (pending && !pending.lost && Number.isSafeInteger(seq) && !(seq <= pending.highest)) {
-				pending.highest = seq;
-				pending.highestEpoch = lastSeenEpochs.get(baseTopic);
-			}
-		}
+		const wsEvent = frames.read(msg, json);
 		latestEvent = wsEvent;
 		if (eventsSubscribed) eventsStore.set(wsEvent);
-		const tStore = topicStores.get(msg.topic);
-		if (tStore) tStore.set(wsEvent);
+		topicStores.get(msg.topic)?.set(wsEvent);
 		if (eventStores.size > 0) {
-			const eStore = eventStores.get(`${msg.topic}\0${msg.event}`);
-			if (eStore) eStore.set(wsEvent.sourceGap ? { data: msg.data, sourceGap: true } : { data: msg.data });
+			eventStores.get(`${msg.topic}\0${msg.event}`)?.set(wsEvent.sourceGap ? { data: msg.data, sourceGap: true } : { data: msg.data });
 		}
 	}
 
@@ -918,9 +844,6 @@ function createTopicPlane(connection, link) {
 			resetWireDecoderStates();
 			pendingSubscribes = null;
 			pendingUnsubscribes = null;
-			_flowActive = false;
-			_flowAvail = 0;
-			_flowExpiresAt = 0;
 			_flowQueue.length = 0;
 			_flowReplenishSent = false;
 			_flowReportedQueue = 0;
@@ -959,11 +882,9 @@ function createTopicPlane(connection, link) {
 			// Flow-control and topic-id frames go to the frame state, which
 			// records them; a fresh window is then applied here and drains any
 			// queued flow-controlled sends.
+			const window = frames.lease;
 			if (frames.control(msg)) {
-				_flowActive = frames.leaseActive;
-				if ((msg.type === 'lease' || (msg.type === 'hello-ok' && msg.lease != null && typeof msg.lease === 'object' && typeof msg.lease.count === 'number' && typeof msg.lease.ttlMs === 'number')) && frames.lease !== null) {
-					_applyFlowWindow(frames.lease);
-				}
+				if (frames.lease !== window) _applyFlowWindow();
 				return true;
 			}
 			if ((msg.type === 'subscribed' || msg.type === 'subscribe-denied') && releasedRefs.delete(msg.ref + ' ' + msg.topic)) return true;

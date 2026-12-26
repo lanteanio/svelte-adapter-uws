@@ -8,8 +8,8 @@
 // keeps only what the importing code reaches.
 import { clientWritable as writable } from './client-store.js';
 import { parseBinaryFrame } from './runtime/wire.js';
-import { parseWireWelcome, WIRE_REVISION } from './runtime/utils/wire-revision.js';
 import { decodeValueExact } from './runtime/wire-value.js';
+import { parseWireWelcome, WIRE_REVISION } from './runtime/utils/wire-revision.js';
 import { now, monotonicNow, randomFloat, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, nextReconnectDelay, dispersedReconnectDelay, classifyCloseCode, UNAUTHORIZED_CLOSE_CODE, drainAdvisory } from './client-runtime.js';
 import { formatDiagnostic } from './client-diagnostic.js';
 import { LEAVE_CLOSE_CODE, REVOCATION_CLOSE_CODE } from './runtime/utils/close-contract.js';
@@ -488,11 +488,11 @@ function recordWireId(wireIds, msg, debug) {
  * The frame state of one connection: what its frames establish for the topic
  * plane, kept from the first frame on - the binary topic-ids of the current
  * socket, the highest seq and the epoch per topic, the flow-control window and
- * the latest event. The plane reads and keeps it once attached. Until then
- * the core hands frames to `event`, `binary` and `control` here, so a plane
- * that attaches to an open connection starts where one attached at creation
- * would be. Subscription acknowledgements answer subscribe frames, which only
- * a plane sends, so none arrive before one attaches.
+ * the latest event. The plane works on this same state once attached. Until
+ * then the core hands frames to `event`, `binary` and `control` here, so a
+ * plane that attaches to an open connection starts where one attached at
+ * creation would be. Subscription acknowledgements answer subscribe frames,
+ * which only a plane sends, so none arrive before one attaches.
  * @param {boolean} debug
  */
 function createFrameState(debug) {
@@ -503,6 +503,11 @@ function createFrameState(debug) {
 		seqs: new Map(),
 		/** @type {Map<string, number>} */
 		epochs: new Map(),
+		/**
+		 * Recoveries a plane asked for and has no answer to yet.
+		 * @type {Map<string, { ref: number, highest?: number, highestEpoch?: number, lost?: boolean }>}
+		 */
+		recoveries: new Map(),
 		/** @type {Map<string, number>} */
 		topicRefCounts: new Map(),
 		/** @type {Set<string>} */
@@ -533,45 +538,74 @@ function createFrameState(debug) {
 		/** @type {import('./client.js').WSEvent | null} */
 		latest: null,
 		/**
-		 * Keep what one data event establishes: its topic's highest seq - or,
-		 * for a lost replay window, the dropped offset and an announced epoch -
-		 * and the event itself as the latest one. The rules are the topic
-		 * plane's dispatchEvent (client-topics.js), which runs them inline on
-		 * the hot path; no recovery is pending before a plane subscribes
-		 * anything. test/client-late-plane.test.js runs both on every branch
-		 * and compares the two copies' source.
+		 * Turn one data frame into the event the page sees, and keep what it
+		 * establishes: its topic's highest seq, or, for a lost replay window, the
+		 * dropped offset and an announced epoch. While a recovery of the topic is
+		 * unanswered its seqs count towards that recovery instead.
 		 * @param {any} msg
 		 * @param {boolean} [json] - the frame arrived as JSON text, so it can be
-		 *   an external-source gap notice; binary frames pass nothing
+		 *   an external-source gap notice (PROTOCOL.md section 4.1); binary
+		 *   frames pass nothing
+		 * @returns {import('./client.js').WSEvent}
 		 */
-		event(msg, json) {
+		read(msg, json) {
+			const { topic, event, data, seq } = msg;
 			/** @type {import('./client.js').WSEvent} */
-			const wsEvent = { topic: msg.topic, event: msg.event, data: msg.data };
+			const wsEvent = { topic, event, data };
+			// Additive frame metadata rides the dispatched envelope: `t` is a
+			// codec-reconstructed server stamp (the time axis interpolation
+			// ingests), `seq` the per-topic sequence. Consumers that never read
+			// them are unaffected - the store merges ignore extra fields.
 			if (typeof msg.id === 'string' || Number.isFinite(msg.id)) wsEvent.id = msg.id;
 			if (typeof msg.t === 'number') wsEvent.t = msg.t;
-			if (typeof msg.seq === 'number') {
-				wsEvent.seq = msg.seq;
+			if (typeof seq === 'number') {
+				wsEvent.seq = seq;
 				if (typeof msg.epoch === 'number' && (msg.epoch >>> 0) === msg.epoch) wsEvent.epoch = msg.epoch;
 			}
 			if (typeof msg.j === 'number') wsEvent.j = msg.j;
-			if (json === true && msg.event === '__realtime.gap' && isSourceGapFrame(msg)) wsEvent.sourceGap = true;
-			if (debug) console.log('[ws] <-', msg.topic, msg.event, msg.data);
-			if (typeof msg.seq === 'number') {
-				const frameEpoch = wsEvent.epoch;
-				const ackedEpoch = frames.epochs.get(msg.topic);
-				if (frameEpoch !== undefined && Number.isSafeInteger(msg.seq) && msg.seq > 0 && (ackedEpoch === undefined || frameEpoch === ackedEpoch)) {
-					const prev = frames.seqs.get(msg.topic);
-					if (prev === undefined || msg.seq > prev) frames.seqs.set(msg.topic, msg.seq);
-					if (ackedEpoch === undefined) frames.recordEpoch(msg.topic, frameEpoch);
+			if (json === true && event === '__realtime.gap' && isSourceGapFrame(msg)) wsEvent.sourceGap = true;
+			if (debug) console.log('[ws] <-', topic, event, data);
+			if (typeof seq === 'number') {
+				const { epoch } = wsEvent;
+				const known = frames.epochs.get(topic);
+				if (epoch !== undefined && Number.isSafeInteger(seq) && seq > 0 && (known === undefined || epoch === known)) {
+					const pending = frames.recoveries.get(topic);
+					if (pending) {
+						if (pending.highest === undefined || seq > pending.highest) {
+							pending.highest = seq;
+							pending.highestEpoch = epoch;
+						}
+					} else {
+						if (!(seq <= frames.seqs.get(topic))) frames.seqs.set(topic, seq);
+						if (known === undefined) frames.recordEpoch(topic, epoch);
+					}
 				}
-			} else if ((msg.event === 'truncated' || msg.event === 'rehydrate' || msg.event === 'gap' ||
-				msg.event === 'denied' || (msg.event === 'end' && msg.data?.truncated === true)) &&
-				typeof msg.topic === 'string' && msg.topic.startsWith('__replay:')) {
-				const baseTopic = msg.topic.slice('__replay:'.length);
-				frames.seqs.delete(baseTopic);
-				if (msg.event === 'rehydrate' && typeof msg.data?.epoch === 'number') frames.recordEpoch(baseTopic, msg.data.epoch);
+			} else if (typeof topic === 'string' && topic.startsWith('__replay:')) {
+				const base = topic.slice(9);
+				const pending = frames.recoveries.get(base);
+				if (event === 'truncated' || event === 'rehydrate' || event === 'gap' || event === 'denied' || (event === 'end' && data?.truncated === true)) {
+					// A lost window invalidates the offset, not its sequence-space
+					// identity. Truncation keeps that identity; a gap keeps the old
+					// epoch so the server's new one forces a cold rehydrate. Only an
+					// explicit rehydrate announces the replacement generation.
+					frames.seqs.delete(base);
+					if (pending) {
+						pending.highest = undefined;
+						pending.lost = true;
+					}
+					if (event === 'rehydrate' && typeof data?.epoch === 'number') frames.recordEpoch(base, data.epoch);
+				} else if (pending && !pending.lost && event === 'msg' && data && data.reqId === undefined && Number.isSafeInteger(data.seq) && !(data.seq <= pending.highest)) {
+					// A replayed message belongs to the epoch this recovery asked with. One
+					// with a reqId answers a request that may start above the offset.
+					pending.highest = data.seq;
+					pending.highestEpoch = frames.epochs.get(base);
+				}
 			}
-			frames.latest = wsEvent;
+			return wsEvent;
+		},
+		/** @param {any} msg @param {boolean} [json] */
+		event(msg, json) {
+			frames.latest = frames.read(msg, json);
 		},
 		/** @param {ArrayBuffer} data @returns {string | undefined} */
 		topicOf(data) {
