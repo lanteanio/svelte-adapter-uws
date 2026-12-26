@@ -1,5 +1,4 @@
-import type { Platform } from '../../index.js';
-import type { WebSocket } from 'uWebSockets.js';
+import type { Platform, PortableWebSocket } from '../../index.js';
 
 export interface ReplayOptions {
 	/**
@@ -152,14 +151,14 @@ export type ReplayAdmittedHandler = (reqId: number | string | undefined, send: R
  * ```
  */
 export function authorizeReplay(
-	ws: WebSocket<any>,
+	ws: PortableWebSocket<any>,
 	topic: string,
 	platform: Platform,
 	reqId: number | string | undefined,
 	replay: ReplayAdmittedHandler
 ): Promise<string | null>;
 export function authorizeReplay(
-	ws: WebSocket<any>,
+	ws: PortableWebSocket<any>,
 	topic: string,
 	platform: Platform,
 	replay: ReplayAdmittedHandler
@@ -442,7 +441,7 @@ export interface ReplayBuffer extends ReplayOutcomePublisher<ReplayPublishOutcom
 	 * malformed cursor, and a topic that holds none (unless the epoch is
 	 * stale), get a plain end marker.
 	 */
-	replay(ws: WebSocket<any>, topic: string, sinceSeq: number, platform: Platform, reqId?: number | string, epoch?: number, event?: string): void;
+	replay(ws: PortableWebSocket<any>, topic: string, sinceSeq: number, platform: Platform, reqId?: number | string, epoch?: number, event?: string): void;
 
 	/**
 	 * Authorize a client-initiated replay request fail-closed and serve buffered
@@ -467,7 +466,7 @@ export interface ReplayBuffer extends ReplayOutcomePublisher<ReplayPublishOutcom
 	 * }
 	 * ```
 	 */
-	handleReplay(ws: WebSocket<any>, topic: string, sinceSeq: number, platform: Platform, reqId?: number | string, epoch?: number, event?: string): Promise<string | null>;
+	handleReplay(ws: PortableWebSocket<any>, topic: string, sinceSeq: number, platform: Platform, reqId?: number | string, epoch?: number, event?: string): Promise<string | null>;
 
 	/**
 	 * Ready-made WebSocket hooks for `src/hooks.ws.js`.
@@ -477,7 +476,7 @@ export interface ReplayBuffer extends ReplayOutcomePublisher<ReplayPublishOutcom
 	 * chained alongside other plugin message hooks.
 	 */
 	hooks: {
-		message(ws: WebSocket<any>, ctx: { data?: unknown; msg?: unknown; platform: Platform }): true | undefined;
+		message(ws: PortableWebSocket<any>, ctx: { data?: unknown; msg?: unknown; platform: Platform }): true | undefined;
 	};
 
 	/**

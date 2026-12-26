@@ -65,6 +65,7 @@ import { MAX_PROJECTION_DEPTH, exceedsDepth } from '../_shared/sensitive.js';
 import { monotonicNow, wallEpoch, randomBytes as runtimeRandomBytes, setTimer, clearTimer } from '../../runtime/runtime.js';
 import { detachName } from '../../runtime/utils/topic.js';
 import { createFixedDelayQueue, createDeadlineQueue } from '../../runtime/utils/timing-wheel.js';
+import { workerRelay } from '../../runtime/utils/worker-relay.js';
 import { readPluginOptions, assertBooleanOption, assertTimerCeiling } from '../_shared/options.js';
 import { createSnapshotRateLimit, SNAPSHOT_RATE_LIMIT_KEYS } from '../_shared/snapshot-rate-limit.js';
 
@@ -83,6 +84,12 @@ const CURSOR_OPTION_KEYS = new Set([
 const DEFAULT_MAX_MOVERS = 64;
 /** A viewer gets the positions it missed at most this often, in ms. */
 const OWED_MS = 100;
+
+/** Radians of yaw or pitch that the jitter filter lets through as a move. */
+const MIN_TURN = 0.01;
+
+/** Whether two coordinates, absent ones included, differ by at least `by`. */
+const apart = (a, b, by) => a !== b && !(Math.abs(a - b) < by);
 
 /** Warn once per process about a maxMovers that topicThrottle: 0 makes inert. */
 let maxMoversInertWarned = false;
@@ -405,8 +412,9 @@ export function createCursor(options = {}) {
 	const viewportPadding = vp.padding ?? 256;
 	const viewportCell = vp.cell ?? 256;
 
-	// Read {x, y} out of the app's cursor `data` for culling. The default reads
-	// finite `data.x` / `data.y`; an app whose payload nests coordinates
+	// Read {x, y} out of the app's cursor `data` for culling and the jitter filter,
+	// which also reads z, yaw and pitch from it. The default takes `data` itself when
+	// `data.x` / `data.y` are finite; an app whose payload nests coordinates
 	// elsewhere overrides it. Returning null (or throwing) opts a single frame
 	// out of culling - it is delivered to every subscriber - so a coordinate-less
 	// or malformed frame is never silently culled to nothing.
@@ -415,7 +423,7 @@ export function createCursor(options = {}) {
 		: (data) =>
 				data && typeof data.x === 'number' && typeof data.y === 'number'
 					&& Number.isFinite(data.x) && Number.isFinite(data.y)
-					? { x: data.x, y: data.y }
+					? data
 					: null;
 
 	// Extract a finite {x, y} for the jitter filter. Mirrors the finiteness guard
@@ -431,19 +439,20 @@ export function createCursor(options = {}) {
 			containRejection(p, 'cursor position');
 			p = null;
 		}
-		return p;
+		return p || null;
 	};
 
 	// Jitter filter (opt-in). Drop a cursor move at ingest when it has not moved at
-	// least `minMove` (Chebyshev distance) from the LAST BROADCAST position, so a
+	// least `minMove` (Chebyshev distance in x, y and z) or turned at least MIN_TURN
+	// (yaw and pitch) from the LAST BROADCAST position, so a
 	// burst of sub-threshold wobble around a point is never fanned out. The distance
 	// is in the units `position` returns and is measured against what the subscriber
 	// last actually saw (not the last stored value), so a slow drift still delivers
 	// every `minMove` units. When movement then stops, a debounced settle delivers
 	// the final resting position once - even if it is within `minMove` of the last
 	// broadcast - so a still cursor is never left stranded at a stale point; an exact
-	// repeat stays dropped because the settle sends nothing when the rest position
-	// equals the last broadcast. 0 (default) disables it. For integer-pixel cursor
+	// repeat stays dropped because the settle sends nothing when the data equals
+	// the last broadcast. 0 (default) disables it. For integer-pixel cursor
 	// data, `minMove: 1` drops exact-repeat frames at no visual cost; raise to 2-4 to
 	// suppress sub-pixel wobble from high-DPI input. Off by default for parity with
 	// viewport culling and backpressure and because the right threshold depends on the
@@ -594,7 +603,7 @@ export function createCursor(options = {}) {
 	 * and the post-disconnect cleanup. Capped at `maxTopics` - oldest
 	 * insertion-order topic evicted on new insert at cap. Each evicted
 	 * topic's pending throttle and coalesce timers are cleared first.
-	 * @type {Map<string, Map<string, { user: any, data: any, lastBroadcast: number, timer: any, memberships: Set<string>, lastSentPos?: { x: number, y: number }, unplaced: boolean, settled: boolean, settleTimer?: any, out: { feed: any, seq: number, data: any, x: number, y: number } | null }>>}
+	 * @type {Map<string, Map<string, { user: any, data: any, lastBroadcast: number, timer: any, memberships: Set<string>, lastSentPos?: { x: number, y: number, z: any, yaw: any, pitch: any, json: string }, json: string | undefined, unplaced: boolean, settled: boolean, settleTimer?: any, out: { feed: any, seq: number, data: any, x: number, y: number } | null }>>}
 	 */
 	const topics = new Map();
 
@@ -608,7 +617,7 @@ export function createCursor(options = {}) {
 	 * @param {string} topic
 	 * @param {string} key
 	 * @param {any} platform
-	 * @param {{ x: number, y: number } | null} pos - null leaves the record alone
+	 * @param {any} pos - what finitePosition returned, null leaves the record alone
 	 */
 	function broadcastPosition(entry, topic, key, platform, pos) {
 		const unplaced = entry.unplaced;
@@ -616,7 +625,7 @@ export function createCursor(options = {}) {
 		if (pos === null) { broadcast(topic, key, entry.data, platform); return; }
 		const before = entry.lastSentPos;
 		// Copied, a custom position() may reuse its object.
-		const sent = { x: pos.x, y: pos.y };
+		const sent = { x: pos.x, y: pos.y, z: pos.z, yaw: pos.yaw, pitch: pos.pitch, json: entry.json };
 		entry.lastSentPos = sent;
 		try { broadcast(topic, key, entry.data, platform); }
 		catch (error) {
@@ -635,7 +644,7 @@ export function createCursor(options = {}) {
 		e.settled = true;
 		try {
 			const p = finitePosition(e.data);
-			if (p && (e.unplaced || !e.lastSentPos || p.x !== e.lastSentPos.x || p.y !== e.lastSentPos.y)) {
+			if (p && (e.unplaced || !e.lastSentPos || e.json !== e.lastSentPos.json)) {
 				e.lastBroadcast = monotonicNow();
 				broadcastPosition(e, meta.topic, meta.key, meta.platform, p);
 			}
@@ -693,8 +702,9 @@ export function createCursor(options = {}) {
 	 * with a visible part, `owed` holds those that get the positions they missed.
 	 * Only such a room walks its viewers and notes on each cursor what went out
 	 * last (`entry.out`); without one it stays on the shared frame and pays nothing.
-	 * A note belongs to the feed it was made for, so none outlives it.
-	 * @type {Map<string, { reporters: number, owed: Map<any, { seen: number, at: number }> }>}
+	 * A note belongs to the feed it was made for, so none outlives it. `remote`
+	 * has the notes on cursors of other workers, and when each was heard of last.
+	 * @type {Map<string, { reporters: number, owed: Map<any, { seen: number, at: number }>, remote: Map<string, { out: any, heard: number }>, platform: any }>}
 	 */
 	const feeds = new Map();
 	/** Topics whose feed owes somebody positions. @type {Set<string>} */
@@ -712,11 +722,12 @@ export function createCursor(options = {}) {
 
 	function openFeed(topic) {
 		let feed = feeds.get(topic);
-		if (!feed) feeds.set(topic, feed = { reporters: 0, owed: new Map() });
+		if (!feed) feeds.set(topic, feed = { reporters: 0, owed: new Map(), remote: new Map(), platform: null });
 		return feed;
 	}
 	function closeIdleFeed(topic, feed) {
-		if (feed.reporters === 0 && feed.owed.size === 0) feeds.delete(topic);
+		// A delivery callback may have closed this one and opened another.
+		if (feed.reporters === 0 && feed.owed.size === 0 && feeds.get(topic) === feed) feeds.delete(topic);
 	}
 
 	/** Record that a subscriber stopped reporting a viewport. Counted with culling on only. */
@@ -742,13 +753,20 @@ export function createCursor(options = {}) {
 		oweTimer?.unref?.();
 	}
 
+	/** Forget cursors of a worker that ended without a word, when the clients do. */
+	function dropSilent(remote) {
+		const oldest = monotonicNow() - 3 * ROSTER_INTERVAL;
+		for (const [key, { heard }] of remote) if (heard < oldest) remote.delete(key);
+	}
+
 	/** Every noted cursor that moved after flush `seen`. */
 	function missedSince(topic, feed, seen) {
 		if (newest === null) {
 			newest = [];
-			for (const [key, { out }] of topics.get(topic) ?? []) {
-				if (out?.feed === feed) newest.push({ seq: out.seq, item: { key, data: out.data } });
-			}
+			const note = ({ out }, key) => { if (out?.feed === feed) newest.push({ seq: out.seq, item: { key, data: out.data } }); };
+			topics.get(topic)?.forEach(note);
+			dropSilent(feed.remote);
+			feed.remote.forEach(note);
 			newest.sort((a, b) => b.seq - a.seq);
 		}
 		const missed = [];
@@ -767,7 +785,7 @@ export function createCursor(options = {}) {
 			const feed = feeds.get(topic);
 			if (!feed) { owing.delete(topic); continue; }
 			const tap = TOPIC_PREFIX + topic;
-			const platform = roomPlatforms.get(topic);
+			const platform = roomPlatforms.get(topic) ?? feed.platform;
 			newest = null;
 			for (const [ws, view] of feed.owed) {
 				let subscribed = false;
@@ -1094,11 +1112,16 @@ export function createCursor(options = {}) {
 		finally { runAfterWalk(); }
 	}
 
-	/** @param {string} topic @param {Map<string, { data: any, platform: any }>} dirty @param {any} platform */
-	function walk(topic, dirty, platform) {
+	/**
+	 * @param {string} topic
+	 * @param {Map<string, { data: any }>} dirty
+	 * @param {any} platform
+	 * @param {Map<string, any>} [remote] - the notes, when another worker has sent the moves
+	 */
+	function walk(topic, dirty, platform, remote) {
 		const seq = ++walkSeq;
 		const feed = feeds.get(topic);
-		const entries = topics.get(topic);
+		const entries = remote ?? topics.get(topic);
 		let sent = false;
 		try {
 			flushItems.length = flushEntries.length = 0;
@@ -1123,6 +1146,8 @@ export function createCursor(options = {}) {
 			const n = flushItems.length;
 			if (n === 0) return;
 			const fullTopic = TOPIC_PREFIX + topic;
+			// The other workers know what their viewers see.
+			if (!remote) workerRelay.send?.(fullTopic, n === 1 ? EVENTS.UPDATE : EVENTS.BULK, n === 1 ? flushItems[0] : flushItems, receiver.key);
 			const indexed = viewportEnabled && n >= INDEX_CROSSOVER;
 			if (indexed) buildFlushCells(n);
 			platform.forEachSubscriber(fullTopic, (ws) => {
@@ -1160,6 +1185,63 @@ export function createCursor(options = {}) {
 				}
 			}
 		}
+	}
+
+	const limit = (bpEnabled ? bpMaxBufferedBytes : '') + '/';
+	/** What this tracker does with frames of other workers. */
+	const receiver = {
+		key: '',
+		claim(tap, key) {
+			// The key of an application's own relayCoalesced() can look like one of these.
+			if (!tap.startsWith(TOPIC_PREFIX)) return 0;
+			const holds = feeds.has(tap.slice(TOPIC_PREFIX.length));
+			// One with the same limit does the same for a room in which nobody here
+			// reports a viewport.
+			return (holds ? 4 : 0) + (key === receiver.key ? 2 : key?.startsWith(limit) ? 1 : 0);
+		},
+		receive(tap, event, data, envelope, platform) {
+			if (event === undefined) ({ event, data } = JSON.parse(envelope));
+			const topic = tap.slice(TOPIC_PREFIX.length);
+			const now = monotonicNow();
+			const feed = openFeed(topic);
+			const { remote } = feed;
+			feed.platform = platform;
+			const moves = event === EVENTS.UPDATE ? [data] : event === EVENTS.BULK ? data : null;
+			if (moves !== null) {
+				const dirty = new Map();
+				for (const { key, data } of moves) {
+					const entry = remote.get(key);
+					if (entry) entry.heard = now;
+					else remote.set(key, { out: null, heard: now });
+					dirty.set(key, { data });
+				}
+				// Between two rounds of runAfterWalk() that timer goes on with the rest.
+				const waiting = inDeliver;
+				inDeliver = true;
+				try { walk(topic, dirty, platform, remote); }
+				catch { /* A failed ephemeral frame must not terminate the process. */ }
+				finally { if (!waiting) runAfterWalk(); }
+			} else if (event === EVENTS.JOIN) {
+				remote.set(data.key, { out: { feed, seq: 0, data: undefined, x: NaN, y: NaN }, heard: now });
+			} else if (event === EVENTS.REMOVE) {
+				remote.delete(data.key);
+				newest = null;
+			} else if (event === 'roster') {
+				for (const { key } of data) {
+					const entry = remote.get(key);
+					if (entry) entry.heard = now;
+				}
+			}
+			closeIdleFeed(topic, feed);
+			return moves !== null;
+		}
+	};
+	if (perSubscriberWalk) {
+		// Every worker makes the same trackers, normally in the same order.
+		receiver.key = limit + ++workerRelay.made;
+		// Also without connections: a viewer that platform.subscribe put on the
+		// channel is not known here.
+		workerRelay.receivers.add(new WeakRef(receiver));
 	}
 
 	/** Send positions to one viewer: one as `update`, several as `bulk`, none as nothing. */
@@ -1496,6 +1578,7 @@ export function createCursor(options = {}) {
 		const topicMap = topics.get(topic);
 		// A host that cannot walk its viewers keeps no notes.
 		const feed = typeof platform.forEachSubscriber === 'function' ? feeds.get(topic) : undefined;
+		const dirty = topicFlush.get(topic)?.dirty;
 		const catalog = [];
 		const positions = [];
 		if (topicMap) {
@@ -1504,11 +1587,15 @@ export function createCursor(options = {}) {
 				// As everybody else has it, so that culling knows where this viewer has
 				// it too. A newer position follows with its flush.
 				const { out } = entry;
-				if (feed === undefined || out?.feed !== feed) positions.push({ key, data: entry.data });
+				// What waits for its flush can be older than the latest move. The other
+				// way round this viewer would see the cursor go back.
+				if (feed === undefined || out?.feed !== feed) positions.push({ key, data: (dirty?.get(key) ?? entry).data });
 				else if (out.seq > 0) positions.push({ key, data: out.data });
 			}
 		}
 		if (feed) {
+			dropSilent(feed.remote);
+			for (const [key, { out }] of feed.remote) if (out?.seq > 0) positions.push({ key, data: out.data });
 			const view = lookupViewport(ws, topic);
 			if (view) view.seen = walkSeq;
 			feed.owed.delete(ws);
@@ -1685,10 +1772,12 @@ export function createCursor(options = {}) {
 			// cursor moves are small ({x, y}-shaped, ~30 bytes) so the
 			// 256/8192 caps are never reached in practice.
 			if (typeof topic !== 'string' || topic.length === 0 || topic.length > maxTopicLength) return;
+			let json;
 			if (data !== undefined && data !== null) {
 				let dataBytes;
 				try {
-					dataBytes = Buffer.byteLength(JSON.stringify(data));
+					json = JSON.stringify(data);
+					dataBytes = Buffer.byteLength(json);
 				} catch {
 					return;
 				}
@@ -1744,7 +1833,7 @@ export function createCursor(options = {}) {
 
 				const feed = feeds.get(topic);
 				entry = {
-					topic, user: state.user, data, lastBroadcast: 0, timer: null, memberships: state.topics, unplaced: false, settled: false,
+					topic, user: state.user, data, lastBroadcast: 0, timer: null, memberships: state.topics, json: undefined, unplaced: false, settled: false,
 					// Number 0: nobody has it on screen yet.
 					out: feed ? { feed, seq: 0, data: undefined, x: NaN, y: NaN } : null
 				};
@@ -1764,10 +1853,13 @@ export function createCursor(options = {}) {
 			// (no usable coordinate) always passes through.
 			let pos = null;
 			if (minMove > 0) {
+				entry.json = json;
 				pos = finitePosition(data);
 				if (
 					pos && entry.lastSentPos &&
-					Math.max(Math.abs(pos.x - entry.lastSentPos.x), Math.abs(pos.y - entry.lastSentPos.y)) < minMove
+					!apart(pos.x, entry.lastSentPos.x, minMove) && !apart(pos.y, entry.lastSentPos.y, minMove) &&
+					!apart(pos.z, entry.lastSentPos.z, minMove) &&
+					!apart(pos.yaw, entry.lastSentPos.yaw, MIN_TURN) && !apart(pos.pitch, entry.lastSentPos.pitch, MIN_TURN)
 				) {
 					entry.data = data; // keep latest for a real move later + snapshot
 					jitterDropped++;
@@ -1775,7 +1867,7 @@ export function createCursor(options = {}) {
 					// each drop refreshes the shared queue entry in place). Skipped
 					// while a trailing throttle broadcast is pending - that already
 					// sends the latest entry.data at the window end. On fire, send
-					// only if the rest position differs from the last broadcast or
+					// only if the data differs from the last broadcast or
 					// that one had no position, so
 					// an exact repeat (minMove: 1) stays dropped.
 					if (!entry.timer) {

@@ -8,6 +8,14 @@ it('types only the worker and connection capabilities the test server supplies',
 import type { PortableWebSocket, WebSocket, WebSocketHandler, SubscribeDenialReason as ServerReason } from 'svelte-adapter-uws';
 import type { SubscribeDenialReason as ClientReason } from 'svelte-adapter-uws/client';
 import { createTestServer, type TestWebSocketHandler } from '../src/testing.js';
+import { createChannel } from 'svelte-adapter-uws/plugins/channels';
+import { createCursor } from 'svelte-adapter-uws/plugins/cursor';
+import { createGroup } from 'svelte-adapter-uws/plugins/groups';
+import { createMiddleware } from 'svelte-adapter-uws/plugins/middleware';
+import { createPresence } from 'svelte-adapter-uws/plugins/presence';
+import { createRateLimit } from 'svelte-adapter-uws/plugins/ratelimit';
+import { authorizeReplay, createReplay } from 'svelte-adapter-uws/plugins/replay';
+import { createRevocation } from 'svelte-adapter-uws/plugins/revocation';
 
 const transient: ServerReason = 'INTERNAL_ERROR';
 declare const serverReason: ServerReason, clientReason: ClientReason;
@@ -50,6 +58,28 @@ const portableHooks: WebSocketHandler<{ id: string }> = {
 		platform.forEachSubscriber('room', (each) => { each.ping(); });
 	},
 	message(ws) { join(ws); ws.ping(); }
+};
+const presence = createPresence(), cursors = createCursor(), replay = createReplay();
+const group = createGroup('lobby', { onJoin: (member) => { member.ping(); } });
+const limiter = createRateLimit({ points: 1, interval: 1000, keyBy: (each) => each.getRemoteAddress().byteLength });
+const revocation = createRevocation<{ id: string }>({ key: (user) => user.id });
+const pluginHooks: WebSocketHandler<{ id: string }> = {
+	async open(ws: PortableWebSocket<{ id: string }>, { platform }) {
+		revocation.hooks.open(ws);
+		revocation.revoke('a', { keep: ws });
+		createChannel('todos', { created: (data) => data }).send(platform, ws, 'created', 1);
+		presence.join(ws, 'room', platform);
+		presence.hooks.subscribe(ws, 'room', { platform });
+		cursors.hooks.subscribe(ws, 'room', { platform });
+		await cursors.attach(ws, 'room', platform);
+		group.join(ws, platform);
+		limiter.consume(ws);
+		replay.replay(ws, 'room', 0, platform);
+		await authorizeReplay(ws, 'room', platform, () => {});
+		(await createMiddleware().run(ws, { topic: 'room', event: 'x' }, platform))?.ws.ping();
+	},
+	subscribe: presence.hooks.subscribe,
+	close: cursors.hooks.close
 };
 // @ts-expect-error The user data has to be named, as uWebSockets.js has it.
 type Bare = WebSocket;

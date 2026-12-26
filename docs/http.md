@@ -261,7 +261,8 @@ Before compiling native C++ yourself, check whether one of these options fits:
   [svelte-adapter-ws](https://www.npmjs.com/package/svelte-adapter-ws) (Node
   `http`/`https`) or
   [svelte-adapter-bunserve](https://www.npmjs.com/package/svelte-adapter-bunserve)
-  (Bun), neither of which emits a `uWebSockets` header.
+  (Bun), neither of which emits a `uWebSockets` header. Both are early versions, not
+  recommended for production until they reach 0.6.0.
 
 ### Self-building `uWebSockets.js` with `UWS_HTTPRESPONSE_NO_WRITEMARK`
 

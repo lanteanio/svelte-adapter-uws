@@ -488,13 +488,13 @@ function askOnOpen(frame, onStatus) {
 		const connection = clientConnection.get();
 		const ask = () => { if (connection.send(frame)) asked.add((frame.feed === false ? MOVE_PREFIX : TOPIC_PREFIX) + topic); };
 		ackUnsub?.();
-		// A guarded observer can ask once the base subscribe lands.
-		ackUnsub = connection._onSubscribeAck?.((ack) => {
-			if (ack.type === 'subscribed' && ack.topic === topic) {
-				ackUnsub?.();
-				ackUnsub = null;
-				ask();
-			}
+		// A guarded observer can ask once the base subscribe lands. When the page
+		// leaves the base topic, the server takes this one away with it.
+		let waiting = true;
+		ackUnsub = connection._onSubscribeAck?.(({ type, topic: base }) => {
+			if (base !== topic || !(type === 'left' || (waiting && type === 'subscribed'))) return;
+			waiting = type === 'left';
+			ask();
 		}) ?? null;
 		if (!freshDial || !ackUnsub || !connection._hasWireTopic?.(topic) || managedTopics.has(topic)) ask();
 	});

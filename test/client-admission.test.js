@@ -22,7 +22,7 @@ class ControlledSocket {
 	}
 	close() { this.readyState = 2; }
 	open() { this.readyState = 1; this.onmessage?.({ data: '{"type":"welcome","wireRevision":1,"sessionId":"test"}' }); }
-	closed(code = 1000) { this.readyState = 3; this.onclose?.({ code, reason: '' }); }
+	closed(code = 1000, reason = '') { this.readyState = 3; this.onclose?.({ code, reason }); }
 	receive(value) { this.onmessage?.({ data: JSON.stringify(value) }); }
 	frames() { return this.sent.map(value => typeof value === 'string' ? JSON.parse(value) : value); }
 }
@@ -228,6 +228,66 @@ describe('browser wake reconnects', () => {
 		event('freeze'); event('resume');
 		expect(sockets()).toHaveLength(1);
 		expect(failures.at(-1)?.class).toBe('EXHAUSTED');
+	});
+
+	it.each(['before', 'after'])('waits for the reason when the server hung up %s the first frame', when => {
+		for (const [code, cls] of [[4401, 'TERMINAL'], [1006, 'EXHAUSTED']]) {
+			connect({ maxReconnectAttempts: 0 });
+			const socket = latest();
+			if (when === 'after') socket.open();
+			// The close frame is in, the close event is not.
+			socket.readyState = ControlledSocket.CLOSING;
+			event('online'); event('visibilitychange');
+			expect(statuses.at(-1)).not.toBe('failed');
+
+			socket.closed(code, 'why');
+			expect(statuses.at(-1)).toBe('failed');
+			expect(failures.at(-1)).toMatchObject({ kind: 'ws-close', class: cls, code, reason: 'why' });
+			connection.close();
+		}
+	});
+
+	it.each([['pagehide', 'pageshow'], ['freeze', 'resume']])('charges a %s restore only when the page was suspended while disconnected', async (hide, show) => {
+		connect({ maxReconnectAttempts: 1 });
+		latest().open();
+
+		// A healthy suspension spends nothing: its restore can fail and still retry once.
+		event(hide); event(show);
+		expect(sockets()).toHaveLength(2);
+		latest().closed(1006);
+		expect(statuses.at(-1)).toBe('disconnected');
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(sockets()).toHaveLength(3);
+		latest().open();
+
+		// Suspended while the dropped socket is still closing: the restore is retry 1 of 1.
+		event('offline');
+		expect(latest().readyState).toBe(ControlledSocket.CLOSING);
+		event(hide); event(show);
+		expect(sockets()).toHaveLength(4);
+		latest().closed(1006);
+		expect(statuses.at(-1)).toBe('failed');
+		expect(failures.at(-1)?.class).toBe('EXHAUSTED');
+	});
+
+	it.each([0, 1])('spends no retry on a wake event from a status subscriber while it reconnects (%i left)', async budget => {
+		connect({ maxReconnectAttempts: budget });
+		latest().open();
+		connection.simulateOffline();
+		let fired = false;
+		const stop = connection.status.subscribe(status => {
+			if (status !== 'connecting' || fired) return;
+			fired = true;
+			event('online'); event('visibilitychange');
+		});
+		connection.resumeOnline();
+		stop();
+		expect(fired).toBe(true);
+		expect(sockets()).toHaveLength(2);
+		expect(statuses.at(-1)).toBe('connecting');
+		latest().closed(1006);
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(sockets()).toHaveLength(2 + budget);
 	});
 
 	it('does not retry a refused preflight when the page wakes', async () => {

@@ -72,8 +72,9 @@ describe('positions in space on the wire', () => {
 		const good = p.encode('bulk', [row('a', { x: 1, y: 2, z: 3 }), row('b', { x: 1, y: 2, yaw: 1 })]);
 		for (let n = 0; n < good.length; n++) expect(p.decode(good.subarray(0, n))).toBe(null);
 		expect(p.decode(Uint8Array.of(...good, 0))).toBe(null);
+		// A bit without a meaning beside the one for yaw, so the length still fits.
 		const fields = good.slice();
-		fields[fields.length - 13] = 8;
+		fields[fields.length - 13] |= 8;
 		expect(p.decode(fields)).toBe(null);
 		const infinite = good.slice();
 		infinite.set([0x7f, 0x80, 0, 0], infinite.length - 4);
@@ -136,5 +137,28 @@ describe('positions in space on the wire', () => {
 		older.move({ x: 7, y: 8 });
 		await expect.poll(() => [space, older, text].map((p) => p.positions().at(-1).x)).toEqual([7, 7, 7]);
 		expect([space, older, text].map((p) => p.positions().at(-1).form)).toEqual(['plane', 'plane', 'json']);
+	});
+
+	it('go out with minMove when they only move in depth or turn, and any change once it rests', async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		const cursors = createCursor({ throttle: 0, topicThrottle: 0, minMove: 1, position: (data) => data.at });
+		server = await createTestServer({ handler: cursors.hooks });
+		const viewer = await page([]), mover = await page([]);
+		const at = (more) => ({ at: { x: 5, y: 5, ...more } });
+		const steps = [at(), at({ z: 1 }), at({ z: 2 }), at({ z: 2, yaw: 0.1 }), at({ z: 2, yaw: 0.1, pitch: -0.1 })];
+		await expect.poll(() => { mover.move(steps[0]); return viewer.positions().length; }).toBe(1);
+		for (const step of steps.slice(1)) mover.move(step);
+		await expect.poll(() => viewer.positions()).toEqual(steps.map((data) => ({ form: 'json', ...data })));
+		// Less than a move, but the last one before the pointer rests.
+		for (const last of [at({ z: 2.5, yaw: 0.1, pitch: -0.1 }), at({ z: 2.5, yaw: 0.105, pitch: -0.1 }), { ...at({ z: 2.5, yaw: 0.105, pitch: -0.1 }), pressed: true }]) {
+			mover.move(last);
+			await expect.poll(() => viewer.positions().at(-1)).toEqual({ form: 'json', ...last });
+		}
+		expect(cursors.stats().jitterDropped).toBeGreaterThanOrEqual(3);
+		// A frame without coordinates, for which position() answers undefined.
+		mover.move({ tool: 'pen' });
+		await expect.poll(() => viewer.positions().at(-1)).toEqual({ form: 'json', tool: 'pen' });
+		mover.move(at({ z: 9 }));
+		await expect.poll(() => viewer.positions().at(-1)).toEqual({ form: 'json', ...at({ z: 9 }) });
 	});
 });
