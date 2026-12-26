@@ -484,34 +484,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   allocating a temporary byte view.
 - Smooth reuses numeric stream lookups for consecutive updates in the
   same row of a group. Each update still returns its own state object.
-- Browser bundle tests check that all 13 entries have a download limit.
-  Each limit adds the larger of 2% or 256 bytes to the recorded Brotli size.
-  Smaller bundles pass. Smooth adds compact acknowledgements, numeric and
-  cell decoding, and atomic grouped updates.
-  The client recovers subscriptions and queued sends after page suspension.
-  Cursor validates a whole group before accepting its dictionary changes.
-  A read-only CRDT channel can replace local drafts with the server snapshot.
-  Smooth commands omit server state checks and the optional object shape
-  encoder. Clients can still read both forms of object.
-  Status-only imports omit unused clock helpers. Implicit connections omit
-  five debug notices about overload, revocation, binary ingress, permanent
-  closure and dropped sends. Explicit connections retain them in debug mode.
+- A page loads less of the browser client. Sending, server requests, the
+  stores for overloads, refusals, revocations and dropped messages, binary
+  ingress, clock sync and codecs come in only with the names that use them,
+  and binary topic frames have a small reader of their own. Behaviour, names
+  and the wire stay the same. A test holds each of the 13 entries to its
+  recorded Brotli size plus 2%:
 
   | Browser entry | 0.6.0-next.99 (B) | Now (B) |
   | --- | ---: | ---: |
-  | status | 5800 | 6358 |
-  | connect | 12415 | 13846 |
-  | connectCore | 7187 | 8063 |
-  | on | 11045 | 12178 |
-  | crud | 11700 | 12824 |
-  | namespace connect + status | 12617 | 14017 |
-  | full client | 14806 | 16278 |
-  | presence/client | 12009 | 13205 |
-  | replay/client | 11831 | 12987 |
-  | crdt/client | 6685 | 7172 |
-  | crdt/channel | 36845 | 38830 |
-  | cursor/client (eager) | 18962 | 21628 |
-  | smooth/client | 24761 | 31448 |
+  | status | 5800 | 5456 |
+  | connect | 12415 | 13092 |
+  | connectCore | 7187 | 8146 |
+  | on | 11045 | 10506 |
+  | crud | 11700 | 11220 |
+  | namespace connect + status | 12617 | 13231 |
+  | full client | 14806 | 16073 |
+  | presence/client | 12009 | 13612 |
+  | replay/client | 11831 | 12038 |
+  | crdt/client | 6685 | 6629 |
+  | crdt/channel | 36845 | 38565 |
+  | cursor/client (eager) | 18962 | 22644 |
+  | smooth/client | 24761 | 33788 |
+
+  What is larger than in next.99 comes from repairs since: the client recovers
+  subscriptions and queued sends after a page was suspended or slept, and
+  checks the wire revision. Smooth adds compact acknowledgements, numeric and
+  cell decoding, and atomic grouped updates. Cursor validates a whole group
+  before accepting its dictionary changes. A read-only CRDT channel can
+  replace local drafts with the server snapshot. Connections that no
+  `connect()` call opened omit five debug notices about overload, revocation,
+  binary ingress, permanent closure and dropped sends.
 
 - Smooth reuses numeric streams in groups that also change literal fields.
   A truncated group leaves the previous values and field types intact.

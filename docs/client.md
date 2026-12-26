@@ -530,6 +530,20 @@ if (sessionGeneration() !== hydratedIn) {
 
 Reconnects, connections the server ends, a repeated `close()` and the `connect()` after it leave the number unchanged. `svelte-adapter-uws/client/core` exports the same function.
 
+## What a page loads
+
+A bundler keeps only the parts of the client that a page names. Sizes are minified and Brotli-compressed, without Svelte itself:
+
+| Import | Size |
+|---|---:|
+| `status` | 5.5 KB |
+| `connectCore` | 8.1 KB |
+| `on` | 10.5 KB |
+| `connect` | 13.1 KB |
+| everything | 16.1 KB |
+
+`connect()` returns a connection that can do everything, so it brings sending, server requests and the authentication and URL options with it. A page that only reads topics needs `on()` and the stores built on it, which open the connection by themselves.
+
 ## RPC-only clients
 
 `connectCore(options)` opens the same shared socket as `connect()`. Use

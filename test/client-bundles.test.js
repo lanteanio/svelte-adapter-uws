@@ -34,20 +34,20 @@ const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
 // The 2% allowance covers small changes in minification and compression.
 // Only a larger download can exceed it. The cursor renderer is lazy.
 const BROTLI_BYTES = {
-	status: 6727,
-	connect: 14411,
-	connectCore: 8468,
-	'reserved events': 6715,
-	on: 12758,
-	crud: 13540,
-	'namespace connect + status': 14565,
-	full: 17034,
-	'plugins/presence/client': 13904,
-	'plugins/replay/client': 13842,
-	'plugins/crdt/client': 7348,
-	'plugins/crdt/channel': 40035,
-	'plugins/cursor/client (eager)': 23375,
-	'plugins/smooth/client': 34229
+	status: 5456,
+	connect: 13092,
+	connectCore: 8146,
+	'reserved events': 6717,
+	on: 10506,
+	crud: 11220,
+	'namespace connect + status': 13231,
+	full: 16073,
+	'plugins/presence/client': 13612,
+	'plugins/replay/client': 12038,
+	'plugins/crdt/client': 6629,
+	'plugins/crdt/channel': 38565,
+	'plugins/cursor/client (eager)': 22644,
+	'plugins/smooth/client': 33788
 };
 
 const checkedSizes = new Set();
@@ -296,7 +296,8 @@ describe('browser client bundles', () => {
 			sending: 'svti.me/client-queue',
 			requests: 'The reply has ',
 			overloads: 'message-overloaded',
-			ingress: 'ingress-bound'
+			ingress: 'ingress-bound',
+			codecs: 'onAttach'
 		};
 		const { status, on, connect, connectCore } = ENTRIES;
 		for (const [name, contents, expected] of [
@@ -305,6 +306,7 @@ describe('browser client bundles', () => {
 			['onRequest', "import { onRequest } from 'svelte-adapter-uws/client'; globalThis.keep = [onRequest];", ['requests']],
 			['overloads', "import { overloads } from 'svelte-adapter-uws/client'; globalThis.keep = [overloads];", ['overloads']],
 			['bindIngress', "import { bindIngress } from 'svelte-adapter-uws/client'; globalThis.keep = [bindIngress];", ['ingress']],
+			['registerWireCodec', "import { registerWireCodec } from 'svelte-adapter-uws/client'; globalThis.keep = [registerWireCodec];", ['codecs']],
 			['connect', connect, ['sending', 'requests', 'overloads']],
 			['connectCore', connectCore, ['sending', 'requests', 'overloads']]
 		]) {
