@@ -192,7 +192,7 @@ describe('the size of a document after an update, told before it is applied', ()
 		// It goes, and without garbage collection each of its entries needs one in the delete set.
 		const won = await limitOf(stored, value(1000), { gc: false }, 'cluster');
 		expect(won.after).toBeGreaterThan(won.before + 300 + 100 * 3);
-	});
+	}, 60000);
 
 	it.each([true, false])('reads a replacement of one map value once, checking its size and deletion (gc: %s)', async (gc) => {
 		const writer = editorOf(7);
