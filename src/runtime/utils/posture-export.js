@@ -22,21 +22,72 @@
  * only. Consumers are read-only; inbound bytes are ignored.
  *
  * Failure philosophy: the export must never hurt the server it reports on.
- * Listen errors log once and disable the export; a slow or dead consumer
- * with backed-up buffers is disconnected rather than buffered without
- * bound; serialization happens once per push regardless of client count
- * and not at all with zero clients.
+ * A failed listen logs once and is tried again until the path is free, and
+ * nothing at the path is removed except a socket whose owner is gone. A slow
+ * or dead consumer with backed-up buffers is disconnected rather than buffered
+ * without bound; serialization happens once per push regardless of client
+ * count and not at all with zero clients.
  *
  * @module svelte-adapter-uws/runtime/utils/posture-export
  */
 
-import { createServer } from 'node:net';
-import { unlinkSync } from 'node:fs';
+import { connect, createServer } from 'node:net';
+import { linkSync, lstatSync, renameSync, unlinkSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { ADAPTER_ERROR_IDS, adapterConsoleLine } from '../error-registry.js';
+import { clearTimer, now, randomU32, setTimer } from '../runtime.js';
 
 // A consumer that cannot drain this much pending posture JSON is not
 // consuming; disconnect it rather than queue without bound.
 const MAX_CLIENT_BUFFER = 64 * 1024;
+
+const LISTEN_RETRY_MS = 2000;
+
+// Binding and listening are two system calls, and between them a live server's
+// socket refuses connections like a dead one. Nothing this young counts as dead.
+const SETTLED_MS = 1000;
+
+/** @param {string} path what is there itself, not what a link points at */
+function look(path) {
+	try { return lstatSync(path, { bigint: true }); } catch { return null; }
+}
+
+/**
+ * File systems reuse inode numbers at once, so the time of creation is part of
+ * the identity. Renaming a socket does not change it.
+ *
+ * @param {import('node:fs').BigIntStats | null} a
+ * @param {import('node:fs').BigIntStats | null} b
+ */
+function same(a, b) {
+	return a !== null && b !== null && a.dev === b.dev && a.ino === b.ino && a.mtimeNs === b.mtimeNs;
+}
+
+/**
+ * Take whatever is at `path` out of the way, let `act` decide about it, and put
+ * it back unless `act` returned true. The rename is what makes the decision safe:
+ * another server can bind the path between a look and an unlink, but nobody
+ * replaces the entry under its temporary name.
+ *
+ * @param {string} path
+ * @param {(aside: string) => boolean} act
+ */
+function withPathCleared(path, act) {
+	const aside = path + '.' + randomU32().toString(36);
+	renameSync(path, aside);
+	if (act(aside)) return;
+	// macOS would link the target of a symbolic link instead.
+	if (!look(aside)?.isSymbolicLink()) {
+		try {
+			// A link never replaces what somebody put at the path meanwhile.
+			linkSync(aside, path);
+			unlinkSync(aside);
+			return;
+		} catch { /* taken, a folder, or a file system without links */ }
+	}
+	if (look(path) !== null) throw new Error('what was there is at ' + aside + ' now');
+	renameSync(aside, path);
+}
 
 /**
  * Start the export server.
@@ -53,14 +104,11 @@ export function startPostureExport(path, getLine) {
 	/** @type {Set<import('node:net').Socket>} */
 	const clients = new Set();
 	let closed = false;
-
-	// A stale socket file from a previous unclean exit would fail the listen
-	// with EADDRINUSE even though nothing is serving; remove it first. Named
-	// pipes on Windows never hit the filesystem, so the unlink is a no-op
-	// there (ENOENT and friends are all non-fatal by design).
-	if (!path.startsWith('\\\\')) {
-		try { unlinkSync(path); } catch { /* absent or not removable - listen decides */ }
-	}
+	/** @type {import('node:fs').BigIntStats | null} the socket this process bound */
+	let owned = null;
+	/** @type {any} */
+	let retry = null;
+	let reported = '';
 
 	const server = createServer((socket) => {
 		clients.add(socket);
@@ -78,28 +126,110 @@ export function startPostureExport(path, getLine) {
 	// failed later (its readers are dropped below). Naming the shape on the
 	// line is what lets the registry entry route the repair.
 	let listening = false;
-	server.on('listening', () => { listening = true; });
-	server.on('error', (err) => {
-		const detail = (listening ? 'socket error on ' : 'listen on ') + path +
-			(listening ? ': ' : ' failed: ') + (err && err.message ? err.message : err);
+	/** @param {string} detail */
+	function report(detail) {
 		console.warn(adapterConsoleLine(ADAPTER_ERROR_IDS.POSTURE_EXPORT_DISABLED, detail));
+	}
+
+	function listen() {
+		retry = null;
+		server.listen(path);
+		// The bind is synchronous. A failed one leaves no address behind and
+		// arrives as an 'error' event.
+		if (process.platform !== 'win32' && server.listening) owned = look(path);
+	}
+
+	/** @param {string} reason */
+	function listenFailed(reason) {
+		if (closed) return;
+		// One line for each new reason, not one for each attempt.
+		if (reason !== reported) report('listen on ' + path + ' failed: ' + reason);
+		reported = reason;
+		retry = setTimer(listen, LISTEN_RETRY_MS);
+		retry?.unref?.();
+	}
+
+	/** The path is taken: replace it only when it is a socket nobody serves. */
+	function pathTaken() {
+		// A pipe is gone with its server, so a taken one is always live.
+		if (process.platform === 'win32') return listenFailed('another process is listening there');
+		const found = look(path);
+		if (found === null) return listenFailed('the address is in use');
+		if (!found.isSocket()) {
+			const kind = found.isDirectory() ? 'folder' : found.isSymbolicLink() ? 'link' : 'file';
+			return listenFailed('a ' + kind + ' is already there and is left alone');
+		}
+		if (Math.abs(now() - Number(found.mtimeMs)) < SETTLED_MS) return listenFailed('another process has just bound it');
+		const probe = connect(path);
+		probe.once('connect', () => {
+			probe.destroy();
+			listenFailed('another process is listening there');
+		});
+		probe.once('error', (/** @type {any} */ err) => {
+			if (closed) return;
+			if (err.code !== 'ECONNREFUSED') return listenFailed('a socket is already there and does not say whether it is served (' + err.message + ')');
+			// Another server that found it dead can be here first.
+			if (!same(look(path), found)) return listen();
+			try {
+				withPathCleared(path, (aside) => {
+					if (!same(look(aside), found)) return false;
+					unlinkSync(aside);
+					return true;
+				});
+			} catch (failure) {
+				return listenFailed('the socket of an earlier process cannot be removed (' + /** @type {Error} */ (failure).message + ')');
+			}
+			listen();
+		});
+	}
+
+	function close() {
+		if (closed) return;
 		closed = true;
+		if (retry !== null) clearTimer(retry);
 		for (const socket of clients) socket.destroy();
 		clients.clear();
+		const current = owned === null ? null : look(path);
+		if (current === null || same(current, owned)) {
+			// Closing a listener also removes its path.
+			try { server.close(); } catch { /* never bound */ }
+			return;
+		}
+		// Somebody removed the socket and put something else there. The close
+		// would delete that, so it gets out of the way for the moment.
+		try {
+			withPathCleared(path, () => {
+				server.close();
+				return false;
+			});
+		} catch {
+			// The path cannot be changed, then the close cannot delete it either.
+			try { server.close(); } catch { /* already closed */ }
+		}
+	}
+
+	server.on('listening', () => {
+		listening = true;
+		if (reported !== '') console.log('[ws] posture export listening on ' + path);
+	});
+	server.on('error', (/** @type {any} */ err) => {
+		if (!listening) {
+			if (closed) return;
+			if (err.code === 'EADDRINUSE') pathTaken();
+			// The system reports a missing folder as a denied permission.
+			else if (process.platform !== 'win32' && look(dirname(path)) === null) listenFailed('its folder does not exist');
+			else listenFailed(err.message);
+			return;
+		}
 		// Disabled must mean disabled: an error after a successful listen does
 		// not close the listener by itself, and a surviving one would keep
 		// accepting readers and hand each a single line with no cadence behind
 		// it - a supervisor reconnect would read a live posture off a dead
-		// export. Close the server, and release the path ONLY if this process
-		// bound it: a failed listen may mean another process just won the bind
-		// on the same path, and unlinking here would silently unreach the
-		// winner's live socket.
-		try { server.close(); } catch { /* defensive: nothing to close */ }
-		if (listening && !path.startsWith('\\\\')) {
-			try { unlinkSync(path); } catch { /* absent or not removable */ }
-		}
+		// export.
+		report('socket error on ' + path + ': ' + err.message);
+		close();
 	});
-	server.listen(path);
+	listen();
 
 	return {
 		broadcast() {
@@ -122,16 +252,7 @@ export function startPostureExport(path, getLine) {
 				try { socket.write(line); } catch { clients.delete(socket); }
 			}
 		},
-		close() {
-			if (closed) return;
-			closed = true;
-			for (const socket of clients) socket.destroy();
-			clients.clear();
-			try { server.close(); } catch { /* already down */ }
-			if (!path.startsWith('\\\\')) {
-				try { unlinkSync(path); } catch { /* best-effort cleanup */ }
-			}
-		},
+		close,
 		clientCount() {
 			return clients.size;
 		}

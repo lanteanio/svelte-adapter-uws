@@ -1746,10 +1746,10 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		emission: 'console',
 		problemPrefix: null,
 		messagePrefix: '[ws] posture export disabled: ',
-		cause: 'The posture export socket could not listen on its configured path, or its socket failed later in its life; the line says which. A stale socket file is removed automatically before every listen attempt, so the listen shape means a permission denial (including a stale path the process could not remove), a missing parent directory, or a Windows named pipe already taken.',
+		cause: 'The posture export socket could not listen on its configured path, or its socket failed later in its life; the line says which. A failed listen means that another process is listening there, that something other than a socket is there, that the parent directory is missing or not writable, or, on Windows, that the pipe is taken. Nothing at the path is removed except a socket that no process serves any more.',
 		consequence: 'The worker keeps serving traffic, but nothing can read its live pressure posture over that socket: an external supervisor watching it sees a connection failure rather than a posture, and any shedding decision built on it stops updating. A failed listen never had readers to lose; a later socket error drops whichever readers were connected.',
-		automaticRecovery: 'None. The export is not retried for the life of the worker.',
-		nextAction: 'Read the shape on the line. For a failed listen, fix the directory permissions, create the missing parent directory, or point the export at a free path, then restart the worker - removing a stale socket file by hand is not the repair, because the runtime already removes one before every listen. For a later socket error the export is down until restart; its consumers key on the 1 Hz cadence stopping either way.',
+		automaticRecovery: 'A failed listen is tried again every two seconds without another line, so the export comes up as soon as the path is free, for example when the process that this one replaces has stopped. A later socket error is not retried for the life of the process.',
+		nextAction: 'Read the reason on the line. For a failed listen, point the export at a free path, move away what is there, stop the other process, or repair the directory; the export then comes up without a restart. After a later socket error, restart the process; its consumers key on the 1 Hz cadence stopping either way.',
 		sources: Object.freeze(['src/runtime/utils/posture-export.js']),
 		anchor: 'adapter-err-posture-export-disabled',
 		help: 'docs/errors.md#adapter-err-posture-export-disabled'

@@ -571,6 +571,29 @@ describe('createLock', () => {
 			expect(locks.held('k')).toBe(false);
 			expect(locks.size()).toBe(0);
 		});
+
+		it('unlinks a timed-out middle waiter while preserving FIFO order for neighbors', async () => {
+			const locks = createLock({ maxWaitersPerKey: 3 });
+			const dA = deferred();
+			const order = [];
+			const a = locks.withLock('k', async () => {
+				order.push('a');
+				await dA.promise;
+			});
+
+			const w1 = locks.withLock('k', () => { order.push('w1'); return 'w1'; });
+			const w2 = locks.withLock('k', () => { order.push('w2'); return 'w2'; }, { maxWaitMs: 5 });
+			const w3 = locks.withLock('k', () => { order.push('w3'); return 'w3'; });
+
+			await expect(w2).rejects.toMatchObject({ code: 'LOCK_TIMEOUT' });
+
+			// Slot freed by w2 allows w4 to enqueue behind w3.
+			const w4 = locks.withLock('k', () => { order.push('w4'); return 'w4'; });
+
+			dA.resolve();
+			await Promise.all([a, w1, w3, w4]);
+			expect(order).toEqual(['a', 'w1', 'w3', 'w4']);
+		});
 	});
 
 	describe('clear() with pending waiters', () => {
