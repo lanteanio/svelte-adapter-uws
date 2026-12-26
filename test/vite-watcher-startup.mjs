@@ -351,17 +351,21 @@ export function open(ws) { state.count++; ws.send(JSON.stringify({ version, id, 
 		async connect(application = true) {
 			const ws = new WebSocket(origin().replace('http:', 'ws:') + '/ws');
 			clients.push(ws);
-			const frames = [];
-			let error;
-			ws.on('error', value => { error = value; });
-			ws.on('message', value => frames.push(JSON.parse(value.toString())));
-			await once(ws, 'open', { signal: AbortSignal.timeout(5000) });
-			return until(() => {
-				if (error) throw error;
-				const frame = frames.find(frame => application ? typeof frame.version === 'number' : frame.type === 'welcome');
-				assert.ok(frame, 'The requested handler state must arrive');
-				return frame;
+			// A handler reload closes the socket. The caller may connect again, so
+			// it hears of that at once instead of after the whole wait.
+			const answered = new Promise((resolve, reject) => {
+				const timer = setTimeout(() => reject(new Error('The requested handler state must arrive')), 7000);
+				const end = settle => value => { clearTimeout(timer); settle(value); };
+				ws.on('error', end(reject));
+				ws.on('close', end(code => reject(new Error('The socket closed with ' + code + ' before the requested handler state'))));
+				ws.on('message', value => {
+					const frame = JSON.parse(value.toString());
+					if (application ? typeof frame.version === 'number' : frame.type === 'welcome') end(resolve)(frame);
+				});
 			});
+			answered.catch(() => {});
+			await once(ws, 'open', { signal: AbortSignal.timeout(5000) });
+			return answered;
 		},
 		async close() {
 			clearTimeout(readyMutation);
