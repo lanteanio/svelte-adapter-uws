@@ -14,10 +14,15 @@
  * English message, then the record as ASCII-only JSON, so text from the
  * server or the page cannot reorder the console line around it.
  *
- * @param {{ source: string, component: string, event: string, severity: string, message: string, attributes?: unknown }} input
+ * @param {'warn' | 'debug'} severity
+ * @param {string} component
+ * @param {string} event
+ * @param {string} message
+ * @param {unknown} [attributes]
  * @returns {string}
  */
-export function formatDiagnostic({ source, component, event, severity, message, attributes = null }) {
+export function formatDiagnostic(severity, component, event, message, attributes = null) {
+	const source = 'svelte-adapter-uws';
 	const record = JSON.stringify({ schemaVersion: 1, occurredAt: null, source, component, event, severity, level: severity, dataClass: 'operational', message, attributes });
 	return `[lantean/diagnostic source=${source} component=${component} event=${event} severity=${severity}] ${message} ` +
 		record.replace(/[\u007f-\uffff]/g, (character) => '\\u' + character.charCodeAt(0).toString(16).padStart(4, '0'));
@@ -32,10 +37,7 @@ export function reportStoreFailure() {
 	if (reportedFailure) return;
 	reportedFailure = true;
 	try {
-		console.warn(formatDiagnostic({
-			source: 'svelte-adapter-uws', component: 'client.store', event: 'client.store.subscriber.failed',
-			severity: 'warn', message: 'A client store callback failed. Other subscribers will continue receiving updates.'
-		}));
+		console.warn(formatDiagnostic('warn', 'client.store', 'client.store.subscriber.failed', 'A client store callback failed. Other subscribers will continue receiving updates.'));
 	} catch { /* an overridden console must not interrupt the notification queue */ }
 }
 
@@ -43,9 +45,6 @@ export function reportInvalidKey() {
 	if (reportedKey) return;
 	reportedKey = true;
 	try {
-		console.debug(formatDiagnostic({
-			source: 'svelte-adapter-uws', component: 'client.store', event: 'client.store.key.invalid',
-			severity: 'debug', message: 'A live collection item was dropped because its key was neither a number nor a string.'
-		}));
+		console.debug(formatDiagnostic('debug', 'client.store', 'client.store.key.invalid', 'A live collection item was dropped because its key was neither a number nor a string.'));
 	} catch { /* diagnostics are best effort */ }
 }

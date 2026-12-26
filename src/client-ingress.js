@@ -59,14 +59,7 @@ function createIngressPlane(socket, debug, supported, noSeq = () => false, flush
 	function settleIngress(id, bound) {
 		const b = ingressBindings.get(id);
 		if (b && (!b.reusable || b.state === AWAITING_BIND)) b.state = bound ? BOUND : UNBOUND;
-		if (bound && debug) console.log(formatDiagnostic({
-			source: 'svelte-adapter-uws',
-			component: 'client.ingress',
-			event: 'client.ingress.bound',
-			severity: 'debug',
-			message: 'The server bound a binary ingress destination.',
-			attributes: { id }
-		}));
+		if (bound && debug) console.log(formatDiagnostic('debug', 'client.ingress', 'client.ingress.bound', 'The server bound a binary ingress destination.', { id }));
 	}
 
 	/**

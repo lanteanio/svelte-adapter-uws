@@ -175,35 +175,14 @@ function refreshWireEntry(entry) {
 export const connectionDiagnostics = {
 	/** @param {import('./client.js').MessageOverload} overload */
 	overload(overload) {
-		console.warn(formatDiagnostic({
-			source: 'svelte-adapter-uws',
-			component: 'client.message',
-			event: 'client.message.overloaded',
-			severity: 'warn',
-			message: 'The server shed an application message at its established-message admission boundary.',
-			attributes: overload
-		}));
+		console.warn(formatDiagnostic('warn', 'client.message', 'client.message.overloaded', 'The server shed an application message at its established-message admission boundary.', overload));
 	},
 	/** @param {import('./client.js').ConnectionRevocation} revocation */
 	revoked(revocation) {
-		console.warn(formatDiagnostic({
-			source: 'svelte-adapter-uws',
-			component: 'client.connection',
-			event: 'client.connection.revoked',
-			severity: 'warn',
-			message: 'The server revoked this connection; the client does not reconnect.',
-			attributes: revocation
-		}));
+		console.warn(formatDiagnostic('warn', 'client.connection', 'client.connection.revoked', 'The server revoked this connection; the client does not reconnect.', revocation));
 	},
 	ingress() {
-		console.log(formatDiagnostic({
-			source: 'svelte-adapter-uws',
-			component: 'client.ingress',
-			event: 'client.ingress.available',
-			severity: 'debug',
-			message: 'The server supports binary ingress.',
-			attributes: null
-		}));
+		console.log(formatDiagnostic('debug', 'client.ingress', 'client.ingress.available', 'The server supports binary ingress.'));
 	},
 	/** @param {number} code */
 	closed(code) {
@@ -754,14 +733,7 @@ function recordWireId(wireIds, msg, debug) {
 	const entry = /** @type {WireIdEntry} */ ({ topic: msg.topic, cap });
 	refreshWireEntry(entry);
 	wireIds.set(msg.id, entry);
-	if (debug) console.log(formatDiagnostic({
-		source: 'svelte-adapter-uws',
-		component: 'client.wire',
-		event: 'client.wire-id.assigned',
-		severity: 'debug',
-		message: 'The server assigned a binary topic identifier.',
-		attributes: { topic: msg.topic, id: msg.id }
-	}));
+	if (debug) console.log(formatDiagnostic('debug', 'client.wire', 'client.wire-id.assigned', 'The server assigned a binary topic identifier.', { topic: msg.topic, id: msg.id }));
 }
 
 /**
@@ -1549,17 +1521,10 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 					// `size` names the offending frame's byte length - the frame
 					// was rejected without parsing, so the size is the only handle
 					// a developer has on which frame overflowed.
-					console.warn(formatDiagnostic({
-						source: 'svelte-adapter-uws',
-						component: 'client.protocol',
-						event: 'client.protocol.error',
-						severity: 'warn',
-						message: 'The server rejected a protocol frame.',
-						attributes: {
-							code: msg.code,
-							limit: typeof msg.limit === 'number' ? msg.limit : null,
-							size: typeof msg.size === 'number' ? msg.size : null
-						}
+					console.warn(formatDiagnostic('warn', 'client.protocol', 'client.protocol.error', 'The server rejected a protocol frame.', {
+						code: msg.code,
+						limit: typeof msg.limit === 'number' ? msg.limit : null,
+						size: typeof msg.size === 'number' ? msg.size : null
 					}));
 					return;
 				}

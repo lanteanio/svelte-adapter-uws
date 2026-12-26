@@ -395,14 +395,7 @@ export function createCrdtChannel(options) {
 			if (isNewGap(found)) return resync();
 			if (gapReported) return;
 			gapReported = true;
-			console.warn(formatDiagnostic({
-				source: 'svelte-adapter-uws',
-				component: 'client.crdt',
-				event: 'client.crdt.gap',
-				severity: 'warn',
-				message: 'A shared document refers to an edit that the server does not have. What depends on it stays hidden.',
-				attributes: { topic: wireTopic }
-			}));
+			console.warn(formatDiagnostic('warn', 'client.crdt', 'client.crdt.gap', 'A shared document refers to an edit that the server does not have. What depends on it stays hidden.', { topic: wireTopic }));
 		}, PENDING_RESYNC_DEBOUNCE_MS);
 	}
 

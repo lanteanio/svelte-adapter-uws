@@ -508,14 +508,8 @@ function createTopicPlane(connection, link) {
 					return wantsSubscription(topic);
 				});
 				if (wanted.length === 0) return;
-				if (wanted.length !== chunk.length) {
-					frame.topics = wanted;
-					if (frame.recover) {
-						const recover = {};
-						for (const topic of wanted) if (frame.recover[topic]) recover[topic] = frame.recover[topic];
-						frame.recover = recover;
-					}
-				}
+				frame.topics = wanted;
+				if (frame.recover) frame.recover = Object.fromEntries(Object.entries(frame.recover).filter(([topic]) => wanted.includes(topic)));
 				sendRecoveryFrame(frame);
 			});
 			if (accepted) continue;
@@ -895,27 +889,13 @@ function createTopicPlane(connection, link) {
 				// The topic landed, so its backoff has served its purpose: a
 				// later refusal is a new episode and starts from the first step.
 				cancelRetry(topic);
-				if (debug) console.log(formatDiagnostic({
-					source: 'svelte-adapter-uws',
-					component: 'client.subscription',
-					event: 'client.subscription.accepted',
-					severity: 'debug',
-					message: 'The server accepted a topic subscription.',
-					attributes: { topic, ref, epoch }
-				}));
+				if (debug) console.log(formatDiagnostic('debug', 'client.subscription', 'client.subscription.accepted', 'The server accepted a topic subscription.', { topic, ref, epoch }));
 				notifySubscribeAck({ type, topic });
 			} else if (typeof reason === 'string') {
 				const retrying = current && retryDeniedSubscribe(topic, reason);
 				if (current && !retrying) subscribeRefs.delete(topic);
 				finishRecovery(msg, false);
-				console.warn(formatDiagnostic({
-					source: 'svelte-adapter-uws',
-					component: 'client.subscription',
-					event: 'client.subscription.denied',
-					severity: 'warn',
-					message: 'The server denied a topic subscription.',
-					attributes: { topic, reason, ref, help: 'https://svti.me/subscribe-denied' }
-				}));
+				console.warn(formatDiagnostic('warn', 'client.subscription', 'client.subscription.denied', 'The server denied a topic subscription.', { topic, reason, ref, help: 'https://svti.me/subscribe-denied' }));
 				link.denials?.({ topic, reason, ref });
 				if (current) notifySubscribeAck({ type, topic, reason, retrying });
 			}

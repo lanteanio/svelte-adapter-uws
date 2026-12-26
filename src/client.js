@@ -203,6 +203,15 @@ export function onDerived(topicFn, store) {
 }
 
 /**
+ * One store of the shared connection. It connects on the first read and
+ * follows a replaced connection.
+ * @param {(connection: any) => import('svelte/store').Readable<any>} select
+ */
+function connectionStore(select) {
+	return { subscribe: (/** @type {(value: any) => void} */ fn) => followStore(select).subscribe(fn) };
+}
+
+/**
  * Readable store - connection status. Auto-connects on first access and follows
  * explicit connection replacement. After close(), access alone never reconnects.
  *
@@ -216,11 +225,7 @@ export function onDerived(topicFn, store) {
  *
  * @type {import('svelte/store').Readable<'connecting' | 'open' | 'suspended' | 'disconnected' | 'failed'>}
  */
-export const status = {
-	subscribe(fn) {
-		return followStore(conn => conn.status).subscribe(fn);
-	}
-};
+export const status = /* @__PURE__ */ connectionStore(conn => conn.status);
 
 /**
  * Readable store of the latest subscribe-denied response from the server.
@@ -231,11 +236,7 @@ export const status = {
  *
  * @type {import('svelte/store').Readable<{ topic: string, reason: string, ref: number | string } | null>}
  */
-export const denials = {
-	subscribe(fn) {
-		return followStore(conn => withDenials(conn).denials).subscribe(fn);
-	}
-};
+export const denials = /* @__PURE__ */ connectionStore(conn => withDenials(conn).denials);
 
 /**
  * Readable store - cause of the most recent non-open status transition.
@@ -253,11 +254,7 @@ export const denials = {
  *
  * @type {import('svelte/store').Readable<import('./client.js').Failure | null>}
  */
-export const failure = {
-	subscribe(fn) {
-		return followStore(conn => conn.failure).subscribe(fn);
-	}
-};
+export const failure = /* @__PURE__ */ connectionStore(conn => conn.failure);
 
 /**
  * Latest established-message shed response from the server. A value names the
@@ -266,22 +263,14 @@ export const failure = {
  *
  * @type {import('svelte/store').Readable<import('./client.js').MessageOverload | null>}
  */
-export const overloads = {
-	subscribe(fn) {
-		return followStore(conn => withOverloads(conn).overloads).subscribe(fn);
-	}
-};
+export const overloads = /* @__PURE__ */ connectionStore(conn => withOverloads(conn).overloads);
 
 /**
  * The latest message from the server that was dropped because it is too large.
  *
  * @type {import('svelte/store').Readable<import('./client.js').OversizedMessage | null>}
  */
-export const oversized = {
-	subscribe(fn) {
-		return followStore(conn => withOversized(conn).oversized).subscribe(fn);
-	}
-};
+export const oversized = /* @__PURE__ */ connectionStore(conn => withOversized(conn).oversized);
 
 /**
  * The latest revocation of the connection: the server closed it with 4403 and
@@ -290,11 +279,7 @@ export const oversized = {
  *
  * @type {import('svelte/store').Readable<import('./client.js').ConnectionRevocation | null>}
  */
-export const revoked = {
-	subscribe(fn) {
-		return followStore(conn => withRevoked(conn).revoked).subscribe(fn);
-	}
-};
+export const revoked = /* @__PURE__ */ connectionStore(conn => withRevoked(conn).revoked);
 
 /** @type {(() => void) | null} */
 let stopModuleRequest = null;
@@ -350,33 +335,21 @@ export function ready() {
 
 	const conn = ensureConnection();
 	return new Promise((resolve, reject) => {
-		let settled = false;
-		/** @type {(() => void) | null} */
-		let statusUnsub = null;
-		/** @type {(() => void) | null} */
-		let permaUnsub = null;
-
-		function cleanup() {
-			if (settled) return;
-			settled = true;
-			microtask(() => {
-				statusUnsub?.();
-				permaUnsub?.();
-			});
-		}
-
-		statusUnsub = conn.status.subscribe((s) => {
-			// 'suspended' means WS is open but tab is in the background -
-			// the connection is established, so ready() resolves there too.
-			if (s === 'open' || s === 'suspended') { cleanup(); resolve(); }
-		});
-
-		permaUnsub = conn._permaClosed.subscribe((dead) => {
-			if (dead) {
-				cleanup();
-				reject(new Error('WebSocket connection permanently closed'));
-			}
-		});
+		/** @type {Array<() => void>} */
+		const stops = [];
+		/** @param {() => void} finish */
+		const settle = (finish) => {
+			microtask(() => { while (stops.length) stops.pop()?.(); });
+			finish();
+		};
+		// 'suspended' means WS is open but tab is in the background -
+		// the connection is established, so ready() resolves there too.
+		stops.push(conn.status.subscribe((s) => {
+			if (s === 'open' || s === 'suspended') settle(resolve);
+		}));
+		stops.push(conn._permaClosed.subscribe((dead) => {
+			if (dead) settle(() => reject(new Error('WebSocket connection permanently closed')));
+		}));
 	});
 }
 
@@ -445,6 +418,11 @@ const recordCrudStorage = {
 	}
 };
 
+/** @param {number | null | undefined} maxAge */
+function isTimed(maxAge) {
+	return !(maxAge == null || maxAge <= 0);
+}
+
 /**
  * Apply a single created / updated / deleted event to a collection.
  * Returns the new collection, or the original reference if the event
@@ -488,22 +466,35 @@ function seededTopic(topic, outdated) {
 }
 
 /**
- * Keep track of update times and the subscription lifetime for either shape
- * of collection. The seed recreates the initial snapshot and timestamps when
- * the last reader leaves.
+ * The store behind crud() and lookup(). Without `maxAge` the events are folded
+ * into the initial collection. With it, the store also keeps update times and
+ * the subscription lifetime; `copy` recreates the initial collection, and the
+ * times start again, when the last reader leaves.
  * @template S
- * @param {{ subscribe: (fn: (value: any) => void) => () => void }} source
- * @param {number} maxAge
- * @param {(timestamps: Map<string, number>) => S} seed
+ * @param {string} topic
+ * @param {any[]} rows
+ * @param {S} initial
+ * @param {() => S} copy
+ * @param {number | null | undefined} maxAge
  * @param {{ create: Function, update: Function, delete: Function, expire: (state: S, id: string, options: any) => S }} storage
- * @param {{ keyOf: (item: any) => string | undefined, prepend?: boolean }} options
+ * @param {{ keyOf: (item: any) => any, key?: string, prepend?: boolean }} options
  */
-function createTimedCollection(source, maxAge, seed, storage, options) {
+function liveCollection(topic, rows, initial, copy, maxAge, storage, options) {
+	const source = seededTopic(topic, () => rows.length > 0);
+	if (!isTimed(maxAge)) {
+		return source.scan(initial, (state, { event, data }) => applyCrudReducer(state, event, data, storage, options));
+	}
 	const timestamps = new Map();
 	const { keyOf } = options;
 	// Lets a `created` row skip the search for its key while the key is new.
 	options = { ...options, known: timestamps };
-	let state = seed(timestamps);
+	function seed() {
+		const fresh = copy();
+		const seededAt = monotonicNow();
+		for (const item of Object.values(/** @type {any} */ (fresh))) timestamps.set(keyOf(item), seededAt);
+		return fresh;
+	}
+	let state = seed();
 	const output = writable(state, start);
 	let sourceUnsub;
 	let sweepTimer;
@@ -542,7 +533,7 @@ function createTimedCollection(source, maxAge, seed, storage, options) {
 		clearIntervalTimer(sweepTimer);
 		sourceUnsub = sweepTimer = undefined;
 		timestamps.clear();
-		output.set(state = seed(timestamps));
+		output.set(state = seed());
 	}
 
 	return { subscribe: output.subscribe };
@@ -563,27 +554,10 @@ function createTimedCollection(source, maxAge, seed, storage, options) {
  */
 export function crud(topic, initial = [], options = {}) {
 	const key = options.key || 'id';
-	const prepend = options.prepend || false;
-	const maxAge = options.maxAge;
-	const source = seededTopic(topic, () => initial.length > 0);
-
-	if (maxAge == null || maxAge <= 0) {
-		const opts = { keyOf: (/** @type {any} */ x) => x[key], key, prepend };
-		return source.scan(/** @type {any[]} */ (initial), (list, { event, data }) =>
-			applyCrudReducer(list, event, data, arrayCrudStorage, opts)
-		);
-	}
-
-	const keyOf = (/** @type {any} */ x) => collectionId(x, key);
-	return createTimedCollection(source, maxAge, (timestamps) => {
-		const list = initial.filter(item => keyOf(item) !== undefined);
-		const seededAt = monotonicNow();
-		for (const item of initial) {
-			const id = keyOf(item);
-			if (id !== undefined) timestamps.set(id, seededAt);
-		}
-		return list;
-	}, arrayCrudStorage, { keyOf, prepend });
+	const { maxAge } = options;
+	const keyOf = isTimed(maxAge) ? (/** @type {any} */ x) => collectionId(x, key) : (/** @type {any} */ x) => x[key];
+	return liveCollection(topic, initial, initial, () => initial.filter(item => keyOf(item) !== undefined), maxAge,
+		arrayCrudStorage, { keyOf, key, prepend: options.prepend || false });
 }
 
 /**
@@ -602,28 +576,14 @@ export function crud(topic, initial = [], options = {}) {
  */
 export function lookup(topic, initial = [], options = {}) {
 	const key = options.key || 'id';
-	const maxAge = options.maxAge;
-	const source = seededTopic(topic, () => initial.length > 0);
+	const keyOf = (/** @type {any} */ x) => collectionId(x, key);
 	/** @type {Record<string, any>} */
 	const initialMap = {};
 	for (const item of initial) {
-		const id = collectionId(item, key);
+		const id = keyOf(item);
 		if (id !== undefined) Object.defineProperty(initialMap, id, { value: item, enumerable: true, writable: true, configurable: true });
 	}
-
-	if (maxAge == null || maxAge <= 0) {
-		const opts = { keyOf: (/** @type {any} */ x) => collectionId(x, key) };
-		return source.scan(initialMap, (map, { event, data }) =>
-			applyCrudReducer(map, event, data, recordCrudStorage, opts)
-		);
-	}
-
-	return createTimedCollection(source, maxAge, (timestamps) => {
-		const map = { ...initialMap };
-		const seededAt = monotonicNow();
-		for (const id in initialMap) timestamps.set(id, seededAt);
-		return map;
-	}, recordCrudStorage, { keyOf: (/** @type {any} */ x) => collectionId(x, key) });
+	return liveCollection(topic, initial, initialMap, () => ({ ...initialMap }), options.maxAge, recordCrudStorage, { keyOf });
 }
 
 /**
@@ -677,33 +637,28 @@ export function once(topic, event, options) {
 	const timeout = options?.timeout;
 
 	return new Promise((resolve, reject) => {
-		const store = followStore(conn => event !== undefined ? withTopics(conn)._onEvent(topic, event) : withTopics(conn).on(topic));
 		let settled = false;
 		let first = true;
 		let timer;
 
-		function cleanup() {
+		/** @param {(value: any) => void} finish @param {any} value */
+		function settle(finish, value) {
 			if (settled) return;
 			settled = true;
-			if (timer) clearTimer(timer);
+			clearTimer(timer);
 			microtask(() => unsub());
+			finish(value);
 		}
 
-		const unsub = store.subscribe((data) => {
+		const unsub = on(topic, event).subscribe((data) => {
 			// Skip the synchronous initial emission - stores fire immediately
 			// with their current value, which may be stale from a previous event
-			if (first) { first = false; return; }
+			if (first) first = false;
 			// Whoever names no event waits for one of the app, not for a gap notice.
-			if (data !== null && !(data.sourceGap && event === undefined)) {
-				cleanup();
-				resolve(data);
-			}
+			else if (data !== null && !(data.sourceGap && event === undefined)) settle(resolve, data);
 		});
 		if (timeout !== undefined) {
-			timer = setTimer(() => {
-				cleanup();
-				reject(new Error(`once('${topic}'${event ? `, '${event}'` : ''}) timed out after ${timeout}ms`));
-			}, timeout);
+			timer = setTimer(() => settle(reject, new Error(`once('${topic}'${event ? `, '${event}'` : ''}) timed out after ${timeout}ms`)), timeout);
 		}
 	});
 }

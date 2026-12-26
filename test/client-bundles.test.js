@@ -31,7 +31,7 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
 
 // Measured with the locked esbuild and Node's default Brotli quality.
-// The allowance covers small changes in minification and compression.
+// The 2% allowance covers small changes in minification and compression.
 // Only a larger download can exceed it. The cursor renderer is lazy.
 const BROTLI_BYTES = {
 	status: 6727,
@@ -68,7 +68,7 @@ function checkSize(name, files) {
 		console.log(`${name}: ${raw} raw / ${brotli} brotli`);
 	}
 	if (recorded !== undefined) {
-		const limit = recorded + Math.max(256, Math.ceil(recorded * 0.02));
+		const limit = Math.ceil(recorded * 1.02);
 		expect(brotli, `${name} Brotli bytes`).toBeLessThanOrEqual(limit);
 	}
 }
@@ -288,6 +288,29 @@ describe('browser client bundles', () => {
 		expect(bundle.text).not.toContain('auth-preflight');
 		expect(bundle.text).not.toContain('wallEpoch');
 		expect(bundle.text).not.toContain('setImmediate');
+	});
+
+	it('carries sending, requests and the notice stores only for a page that can reach them', async () => {
+		// One text of each part that no minifier changes.
+		const parts = {
+			sending: 'svti.me/client-queue',
+			requests: 'The reply has ',
+			overloads: 'message-overloaded',
+			ingress: 'ingress-bound'
+		};
+		const { status, on, connect, connectCore } = ENTRIES;
+		for (const [name, contents, expected] of [
+			['status', status, []],
+			['on', on, []],
+			['onRequest', "import { onRequest } from 'svelte-adapter-uws/client'; globalThis.keep = [onRequest];", ['requests']],
+			['overloads', "import { overloads } from 'svelte-adapter-uws/client'; globalThis.keep = [overloads];", ['overloads']],
+			['bindIngress', "import { bindIngress } from 'svelte-adapter-uws/client'; globalThis.keep = [bindIngress];", ['ingress']],
+			['connect', connect, ['sending', 'requests', 'overloads']],
+			['connectCore', connectCore, ['sending', 'requests', 'overloads']]
+		]) {
+			const { text } = await bundleForBrowser(contents);
+			expect(Object.keys(parts).filter((part) => text.includes(parts[part])), name).toEqual(expected);
+		}
 	});
 
 	it('keeps topics out of the core connection and a complete RPC-only import', async () => {
