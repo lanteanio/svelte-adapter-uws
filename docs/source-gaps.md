@@ -72,6 +72,20 @@ const marksNotices = adapterClient.features?.sourceGap === true;
 `features` is frozen; a flag is added with the behaviour it names and is never
 removed or set false within a major version.
 
+## Pages from before an upgrade
+
+A page that was loaded from a 0.5 server stays open during the upgrade, and its
+client does not know the notice. It would show it as data, for example as the
+value of a `set` store. So the server leaves out a connection whose client
+lists what it can do in its `hello` and does not name `relay.resync:1`. Such a
+page keeps its data until the next event, as it did with a 0.5 server.
+
+A client of your own that never sends a `hello` gets the notice. One that sends
+a `hello` has to list `relay.resync:1` in it.
+
+The prereleases `0.6.0-next.94` to `next.98` name the token without knowing the
+notice. Reload a page that is still open on one of them.
+
 ## Events skipped for a slow client
 
 The server also sends this notice itself, to a single connection. A client that

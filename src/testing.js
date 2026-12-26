@@ -5,6 +5,7 @@ import { runSubscribeHook, runSubscribeBatchHook } from './runtime/utils/subscri
 import { reportRecoverHookError } from './runtime/utils/recover-hook-diagnostic.js';
 import { requestSendFailureDetail, requestTimeoutMs } from './runtime/utils/request-outcome.js';
 import { createSkippedEvents } from './runtime/utils/skipped-events.js';
+import { isGapNotice, mistakesGapNotice } from './runtime/utils/gap-notice.js';
 import { createRelayWatch, WS_RELAY_WATCH } from './runtime/utils/relay-watch.js';
 import { createDeliveryObserver } from './runtime/utils/delivery-observer.js';
 import { commitOf, PublishCommit } from './runtime/utils/publish-commit.js';
@@ -1814,7 +1815,8 @@ export async function createTestServer(input = {}) {
 		for (const b of set) {
 			if (excludeWs !== null && b.ws === excludeWs) continue;
 			// A connection that holds the topic gets the live frame itself.
-			if (receivesTopic(b.ws.getUserData?.()?.[WS_SUBSCRIPTIONS], topic)) continue;
+			const ud = b.ws.getUserData?.();
+			if (receivesTopic(ud?.[WS_SUBSCRIPTIONS], topic) || (mistakesGapNotice(ud) && isGapNotice(topic, env))) continue;
 			if (b.frames.length >= MAX_RESUME_BUFFERED_FRAMES_T) { b.overflow = true; continue; }
 			b.frames.push({ seq, epoch, env });
 		}
@@ -1885,7 +1887,8 @@ export async function createTestServer(input = {}) {
 	const deliveryObserver = createDeliveryObserver();
 
 	function publishJsonFanoutT(topic, frame, useWireSender = false) {
-		if (chaos.scenario === null) return deliveryAuthorization.publish(app, wsConnections, topic, frame, false, false);
+		const notice = isGapNotice(topic, frame);
+		if (chaos.scenario === null && !notice) return deliveryAuthorization.publish(app, wsConnections, topic, frame, false, false);
 		const operation = deliveryAuthorization.begin();
 		try {
 			const cache = deliveryAuthorization.cache();
@@ -1895,9 +1898,10 @@ export async function createTestServer(input = {}) {
 				try {
 					if (!ws.isSubscribed(topic)) continue;
 				} catch { continue; }
+				delivered = true;
+				if (notice && mistakesGapNotice(ws.getUserData())) continue;
 				if (useWireSender) sendWireFanoutT(ws, frame, false, topic, cache);
 				else sendOutboundT(ws, frame, false, OUTBOUND_APPLICATION, cache, null, false, topic);
-				delivered = true;
 			}
 			return delivered;
 		} finally {

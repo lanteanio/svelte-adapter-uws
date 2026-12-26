@@ -17,7 +17,8 @@ import { advertiseReplayAuthority, releaseAdvertisedReplayAuthority } from '../u
 import { monotonicNow, processMonotonicNow, wallEpoch, setTimer, setImmediateTimer, setIntervalTimer, clearTimer, clearIntervalTimer } from '../runtime.js';
 import { captureResumeFrame, counters, failedOpenPendingCloses, hasRetiredRelaySequence, maxSeenSeq, originStreams, recordOriginStream, recordSeen, relayAttach, requestSignals, resumeBuffers, streamTracking, subscribeAuth, topicSubscribers, wsConnections } from './state.js';
 import { address_header, proxy_protocol, trusted_proxies, app, is_tls, _t_app, WS_COMPRESSION_ON, reconnect_dispersal_ms, ssl_cert, ssl_key, ssl_cipher_policy, ssl_watch, ssl_reload_debounce_ms, ssl_sni_hosts, boot_cert_fingerprint } from './config.js';
-import { batchDelivery, deliveryObserver, platform, publishJsonFanout, relayPublishWire } from './platform.js';
+import { batchDelivery, deliveryObserver, platform, publishGapNotice, publishJsonFanout, relayPublishWire } from './platform.js';
+import { isGapNotice } from '../utils/gap-notice.js';
 import { relayWatch } from './relay.js';
 import { isReplayGenerationEpoch } from '../replay-generation.js';
 import { noticeOpenSubscribe } from '../utils/open-subscribe-notice.js';
@@ -1014,7 +1015,8 @@ export function relayPublish(topic, envelope, compress, seq, capability, event, 
 			try {
 				if (settlement !== false) {
 					if (resumeBuffers.size > 0) captureResumeFrame(topic, seq, envelope, compress === true, validEpoch);
-					result = publishJsonFanout(topic, envelope, WS_COMPRESSION_ON && compress === true);
+					const compressed = WS_COMPRESSION_ON && compress === true;
+					result = isGapNotice(topic, envelope) ? publishGapNotice(topic, envelope, compressed) : publishJsonFanout(topic, envelope, compressed);
 				}
 				counters.publishOutcomeHook?.(result);
 			} finally {
