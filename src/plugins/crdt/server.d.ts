@@ -11,9 +11,10 @@ export interface CrdtWireCodec {
 	schemaVersion: number;
 	/**
 	 * Encode a CRDT wire event into a codec payload, or `null` to fall back to
-	 * JSON for this frame.
+	 * JSON for this frame. `data` is a {@link CrdtWireData}, open here so that
+	 * the platform accepts the codec.
 	 */
-	encode: (event: string, data: CrdtWireData) => Uint8Array | null;
+	encode: (event: string, data: any) => Uint8Array | null;
 }
 
 /** The known CRDT wire opcodes (the stable public `op` surface). */

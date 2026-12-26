@@ -985,6 +985,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   can accept the first write even while the viewer has stopped reading.
 - `crud()` no longer fills empty slots in the starting list when an `updated`
   event has no key.
+- TypeScript accepts the codec of `createCrdtWireCodec()` in `platform.publishWire` and
+  `platform.sendWire`, as the CRDT guide passes it.
 - `crud()` no longer loses rows when its starting data has an empty slot, `null` or
   `undefined` in it.
 - A cursor tracker with `viewport` or `backpressure` that is no longer used leaves nothing

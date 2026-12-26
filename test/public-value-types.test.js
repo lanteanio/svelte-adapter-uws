@@ -51,6 +51,10 @@ connect({ retryDenied: ['RATE_LIMITED'] });
 // @ts-expect-error Duplicate entries are invalid.
 connect({ retryDenied: ['INTERNAL_ERROR', 'INTERNAL_ERROR'] });
 connect({ url, refreshOnUnauthorized: false });
+import { createCrdtWireCodec } from 'svelte-adapter-uws/plugins/crdt';
+import type { Platform } from 'svelte-adapter-uws';
+declare const platform: Platform;
+platform.publishWire('doc', 'crdt', { op: 'update', bytes: [] }, createCrdtWireCodec()!);
 type AppOptions = ConnectOptions & { label: string };
 const options = { url, refreshOnUnauthorized: false } satisfies ConnectOptions;
 const named: AppOptions = { ...options, label: 'main' };
