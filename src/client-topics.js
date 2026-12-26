@@ -11,7 +11,8 @@ import { clientWritable as writable, subscribeWithCleanup } from './client-store
 import { requestNFrame } from './runtime/wire.js';
 import { monotonicNow, setTimer, clearTimer, microtask, dispersedReconnectDelay } from './client-runtime.js';
 import { formatDiagnostic } from './client-diagnostic.js';
-import { SOCKET_OPEN, singleton, wireCodecs, provideTopicPlane, readBinaryFrame, utf8ByteLength } from './client-connection.js';
+import { SOCKET_OPEN, singleton, wireCodecs, provideTopicPlane, readBinaryFrame } from './client-connection.js';
+import { utf8ByteLength } from './runtime/utils/wire-revision.js';
 
 /**
  * Topics a framework has marked SERVER-MANAGED: the server subscribes the
@@ -192,7 +193,6 @@ function createTopicPlane(connection, link) {
 
 	/** @param {{ type: 'subscribed' | 'subscribe-denied', topic: string, reason?: string, retrying?: boolean }} ack */
 	function notifySubscribeAck(ack) {
-		if (subscribeAckListeners.size === 0) return;
 		for (const listener of [...subscribeAckListeners]) {
 			if (!subscribeAckListeners.has(listener)) continue;
 			try { listener(ack); } catch { /* listener failure must not disrupt control dispatch */ }
@@ -241,19 +241,19 @@ function createTopicPlane(connection, link) {
 		_flowDegraded = d;
 		if (_onFlowDegraded) _onFlowDegraded(d);
 	}
+	// Ask for the next window. The frame carries the permit-starved backlog so
+	// the server's pressure fold sees real client saturation; a low-water
+	// request has none and stays the historical two-field frame.
+	function _requestWindow() {
+		_flowReportedQueue = _flowQueue.length;
+		openSocket()?.send(requestNFrame(_FLOW_REQUEST_N, _flowQueue.length));
+	}
 	function _maybeReplenish() {
-		if (!frames.leaseActive) return;
-		if (_flowReplenishSent) return; // at most one request per window
+		// At most one request per window.
+		if (!frames.leaseActive || _flowReplenishSent) return;
 		if (_flowQueue.length > 0 || !_flowFresh() || frames.lease.count <= _FLOW_LOW_WATER) {
 			_flowReplenishSent = true;
-			const ws = openSocket();
-			if (ws) {
-				// Carry the permit-starved backlog so the server's pressure fold
-				// sees real client saturation. A low-water replenish has no
-				// backlog and emits the historical two-field frame.
-				_flowReportedQueue = _flowQueue.length;
-				ws.send(requestNFrame(_FLOW_REQUEST_N, _flowQueue.length));
-			}
+			_requestWindow();
 		}
 	}
 	// Tell the server the backlog got materially deeper than what it was last
@@ -266,13 +266,7 @@ function createTopicPlane(connection, link) {
 	// replenish above, which reports the live depth and re-bases this mark.
 	function _reportDeeperBacklog() {
 		const depth = _flowQueue.length;
-		if (depth === 0) return;
-		if (_flowReportedQueue !== 0 && depth < _flowReportedQueue * 2) return;
-		_flowReportedQueue = depth;
-		const ws = openSocket();
-		if (ws) {
-			ws.send(requestNFrame(_FLOW_REQUEST_N, depth));
-		}
+		if (depth > 0 && (_flowReportedQueue === 0 || depth >= _flowReportedQueue * 2)) _requestWindow();
 	}
 	// Gate one flow-controlled send. Return false only when the queue drops it.
 	function _flowSend(doSend) {
@@ -877,44 +871,42 @@ function createTopicPlane(connection, link) {
 		binary(data) {
 			readBinaryFrame(frames.wireIds, data, debug, dispatchEvent, codecFrame);
 		},
-		/** @returns {boolean} whether the frame was one of the plane's own */
+		/** @param {any} msg */
 		control(msg) {
 			// Flow-control and topic-id frames go to the frame state, which
 			// records them; a fresh window is then applied here and drains any
 			// queued flow-controlled sends.
 			const window = frames.lease;
-			if (frames.control(msg)) {
-				if (frames.lease !== window) _applyFlowWindow();
-				return true;
-			}
-			if ((msg.type === 'subscribed' || msg.type === 'subscribe-denied') && releasedRefs.delete(msg.ref + ' ' + msg.topic)) return true;
-			if (msg.type === 'subscribed' && typeof msg.topic === 'string') {
-				if (!currentSubscribeAck(msg)) return true;
-				subscribeRefs.delete(msg.topic);
+			frames.control(msg);
+			if (frames.lease !== window) _applyFlowWindow();
+			const { type, topic, ref, reason, epoch } = msg;
+			const accepted = type === 'subscribed';
+			if ((!accepted && type !== 'subscribe-denied') || releasedRefs.delete(ref + ' ' + topic) || typeof topic !== 'string') return;
+			const current = currentSubscribeAck(msg);
+			if (accepted) {
+				if (!current) return;
+				subscribeRefs.delete(topic);
 				finishRecovery(msg, true);
-				if (typeof msg.epoch === 'number') {
-					const prevEpoch = lastSeenEpochs.get(msg.topic);
-					if (prevEpoch !== undefined && prevEpoch !== msg.epoch) lastSeenSeqs.delete(msg.topic);
-					frames.recordEpoch(msg.topic, msg.epoch);
+				if (typeof epoch === 'number') {
+					const previous = lastSeenEpochs.get(topic);
+					if (previous !== undefined && previous !== epoch) lastSeenSeqs.delete(topic);
+					frames.recordEpoch(topic, epoch);
 				}
 				// The topic landed, so its backoff has served its purpose: a
 				// later refusal is a new episode and starts from the first step.
-				cancelRetry(msg.topic);
+				cancelRetry(topic);
 				if (debug) console.log(formatDiagnostic({
 					source: 'svelte-adapter-uws',
 					component: 'client.subscription',
 					event: 'client.subscription.accepted',
 					severity: 'debug',
 					message: 'The server accepted a topic subscription.',
-					attributes: { topic: msg.topic, ref: msg.ref, epoch: msg.epoch }
+					attributes: { topic, ref, epoch }
 				}));
-				notifySubscribeAck({ type: 'subscribed', topic: msg.topic });
-				return true;
-			}
-			if (msg.type === 'subscribe-denied' && typeof msg.topic === 'string' && typeof msg.reason === 'string') {
-				const current = currentSubscribeAck(msg);
-				const retrying = current && retryDeniedSubscribe(msg.topic, msg.reason);
-				if (current && !retrying) subscribeRefs.delete(msg.topic);
+				notifySubscribeAck({ type, topic });
+			} else if (typeof reason === 'string') {
+				const retrying = current && retryDeniedSubscribe(topic, reason);
+				if (current && !retrying) subscribeRefs.delete(topic);
 				finishRecovery(msg, false);
 				console.warn(formatDiagnostic({
 					source: 'svelte-adapter-uws',
@@ -922,18 +914,11 @@ function createTopicPlane(connection, link) {
 					event: 'client.subscription.denied',
 					severity: 'warn',
 					message: 'The server denied a topic subscription.',
-					attributes: {
-						topic: msg.topic,
-						reason: msg.reason,
-						ref: msg.ref,
-						help: 'https://svti.me/subscribe-denied'
-					}
+					attributes: { topic, reason, ref, help: 'https://svti.me/subscribe-denied' }
 				}));
-				link.denials?.({ topic: msg.topic, reason: msg.reason, ref: msg.ref });
-				if (current) notifySubscribeAck({ type: 'subscribe-denied', topic: msg.topic, reason: msg.reason, retrying });
-				return true;
+				link.denials?.({ topic, reason, ref });
+				if (current) notifySubscribeAck({ type, topic, reason, retrying });
 			}
-			return false;
 		}
 	};
 }

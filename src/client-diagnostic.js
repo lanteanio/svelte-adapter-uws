@@ -9,15 +9,6 @@
 // inputs. test/client-diagnostic.test.js holds the two byte-identical for every
 // call site in the client, so a change to the envelope fails there first.
 
-const PREFIX = 'lantean/diagnostic';
-const SCHEMA_VERSION = 1;
-const NON_ASCII = /[\u007f-\uffff]/g;
-
-/** @param {string} character */
-function unicodeEscape(character) {
-	return '\\u' + character.charCodeAt(0).toString(16).padStart(4, '0');
-}
-
 /**
  * Format one client diagnostic: the bracketed family tag, the package-owned
  * English message, then the record as ASCII-only JSON, so text from the
@@ -26,21 +17,10 @@ function unicodeEscape(character) {
  * @param {{ source: string, component: string, event: string, severity: string, message: string, attributes?: unknown }} input
  * @returns {string}
  */
-export function formatDiagnostic(input) {
-	const record = {
-		schemaVersion: SCHEMA_VERSION,
-		occurredAt: null,
-		source: input.source,
-		component: input.component,
-		event: input.event,
-		severity: input.severity,
-		level: input.severity,
-		dataClass: 'operational',
-		message: input.message,
-		attributes: input.attributes ?? null
-	};
-	const suffix = JSON.stringify(record).replace(NON_ASCII, unicodeEscape);
-	return `[${PREFIX} source=${record.source} component=${record.component} event=${record.event} severity=${record.severity}] ${record.message} ${suffix}`;
+export function formatDiagnostic({ source, component, event, severity, message, attributes = null }) {
+	const record = JSON.stringify({ schemaVersion: 1, occurredAt: null, source, component, event, severity, level: severity, dataClass: 'operational', message, attributes });
+	return `[lantean/diagnostic source=${source} component=${component} event=${event} severity=${severity}] ${message} ` +
+		record.replace(/[\u007f-\uffff]/g, (character) => '\\u' + character.charCodeAt(0).toString(16).padStart(4, '0'));
 }
 
 // A throw inside a Svelte subscriber interrupts its process-wide notification
