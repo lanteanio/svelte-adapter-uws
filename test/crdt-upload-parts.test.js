@@ -427,6 +427,52 @@ function editBoard({ channel, cards, order, text, mine }, steps, seed = 7) {
 		expect(test.view.text.startsWith('offline')).toBe(true);
 	});
 
+	/** An editor whose first edit gets lost: the updates of what he types, each at the end of the text. */
+	function typist(...typed) {
+		const doc = new Y.Doc(), updates = [];
+		doc.on('update', (update) => updates.push(update));
+		for (const words of typed) doc.getText('text').insert(doc.getText('text').length, words);
+		return updates;
+	}
+
+	it.each([['before the upload', 0], ['between two parts', 3]])('goes on when an edit waits for one that got lost %s', async (_name, at) => {
+		const [lost, ...rest] = typist('[lost ', 'and ', 'found]');
+		const test = await open({ limits: { maxUpdateBytes: 4096 } });
+		let syncs = 0;
+		const arrive = () => { for (const update of rest) test.authority.admitUpdate('doc', update); };
+		test.onSync = () => { if (syncs++ === at) arrive(); };
+		for (let i = 0; i < 20; i++) test.cards.set('c' + i, String(i % 10).repeat(1500));
+		const onServer = () => {
+			const doc = new Y.Doc();
+			Y.applyUpdate(doc, test.authority.diff('doc'));
+			return { cards: doc.getMap('cards').toJSON(), text: doc.getText('text').toString() };
+		};
+		await vi.waitFor(() => expect(onServer().cards).toEqual(test.cards.toJSON()), 4000);
+		await vi.waitFor(() => expect(test.channel.synced && !test.channel.degraded).toBe(true));
+		expect(test.refused).toEqual([]);
+		// None of the parts went up twice, and typing goes on.
+		expect(new Set(test.sent.map(String)).size).toBe(test.sent.length);
+		test.text.insert(0, 'typed later');
+		await vi.waitFor(() => expect(onServer().text).toBe('typed later'));
+		test.authority.admitUpdate('doc', lost);
+		expect(test.view.text).toContain('[lost and found]');
+	});
+
+	it('gives a server that has lost it also what waits here for an edit', async () => {
+		const [lost, ...rest] = typist('[', ...'abc'.split('').map((letter) => letter.repeat(3000)), ']');
+		const test = await open({ limits: { maxUpdateBytes: 4096 } });
+		for (const update of rest) test.authority.admitUpdate('doc', update);
+		await vi.waitFor(() => expect(test.channel.synced).toBe(true));
+		await test.restart();
+		await test.offline(() => { for (let i = 0; i < 10; i++) test.cards.set('c' + i, String(i).repeat(1500)); });
+		await vi.waitFor(() => expect(test.channel.synced).toBe(true), 4000);
+		expect(test.refused).toEqual([]);
+		expect(Math.max(...test.updates)).toBeLessThanOrEqual(4096);
+		test.authority.admitUpdate('doc', lost);
+		await vi.waitFor(() => expect(test.view.text).toBe('[' + 'a'.repeat(3000) + 'b'.repeat(3000) + 'c'.repeat(3000) + ']'));
+		expect(test.view.cards).toEqual(test.cards.toJSON());
+	});
+
 	it('arrives when it is more than the channel keeps of its edits', async () => {
 		const test = await open({ limits: { maxUpdateBytes: 2 ** 20, maxDocumentBytes: 2 ** 24 }, maxPayloadLength: 2 ** 23 });
 		for (let i = 0; i < 100; i++) test.text.insert(test.text.length, String(i % 10).repeat(100_000));

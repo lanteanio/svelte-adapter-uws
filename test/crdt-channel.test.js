@@ -524,6 +524,71 @@ describe('sync lifecycle', () => {
 		ch.destroy();
 	}, 12_000);
 
+	it('sends what is typed after a late answer to a connection that is gone', async () => {
+		const s = makeServer();
+		const { sync } = s.transport, waiting = [];
+		let late = true;
+		s.transport.sync = async (sv) => {
+			if (late) await new Promise((resolve) => { waiting.push(resolve); });
+			return { ...await sync(sv), maxUpdateBytes: 1000 };
+		};
+		const ch = createCrdtChannel({ transport: s.transport, reconcileIntervalMs: 0 });
+		const type = () => { for (let i = 0; i < 4; i++) ch.text('t').insert(ch.text('t').length, String(i).repeat(500)); };
+		await vi.waitFor(() => expect(waiting).toHaveLength(1));
+		type();
+		clientModule.connect().close();
+		await flush(2);
+		clientModule.connect();
+		await vi.waitFor(() => expect(waiting).toHaveLength(2));
+		waiting[0]();
+		await flush();
+		expect(ch.synced).toBe(false);
+		type();
+		late = false;
+		waiting[1]();
+		await vi.waitFor(() => expect(ch.synced).toBe(true));
+		expect(s.doc.getText('t').toString()).toBe(ch.text('t').toString());
+		ch.destroy();
+	});
+
+	it('leaves no hole between its edits for a server that loses the document', async () => {
+		let doc = new Y.Doc(), dropNext = false, restartAfterNext = false, restart = false;
+		const ch = createCrdtChannel({
+			reconcileIntervalMs: 0,
+			transport: {
+				sendUpdate(bytes) {
+					if (!dropNext) Y.applyUpdate(doc, Uint8Array.from(bytes));
+					dropNext = false;
+					restart = restartAfterNext;
+					restartAfterNext = false;
+				},
+				async sync(sv) {
+					if (restart) doc = new Y.Doc();
+					restart = false;
+					return { topic: 'holes', access: { read: true, write: true }, diff: Y.encodeStateAsUpdate(doc, Uint8Array.from(sv)), sv: Y.encodeStateVector(doc), maxUpdateBytes: 1000 };
+				}
+			}
+		});
+		await vi.waitFor(() => expect(ch.synced).toBe(true));
+		const text = ch.text('t');
+		text.insert(0, 'abc');
+		dropNext = true;
+		text.delete(1, 1);
+		// After so many the channel makes one edit of the lost one and its neighbours.
+		for (let i = 0; i < 1022; i++) text.insert(text.length, String(i % 10));
+		expect(doc.getText('t').toString()).toBe('ab' + text.toString().slice(1));
+		clientModule.connect().close();
+		await flush(2);
+		// Small enough to go up in one part with the edit from above.
+		for (let i = 0; i < 4; i++) text.insert(text.length, String(i).repeat(400));
+		// That part arrives. Then the server starts from nothing.
+		restartAfterNext = true;
+		clientModule.connect();
+		await vi.waitFor(() => expect(ch.synced).toBe(true), 4000);
+		expect(doc.getText('t').toString()).toBe(text.toString());
+		ch.destroy();
+	});
+
 	it('reads the deletes of an answer once, however many edits wait for it', async () => {
 		const reads = [];
 		for (const count of [1, 100]) {
