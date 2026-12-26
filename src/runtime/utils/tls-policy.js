@@ -31,10 +31,11 @@ export function tlsOptions(certPath, keyPath, policy = 'aead') {
 /**
  * Whether a value may be repeated in a message. Key text pasted in place of its
  * path must not be, with or without its PEM lines, encoded or not. Such text
- * neither starts like a path nor has a dot.
+ * has no dot and does not start like a path, or is a line of 60 characters or
+ * more in which only a slash of the base64 alphabet makes it look like one.
  */
 function looksLikePath(value) {
-	return value.length < 1024 && !value.includes('-----') &&
+	return value.length < 1024 && !value.includes('-----') && !/^[A-Za-z0-9+/]{60,}=*$/.test(value) &&
 		/^(?:[/.~]|[A-Za-z]:[\\/])[^\r\n:]*$|^[^\r\n:]*\.[^\r\n:]*$/.test(value);
 }
 
