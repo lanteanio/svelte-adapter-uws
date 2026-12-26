@@ -94,6 +94,43 @@ export function contentBytes({ content }) {
 const endOf = (row) => row[row.length - 1].id.clock + row[row.length - 1].length;
 
 /**
+ * What a document has beyond a server's state, without what waits in it for an
+ * edit that it lacks.
+ * @param {Y.Doc} doc
+ * @param {Uint8Array} vector
+ */
+export function settled(doc, vector) {
+	const { store } = doc, { pendingStructs, pendingDs } = store;
+	store.pendingStructs = store.pendingDs = null;
+	try {
+		return Y.encodeStateAsUpdate(doc, vector);
+	} finally {
+		store.pendingStructs = pendingStructs;
+		store.pendingDs = pendingDs;
+	}
+}
+
+/**
+ * What waits in a document for an edit that it lacks, in updates of at most
+ * `limit` bytes. A value that is too large by itself is left out.
+ * @param {Y.Doc} doc
+ * @param {number} limit
+ */
+export function waiting({ store: { pendingStructs, pendingDs } }, limit) {
+	/** @type {Struct[][]} */
+	const rows = [];
+	for (const struct of pendingStructs ? Y.decodeUpdateV2(pendingStructs.update).structs : []) {
+		if (struct instanceof Y.Skip) continue;
+		const row = rows.at(-1);
+		if (row?.[0].id.client === struct.id.client && endOf(row) === struct.id.clock) row.push(struct);
+		else rows.push([struct]);
+	}
+	const updates = rows.map((row) => writeUpdate(row, new Map()));
+	if (pendingDs) updates.push(Y.convertUpdateFormatV2ToV1(pendingDs));
+	return pack(updates.flatMap((update) => cut(update, limit) ?? []), limit);
+}
+
+/**
  * Cut a long text or a row of values in two.
  * @param {Struct} struct
  * @param {number} room the bytes that the first of them may take

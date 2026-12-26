@@ -58,7 +58,7 @@
 import * as Y from 'yjs';
 import { restoreSnapshot, detachTypeTree } from './rollback.js';
 import { relayRoom } from './order.js';
-import { contentBytes, cut, lacks, pack } from './parts.js';
+import { contentBytes, cut, lacks, pack, settled, waiting } from './parts.js';
 import { applySyncAnswer } from './sync.js';
 import { on, status, bindIngress, registerWireCodec } from '../../client.js';
 import { formatDiagnostic } from '../../client-diagnostic.js';
@@ -362,7 +362,8 @@ export function createCrdtChannel(options) {
 			return;
 		}
 		localWrites = true;
-		if (!everSynced || partBytes < Infinity) {
+		// The first answer that counts names the limits and the topic.
+		if (wireTopic === null || partBytes < Infinity) {
 			edits.push(update);
 			editBytes += update.length;
 			if (editBytes > KEPT_BYTES) keep([]);
@@ -561,26 +562,32 @@ export function createCrdtChannel(options) {
 	 */
 	function upload(mine, vector, known, asked) {
 		const clocks = Y.decodeStateVector(vector);
-		keep(edits.filter((edit) => lacks(edit, clocks, known)));
-		if (fits(mine)) {
-			sendUpstream(mine);
+		// Those after it stay as well: a server that is restarted later can lack
+		// any of them, and a hole between two edits would never close.
+		const first = edits.findIndex((edit) => lacks(edit, clocks, known));
+		keep(first < 0 ? [] : edits.slice(first));
+		// What waits here for a lost edit can wait on the server too, for ever,
+		// and its state does not tell. So it goes up last, and nothing waits for it.
+		const apart = !fits(mine) && (doc.store.pendingStructs || doc.store.pendingDs);
+		if (apart) mine = settled(doc, vector);
+		const last = (/** @type {Uint8Array[]} */ ...updates) => {
+			if (apart) updates.push(...waiting(doc, partBytes));
+			for (const update of updates) if (!destroyed && update[1] !== 0) sendUpstream(update);
 			return true;
-		}
+		};
+		if (fits(mine)) return last(mine);
 		/** Where the edits begin for each client. @type {Map<number, number>} */
 		const kept = new Map();
 		for (const edit of edits) for (const [client, clock] of Y.parseUpdateMeta(edit).from) if (!kept.has(client)) kept.set(client, clock);
 		// A server that was restarted can lack more than the last edits.
 		if (edits.length === 0 || ![...Y.parseUpdateMeta(mine).from].every(([client, clock]) => clock >= /** @type {number} */ (kept.get(client)))) {
 			keep(cut(mine, partBytes, known()) ?? [mine]);
-			if (edits.length === 0) return true;
+			if (edits.length === 0) return last();
 		}
 		divideEdits();
 		const [next] = edits;
 		// The transport refuses what cannot be cut. Everything before it has arrived.
-		if (edits.length === 1 || !fits(next)) {
-			sendUpstream(next);
-			return true;
-		}
+		if (edits.length === 1 || !fits(next)) return last(next);
 		const { from } = Y.parseUpdateMeta(next);
 		const begin = from.size > 0 ? JSON.stringify([...from]) : 'deletes ' + deletionsId(next);
 		if (begin === asked) {
