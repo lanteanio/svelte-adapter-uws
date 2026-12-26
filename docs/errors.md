@@ -771,7 +771,7 @@ searchable log prefix is:
 
 - **Code/event:** `ws.loop-held`
 - **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket event=ws.loop-held severity=warn] A connection sent faster than its frames could be handled, kept everything else waiting and was closed.`
-- **Cause:** uWebSockets.js reads one connection again and again while more data waits than fits into one read (512 KiB). One WebSocket sent faster than the server handled its frames for 250 ms, more than 1 MiB of them, and nobody else on this worker had a turn in that time. A client in a send loop does that, and so does an import that sends many thousand rows at once to a message hook with a lot of synchronous work.
+- **Cause:** uWebSockets.js reads one connection again and again while more data waits than fits into one read (512 KiB), and nobody else on this worker has a turn meanwhile. One turn lasted more than 250 ms, more than 8 MiB of WebSocket messages went by in it, and more than 1 MiB of them came from this connection. A client in a send loop does that, and so does an import that sends more than 8 MiB at once to a message hook with slow synchronous work.
 - **Consequence:** That connection was closed with 4429, which the bundled client takes as throttling: it reconnects with a longer delay. Frames it had sent and the server had not handled yet are lost. Every other connection goes on.
 - **Automatic recovery:** The client connects again after its delay. If it sends the same way, it is closed again.
 - **Next action:** Find the client by requestId. For an import of your own, send a part, wait for an answer and send the next, or make the message hook faster. Limits on ordinary traffic belong into websocket.messageAdmission.

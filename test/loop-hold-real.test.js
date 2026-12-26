@@ -66,6 +66,34 @@ describe.runIf(hasUWS && process.platform === 'linux')('a client that sends with
 	}, 15000);
 });
 
+describe.runIf(hasUWS)('a burst that ends', () => {
+	it('is handled whole although its work takes a while', async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		let handled = 0;
+		const server = await createTestServer({
+			handler: {
+				message(ws, { data }) {
+					if (data.byteLength < 100) return void ws.send('handled ' + handled);
+					handled++;
+					for (const until = performance.now() + 30; performance.now() < until;);
+				}
+			}
+		});
+		try {
+			const socket = new WebSocket(server.wsUrl, { perMessageDeflate: false });
+			await new Promise((resolve) => socket.once('open', resolve));
+			const answer = new Promise((resolve) => {
+				socket.on('message', (data) => { if (String(data).startsWith('handled')) resolve(String(data)); });
+				socket.once('close', (code) => resolve('closed ' + code));
+			});
+			for (let i = 0; i < 20; i++) socket.send(JSON.stringify({ text: 'x'.repeat(100000) }));
+			socket.send('done');
+			expect(await answer).toBe('handled 20');
+			socket.terminate();
+		} finally { await server.close(); }
+	}, 15000);
+});
+
 describe('the hold of the event loop', () => {
 	const MB = 1024 * 1024;
 	let time, turn, hold;
@@ -84,18 +112,24 @@ describe('the hold of the event loop', () => {
 		return closed;
 	};
 
-	it('counts from the last turn, for one connection', () => {
+	it('counts from the last turn', () => {
 		setup();
-		const a = {}, b = {};
-		expect(handle(a, 4, 200)).toBe(false);
+		const client = {};
+		expect(handle(client, 9, 200)).toBe(false);
 		turn();
-		expect(handle(a, 4, 200)).toBe(false);
-		expect(handle(b, 4, 200)).toBe(false);
-		expect(handle(b, 1, 100)).toBe(true);
+		expect(handle(client, 9, 200)).toBe(false);
+		expect(handle(client, 1, 100)).toBe(true);
+	});
+
+	it('counts what all connections took of a turn, and closes only those with a large part', () => {
+		setup();
+		expect(handle({}, 7, 600)).toBe(false);
+		expect(handle({}, 1, 100)).toBe(false);
+		expect(handle({}, 2, 100)).toBe(true);
 	});
 
 	it('leaves slow work on little data alone', () => {
 		setup();
-		expect(handle({}, 1, 60000)).toBe(false);
+		expect(handle({}, 8, 60000)).toBe(false);
 	});
 });

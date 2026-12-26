@@ -729,11 +729,15 @@ when queueing is disabled and `'queue_full'` when no waiting slot remains.
 One guard is always on and has no option, for frames of every kind, protocol
 controls and refused ones included. uWebSockets.js goes on reading one connection
 while more waits than fits into one read (512 KiB), and nobody else on the worker
-gets an answer meanwhile. A connection that keeps this up for 250 ms and more than
-1 MiB is closed with **4429**, and [`ADAPTER-ERR-LOOP-HELD`](./errors.md#adapter-err-loop-held)
-names it in the log. Ordinary clients leave the loop its turns, however much they
-send. An import with many thousand small messages and slow synchronous work for
-each can reach it: send it in parts and wait for an answer to each. The guard is in
+gets an answer meanwhile. When this has lasted 250 ms and more than 8 MiB went by, the
+connections that sent more than 1 MiB of it are closed with **4429**, and
+[`ADAPTER-ERR-LOOP-HELD`](./errors.md#adapter-err-loop-held) names them in the log.
+A client that sends up to 8 MiB at once does not reach this by itself, however slow
+the work for its messages is. A message counts with its size after decompression and
+8 bytes more. An import that sends more than that at once to a hook with slow
+synchronous work can be: send it in parts and wait for an answer to each. Many
+connections that flood together still slow the worker down, up to some seconds for
+each turn, so limit the connections of an address as well. The guard is in
 the built server and `createTestServer`; Vite dev reads in small pieces and does not need it.
 
 For a distributed rate limit shared across workers or instances, see

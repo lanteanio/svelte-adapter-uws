@@ -18,9 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A refused WebSocket upgrade closes its connection. It stayed open and kept its
   descriptor, also past `maxConnections`.
 - A WebSocket that sends faster than its frames are handled, so that nobody else gets
-  an answer, is closed with `4429` after 250 ms. That needs more than 1 MiB waiting at
-  once. If your app sends large imports as many small messages, send them in parts and
-  wait for an answer to each. The log names such a connection with
+  an answer, is closed with `4429` once that has lasted 250 ms and more than 8 MiB went
+  by. If your app sends imports of that size at once to a slow `message` hook, send them in
+  parts and wait for an answer to each. The log names such a connection with
   [`ADAPTER-ERR-LOOP-HELD`](./docs/errors.md#adapter-err-loop-held).
 - `websocket.authPathRequireOrigin: false` lets in clients that send no `Origin`, as
   documented, and no longer pages of any other site. A request to the auth path that names
@@ -28,9 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   endpoint, [list its origin](./docs/migrations/0.5-to-0.6.md#authpathrequireorigin-false-keeps-foreign-pages-out).
 - Files, pages and endpoint answers of up to 64 KiB wait for the socket, as larger ones
   do. What a visitor has not read yet used to be kept for the connection without a limit.
-  A client that sends further requests on the same connection and does not read the
-  answers in front of them is now disconnected. Browsers and proxies do not do that; a
-  client of your own should wait for each answer. Answers without a body still have
+  A client that sends several requests on one connection before it has read the answers
+  can now be disconnected, also one that reads as fast as it can. Browsers and proxies do
+  not do that; a client of your own should wait for each answer. Answers without a body still have
   no such limit. See [HTTP pipelining](./docs/architecture.md#http-pipelining).
 - A client that may write to a CRDT document could make the authority copy or build it
   again for a small update, which took up to seconds each time, and could store one that
