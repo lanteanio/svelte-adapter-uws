@@ -2,6 +2,7 @@ import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { ADAPTER_ERROR_IDS, adapterErrorDefinition } from '../error-registry.js';
 import { monotonicNow } from '../runtime.js';
 
+const INIT_HOOK = adapterErrorDefinition(ADAPTER_ERROR_IDS.WS_INIT_HOOK_THREW);
 const SHUTDOWN_HOOK = adapterErrorDefinition(ADAPTER_ERROR_IDS.WS_SHUTDOWN_HOOK_THREW);
 const DEFERRED_UPGRADE = adapterErrorDefinition(ADAPTER_ERROR_IDS.UPGRADE_DEFERRED);
 
@@ -13,6 +14,26 @@ const SUBSCRIBE_BATCH_RESULT = adapterErrorDefinition(ADAPTER_ERROR_IDS.SUBSCRIB
 const RESUME_HOOK = adapterErrorDefinition(ADAPTER_ERROR_IDS.RESUME_HOOK);
 const RESUME_HOOK_READ = adapterErrorDefinition(ADAPTER_ERROR_IDS.RESUME_HOOK_READ);
 const UPGRADE_HOOK = adapterErrorDefinition(ADAPTER_ERROR_IDS.UPGRADE_HOOK);
+
+/**
+ * Report an `init` that failed after the server was told to stop. Without this
+ * the failure would leave no trace, so the console shows the message as well.
+ * @param {number} threadId
+ * @param {unknown} error
+ */
+export function reportInitHookError(threadId, error) {
+	try {
+		emitOperationalEvent({
+			source: 'svelte-adapter-uws',
+			component: INIT_HOOK.component,
+			event: INIT_HOOK.event,
+			severity: INIT_HOOK.severity,
+			dataClass: 'application',
+			message: INIT_HOOK.problemPrefix,
+			attributes: { errorId: INIT_HOOK.id, threadId, error: diagnosticError(error) }
+		});
+	} catch { /* reporting cannot interrupt shutdown */ }
+}
 
 /** @param {unknown} error */
 export function reportShutdownHookError(error) {

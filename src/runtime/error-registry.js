@@ -104,6 +104,7 @@ export const ADAPTER_ERROR_IDS = Object.freeze({
 	WORKER_RESTART_LIMIT: 'ADAPTER-ERR-WORKER-RESTART-LIMIT',
 	TLS_DEGRADED_EXPIRY: 'ADAPTER-ERR-TLS-DEGRADED-EXPIRY',
 	SENDTO_ASYNC_FILTER: 'ADAPTER-ERR-SENDTO-ASYNC-FILTER',
+	WS_INIT_HOOK_THREW: 'ADAPTER-ERR-WS-INIT-HOOK-THREW',
 	WS_SHUTDOWN_HOOK_THREW: 'ADAPTER-ERR-WS-SHUTDOWN-HOOK-THREW',
 	WS_SHUTDOWN_HOOK_UNSETTLED: 'ADAPTER-ERR-WS-SHUTDOWN-HOOK-UNSETTLED',
 	MESSAGE_HOOK: 'ADAPTER-ERR-MESSAGE-HOOK',
@@ -1549,6 +1550,23 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		anchor: 'adapter-err-sendto-async-filter',
 		help: 'docs/errors.md#adapter-err-sendto-async-filter',
 		link: 'https://svti.me/sendto-async'
+	}),
+	Object.freeze({
+		id: ADAPTER_ERROR_IDS.WS_INIT_HOOK_THREW,
+		code: null,
+		event: 'ws.init-hook.threw',
+		component: 'runtime.websocket',
+		severity: 'error',
+		emission: 'direct',
+		problemPrefix: 'The WebSocket init hook threw or rejected while the server was stopping.',
+		messagePrefix: direct('runtime.websocket', 'ws.init-hook.threw', 'error', 'The WebSocket init hook threw or rejected while the server was stopping.'),
+		cause: 'The `init` export of the WebSocket handler was still running when the server was asked to stop, and failed after that. The error attribute carries its name, code and message.',
+		consequence: 'The server stops with exit code 0, because it was asked to. What `init` was doing, such as a migration, did not finish. The `shutdown` and `dispose` hooks do not run. A failure without a stop signal ends the start instead and is not reported here.',
+		automaticRecovery: 'None. The next start runs `init` again.',
+		nextAction: 'An error your code throws on purpose to end its wait needs nothing. For any other, fix it before the next start, which would fail the same way without a stop signal. The console and a configured sink both receive the message, which can hold application data; redact it as required.',
+		sources: Object.freeze(['src/runtime/utils/hook-failure-diagnostic.js', 'src/runtime/handler/lifecycle.js']),
+		anchor: 'adapter-err-ws-init-hook-threw',
+		help: 'docs/errors.md#adapter-err-ws-init-hook-threw'
 	}),
 	Object.freeze({
 		id: ADAPTER_ERROR_IDS.WS_SHUTDOWN_HOOK_THREW,

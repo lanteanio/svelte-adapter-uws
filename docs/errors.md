@@ -98,6 +98,7 @@ generate and ship their own runtime-owned references on the same release channel
 | [ADAPTER-ERR-WORKER-RESTART-LIMIT](#adapter-err-worker-restart-limit) | `cluster.worker.restart-limit` | `[svelte-adapter-uws] Worker restart limit reached for ` |
 | [ADAPTER-ERR-TLS-DEGRADED-EXPIRY](#adapter-err-tls-degraded-expiry) | `tls.degraded-expiry-alert` | `[svelte-adapter-uws] [tls] certificate hot-reload is DEGRADED (` |
 | [ADAPTER-ERR-SENDTO-ASYNC-FILTER](#adapter-err-sendto-async-filter) | `ws.sendto.async-filter-refused` | `[ws] platform.sendTo filter returned a Promise; treating as fail-closed.` |
+| [ADAPTER-ERR-WS-INIT-HOOK-THREW](#adapter-err-ws-init-hook-threw) | `ws.init-hook.threw` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket event=ws.init-hook.threw severity=error] The WebSocket init hook threw or rejected while the server was stopping.` |
 | [ADAPTER-ERR-WS-SHUTDOWN-HOOK-THREW](#adapter-err-ws-shutdown-hook-threw) | `ws.shutdown-hook.threw` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket event=ws.shutdown-hook.threw severity=error] The WebSocket shutdown hook threw or rejected; teardown continues.` |
 | [ADAPTER-ERR-WS-SHUTDOWN-HOOK-UNSETTLED](#adapter-err-ws-shutdown-hook-unsettled) | `ws.shutdown-hook.unsettled` | `[ws] the WebSocket shutdown hook has not settled after ` |
 | [ADAPTER-ERR-MESSAGE-HOOK](#adapter-err-message-hook) | `ws.message-hook.threw` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket event=ws.message-hook.threw severity=error] The message hook threw or rejected; the connection is closing with code 1011.` |
@@ -197,6 +198,7 @@ Indexed events:
 - `tls.watch-lost` - [ADAPTER-ERR-TLS-WATCH-LOST](#adapter-err-tls-watch-lost)
 - `tls.config.incomplete` - [ADAPTER-ERR-TLS-INCOMPLETE](#adapter-err-tls-incomplete)
 - `origin.host-pin.missing` - [ADAPTER-ERR-ORIGIN-HOST-PIN](#adapter-err-origin-host-pin)
+- `ws.init-hook.threw` - [ADAPTER-ERR-WS-INIT-HOOK-THREW](#adapter-err-ws-init-hook-threw)
 - `ws.shutdown-hook.threw` - [ADAPTER-ERR-WS-SHUTDOWN-HOOK-THREW](#adapter-err-ws-shutdown-hook-threw)
 - `ws.message-hook.threw` - [ADAPTER-ERR-MESSAGE-HOOK](#adapter-err-message-hook)
 - `ws.message-work.failed` - [ADAPTER-ERR-MESSAGE-WORK](#adapter-err-message-work)
@@ -1264,6 +1266,18 @@ searchable log prefix is:
 - **Operator shortlink:** `https://svti.me/sendto-async`
 - **Runtime help:** `docs/errors.md#adapter-err-sendto-async-filter`
 - **Runtime sources:** [src/runtime/handler/platform.js](../src/runtime/handler/platform.js)
+
+<a id="adapter-err-ws-init-hook-threw"></a>
+## `ADAPTER-ERR-WS-INIT-HOOK-THREW`
+
+- **Code/event:** `ws.init-hook.threw`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket event=ws.init-hook.threw severity=error] The WebSocket init hook threw or rejected while the server was stopping.`
+- **Cause:** The `init` export of the WebSocket handler was still running when the server was asked to stop, and failed after that. The error attribute carries its name, code and message.
+- **Consequence:** The server stops with exit code 0, because it was asked to. What `init` was doing, such as a migration, did not finish. The `shutdown` and `dispose` hooks do not run. A failure without a stop signal ends the start instead and is not reported here.
+- **Automatic recovery:** None. The next start runs `init` again.
+- **Next action:** An error your code throws on purpose to end its wait needs nothing. For any other, fix it before the next start, which would fail the same way without a stop signal. The console and a configured sink both receive the message, which can hold application data; redact it as required.
+- **Runtime help:** `docs/errors.md#adapter-err-ws-init-hook-threw`
+- **Runtime sources:** [src/runtime/utils/hook-failure-diagnostic.js](../src/runtime/utils/hook-failure-diagnostic.js), [src/runtime/handler/lifecycle.js](../src/runtime/handler/lifecycle.js)
 
 <a id="adapter-err-ws-shutdown-hook-threw"></a>
 ## `ADAPTER-ERR-WS-SHUTDOWN-HOOK-THREW`
