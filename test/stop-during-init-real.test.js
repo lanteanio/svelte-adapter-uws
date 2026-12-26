@@ -3,6 +3,9 @@
 // no signal to a child, so there the child emits the event on itself.
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { buildFixtureOnce } from './helpers/fixture-build.js';
@@ -12,7 +15,7 @@ const entry = fileURLToPath(new URL('./fixture/build/index.js', import.meta.url)
 // Runs in every thread before the server. Written straight to the descriptor,
 // because the last console lines of a worker can be lost when the process ends.
 const preload = 'data:text/javascript,' + encodeURIComponent(`
-	import { writeSync } from 'node:fs';
+	import { mkdirSync, rmdirSync, writeSync } from 'node:fs';
 	import { isMainThread } from 'node:worker_threads';
 	const note = (text) => writeSync(1, '@' + text + '\\n');
 	const after = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -23,7 +26,24 @@ const preload = 'data:text/javascript,' + encodeURIComponent(`
 			const mode = process.env.INIT;
 			if (mode === 'throws') throw new Error('no database');
 			if (mode === 'rejects') await after(1000).then(() => { throw new DOMException('stopped', 'AbortError'); });
+			if (mode === 'rejects late') await after(2700).then(() => { throw new Error('too late'); });
 			if (mode === 'hangs') await new Promise(() => {});
+			// The example in docs/environment.md, with a directory as the lock.
+			if (mode === 'migrates') {
+				for (;;) {
+					try { mkdirSync(process.env.LOCK); break; } catch { await after(20); }
+				}
+				note('locked');
+				const work = (async () => {
+					for (let step = 0; step < 14; step++) { await after(500); note('step'); }
+				})();
+				process.on('sveltekit:shutdown', async () => {
+					await work.catch(() => {});
+					note('released');
+					rmdirSync(process.env.LOCK);
+				});
+				await work;
+			}
 			if (mode === 'given up') await new Promise((done) => {
 				const log = console.log;
 				console.log = (...args) => { log(...args); if (String(args[0]).includes('init has not finished')) done(); };
@@ -119,14 +139,43 @@ describe.runIf(hasUWS)('a stop signal while init runs', () => {
 		expect(stopped, server.output).toMatchObject({ code: 0, killedBy: null });
 		expect(stopped.ms).toBeLessThan(4500);
 		expect(stopped.notes.sort()).toEqual([...Array(threads).fill('init'), ...Array(threads).fill('listener')]);
-		if (threads === 1) expect(server.output).toContain('init failed while stopping (AbortError)');
+		// The operator learns why, although the exit code is 0.
+		expect(server.output.match(/"message":"stopped"/g), server.output).toHaveLength(threads);
+		expect(server.output).toContain('ADAPTER-ERR-WS-INIT-HOOK-THREW');
 	}, 60000);
 
 	it('still ends with status 1 when init throws and nobody asked for a stop', async () => {
 		const server = await startIniting({ INIT: 'throws' });
 		expect((await server.exited)[0]).toBe(1);
 		expect(server.output).toContain('no database');
+		expect(server.output).not.toContain('ADAPTER-ERR-WS-INIT-HOOK-THREW');
 	}, 30000);
+
+	it('reports the error of an init that throws after it was given up', async () => {
+		const server = await startIniting({ INIT: 'rejects late', SHUTDOWN_TIMEOUT: '4' });
+		const held = fetch(`http://127.0.0.1:${server.port}/slow-hold?ms=3500`).then((res) => res.status);
+		await expect.poll(() => server.output, { timeout: 10000 }).toContain('[slow-hold] holding');
+		const stopped = await stop(server);
+		expect(await held, server.output).toBe(200);
+		expect(stopped.code).toBe(0);
+		expect(server.output).toContain('init has not finished');
+		expect(server.output).toContain('"message":"too late"');
+	}, 30000);
+
+	it('gives a migration that a listener waits for more than the five seconds, and one worker at a time the lock', async () => {
+		const folder = mkdtempSync(join(tmpdir(), 'stop-init-'));
+		try {
+			const server = await startIniting({ INIT: 'migrates', LOCK: join(folder, 'lock'), ...cluster }, 2);
+			await expect.poll(() => notes(server), { timeout: 10000 }).toContain('locked');
+			const stopped = await stop(server);
+			expect(stopped, server.output).toMatchObject({ code: 0, killedBy: null });
+			expect(stopped.ms).toBeGreaterThan(5500);
+			expect(stopped.notes.filter((note) => ['locked', 'step', 'released'].includes(note)))
+				.toEqual(['locked', ...Array(14).fill('step'), 'released']);
+		} finally {
+			rmSync(folder, { recursive: true, force: true });
+		}
+	}, 60000);
 
 	it('answers an open request and leaves it half of a short budget', async () => {
 		const server = await startIniting({ INIT: 'hangs', SHUTDOWN_TIMEOUT: '4' });

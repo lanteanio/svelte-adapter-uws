@@ -153,18 +153,21 @@ export async function dispose() {
 
 ### A stop while `init` runs
 
-The shutdown starts at once, but before step 3 it waits up to 5 seconds for `init`, so that one
-that is nearly through can finish. The wait counts against `SHUTDOWN_TIMEOUT` and takes at most
-half of it. With `SHUTDOWN_TIMEOUT=0` there is no limit. A server that is stopping does not go on
-to serve when `init` finishes.
+This is about the `init` hook of `hooks.ws`, not the one of `hooks.server.js`. The shutdown starts at
+once, but before step 3 it waits up to 5 seconds for `init`, so that one that is nearly through can
+finish. The wait counts against `SHUTDOWN_TIMEOUT` and takes at most half of it. With
+`SHUTDOWN_TIMEOUT=0` there is no limit. A server that is stopping does not report ready when `init`
+finishes.
 
 If `init` is not done by then, or has thrown, the server goes on without it: the
 `shutdown` and `dispose` hooks do **not** run, because what they undo is not complete. Everything else
-happens as above, and the exit code is 0. In a cluster each worker does this for itself. A stop while
+happens as above, and the exit code is 0. An error of `init` is logged as
+[`ws.init-hook.threw`](./errors.md#adapter-err-ws-init-hook-threw). In a cluster each worker does this for itself. A stop while
 `primaryInit` runs ends the process at once.
 
 Code in `init` can register its own cleanup for each thing it has opened, before it
-waits for the next one. These listeners run in step 6 in every mode, also when `init` never finishes:
+waits for the next one. These listeners run in step 6 in every mode, also when `init` never finishes.
+`init` itself goes on meanwhile, so a listener waits for work that still needs what it closes:
 
 <!-- doc-code: ambient names="takeLock,migrate" -->
 ```js
@@ -173,10 +176,18 @@ import { onShutdown } from "svelte-adapter-uws/shutdown";
 
 export async function init() {
   const lock = await takeLock();
-  onShutdown(() => lock.release());
-  await migrate(); // may take long, or wait for ever
+  const work = migrate();
+  onShutdown(async () => {
+    await work.catch(() => {});
+    await lock.release();
+  });
+  await work;
 }
 ```
+
+This way a long migration gets the whole `SHUTDOWN_TIMEOUT` instead of 5 seconds. Set that to what it
+may take, and let the supervisor wait longer than that before it kills. A migration that never ends
+holds the server until `SHUTDOWN_TIMEOUT`, and the lock is then not released.
 
 To end a wait at once, listen for the signal itself with `process.once("SIGTERM", ...)` and
 `"SIGINT"`, and throw, or return if `shutdown` can undo what is there. That works in a single

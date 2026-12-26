@@ -2575,7 +2575,7 @@ export interface WebSocketHandler<UserData = unknown> {
 	 * to 5 seconds for a running `init`, at most half of `SHUTDOWN_TIMEOUT`, and
 	 * then stops without it. `shutdown` and `dispose` do not run then. Register
 	 * the cleanup of what `init` has already opened with `onShutdown()` from
-	 * `svelte-adapter-uws/shutdown`: it always runs.
+	 * `svelte-adapter-uws/shutdown`: it also runs when `init` never finishes.
 	 *
 	 * @example
 	 * ```js
