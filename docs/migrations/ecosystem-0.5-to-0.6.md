@@ -18,10 +18,11 @@ the following from the application directory during the 0.6 prerelease.
 npm install --save-exact svelte-adapter-uws@next svelte-adapter-uws-extensions@next svelte-realtime@next
 ```
 
-Omit packages you do not use. If you installed uWebSockets.js directly for
-0.5 and now want the adapter's default, run `npm uninstall uWebSockets.js`
-after the combined install. Keep a direct dependency if you choose a
-compatible native build yourself. Run `npm exec -- svelte-adapter-uws-preflight`
+Omit packages you do not use. The adapter brings its native addon. If you
+installed uWebSockets.js directly for 0.5, run `npm uninstall uWebSockets.js`
+after the combined install, or the application keeps running the old one. Keep
+a direct dependency only if you choose a compatible native build yourself. Run
+`npm exec -- svelte-adapter-uws-preflight`
 on the target platform with optional dependencies installed.
 
 1. Apply the [adapter changes](./0.5-to-0.6.md) to server options, hooks and client code.
@@ -45,8 +46,8 @@ loads the page again:
   where the server grants the topic only after it has refused the page's own subscribe.
 - With svelte-realtime every stream topic is answered once with `FORBIDDEN` after the
   reconnect, although its data keeps coming. An app that shows `$denials` to visitors
-  shows a false error. The `error` store of the stream has it too, until the stream is
-  loaded again.
+  shows a false error. The `error` store of the stream has it for a moment, so an error
+  box can flash.
 
 A notice that asks visitors to load the page again has to be in your last 0.5 build, for
 example with `updated` from SvelteKit and `version.pollInterval` set.
