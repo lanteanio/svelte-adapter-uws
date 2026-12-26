@@ -126,14 +126,17 @@ export function resume(ws, { sessionId, lastSeenSeqs, platform }) {
 
 ### Counting who reads a topic
 
+For the number alone, [`platform.subscribers(topic)`](platform.md) already counts the connections of this worker. The rest of this section is for something of your own that you keep for each reader.
+
 A page can leave a topic while your async `subscribe` hook is still deciding. `unsubscribe` then runs at once, so that nobody stays in a room they left, and once more when the hook has finished. A plain number that goes up in one hook and down in the other ends up too low. Keep the connections instead:
 
 ```js
 const readers = new Map(); // topic -> Set of connections
 const closed = new WeakSet();
 
-export async function subscribe(ws, topic) {
+export async function subscribe(ws, topic, { authorizationOnly }) {
   if (!(await mayRead(ws.getUserData(), topic)) || closed.has(ws)) return false;
+  if (authorizationOnly) return; // asks for a list, does not subscribe
   if (!readers.has(topic)) readers.set(topic, new Set());
   readers.get(topic).add(ws);
 }
@@ -150,7 +153,7 @@ export function close(ws) {
 }
 ```
 
-`readers.get(topic)?.size ?? 0` is the number of readers in this process.
+`readers.get(topic)?.size ?? 0` is the number of readers in this worker. A `platform.checkSubscribe()` of your own server code looks like a reader to this hook.
 
 ## Session resume
 
