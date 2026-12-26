@@ -2447,6 +2447,14 @@ describe('cursor plugin - viewport culling', () => {
 			expect(taken('100/0')).toBe(false);
 		});
 
+		it.each(['/1', '/about', '1000/7'])('leaves a coalesced message of the application alone (key %s)', (key) => {
+			createCursor({ backpressure: { enabled: true, maxBufferedBytes: 1000 } });
+			for (const [event, data] of [['update', { title: 'new' }], ['update', null], ['bulk', { rows: 1 }]]) {
+				expect(receiveRelayed('page', key, event, data, null, p)).toBe(false);
+			}
+			expect(p.sentTo(viewer)).toEqual([]);
+		});
+
 		it('keeps a report that a delivery ended and began again', () => {
 			const { send } = p;
 			const report = () => here.viewport(viewer, 'board', { x: 0, y: 0, w: 1000, h: 1000 });

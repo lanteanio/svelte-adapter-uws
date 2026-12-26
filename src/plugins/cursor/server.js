@@ -1184,7 +1184,9 @@ export function createCursor(options = {}) {
 	const receiver = {
 		key: '',
 		claim(tap, key) {
-			const holds = tap.startsWith(TOPIC_PREFIX) && feeds.has(tap.slice(TOPIC_PREFIX.length));
+			// The key of an application's own relayCoalesced() can look like one of these.
+			if (!tap.startsWith(TOPIC_PREFIX)) return 0;
+			const holds = feeds.has(tap.slice(TOPIC_PREFIX.length));
 			// One with the same limit does the same for a room in which nobody here
 			// reports a viewport.
 			return (holds ? 4 : 0) + (key === receiver.key ? 2 : key?.startsWith(limit) ? 1 : 0);
