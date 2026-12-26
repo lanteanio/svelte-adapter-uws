@@ -7,8 +7,7 @@
 // Nothing here runs at module evaluation beyond declarations, so a bundler
 // keeps only what the importing code reaches.
 import { clientWritable as writable } from './client-store.js';
-import { parseBinaryFrame } from './runtime/wire.js';
-import { decodeValueExact } from './runtime/wire-value.js';
+import { readFrame, readPayload } from './client-wire.js';
 import { MESSAGE_LIMIT, oversizedBytes, parseWireWelcome, utf8ByteLength, WIRE_REVISION } from './runtime/utils/wire-revision.js';
 import { now, monotonicNow, randomFloat, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, nextReconnectDelay, dispersedReconnectDelay, classifyCloseCode, UNAUTHORIZED_CLOSE_CODE, drainAdvisory } from './client-runtime.js';
 import { formatDiagnostic } from './client-diagnostic.js';
@@ -745,7 +744,7 @@ export function isSourceGapFrame(msg) {
  * @param {(match: { prefix: string, codec: any }, parsed: { schemaVersion: number, topicId: number, seq: number, payload: Uint8Array, epoch?: number }, topic: string) => void} codecFrame
  */
 export function readBinaryFrame(wireIds, data, debug, deliver, codecFrame) {
-	const parsed = parseBinaryFrame(new Uint8Array(data));
+	const parsed = readFrame(data);
 	if (!parsed) return;
 	const entry = wireIds.get(parsed.topicId);
 	if (entry === undefined) {
@@ -763,8 +762,7 @@ export function readBinaryFrame(wireIds, data, debug, deliver, codecFrame) {
 	// frames (seq === 0) may use 0x03. Payload must be an exact value-codec
 	// [event, data] or [event, data, id] tuple.
 	if (parsed.schemaVersion !== 1 || (parsed.epoch === undefined && parsed.seq !== 0)) return;
-	let value;
-	try { value = decodeValueExact(parsed.payload); } catch { value = null; }
+	const value = readPayload(parsed.payload);
 	if (Array.isArray(value) && (value.length === 2 || value.length === 3) && typeof value[0] === 'string' && value[0].length > 0) {
 		const out = { topic: entry.topic, event: value[0], data: value[1] };
 		if (value.length === 3) {
@@ -928,7 +926,7 @@ function createFrameState(debug) {
 		},
 		/** @param {ArrayBuffer} data @returns {string | undefined} */
 		topicOf(data) {
-			return frames.wireIds.get(parseBinaryFrame(new Uint8Array(data))?.topicId)?.topic;
+			return frames.wireIds.get(readFrame(data)?.topicId)?.topic;
 		},
 		/** @param {ArrayBuffer} data */
 		binary(data) {
