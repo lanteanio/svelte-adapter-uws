@@ -1,5 +1,4 @@
-import type { Platform } from '../../index.js';
-import type { WebSocket } from 'uWebSockets.js';
+import type { Platform, PortableWebSocket } from '../../index.js';
 
 export interface CursorOptions<UserData = unknown, UserInfo = unknown> {
 	/**
@@ -326,7 +325,7 @@ export interface CursorTracker<UserInfo = unknown> {
 	 * ```
 	 * @throws {TypeError} Topic contains quotes, backslashes, or control characters.
 	 */
-	update(ws: WebSocket<any>, topic: string, data: unknown, platform: Platform): void;
+	update(ws: PortableWebSocket<any>, topic: string, data: unknown, platform: Platform): void;
 
 	/**
 	 * Remove a connection's cursor from one topic, or its cursor state from all
@@ -335,7 +334,7 @@ export interface CursorTracker<UserInfo = unknown> {
 	 * Call this from your `close` hook. With a topic it hides the cursor and
 	 * keeps the connection in the room: its next move shows the cursor again.
 	 */
-	remove(ws: WebSocket<any>, platform?: Platform, topic?: string): void;
+	remove(ws: PortableWebSocket<any>, platform?: Platform, topic?: string): void;
 
 	/**
 	 * Get current cursor positions for a topic.
@@ -355,7 +354,7 @@ export interface CursorTracker<UserInfo = unknown> {
 	 * Route client `cursor-snapshot` requests through `hooks.message`
 	 * to apply `snapshotRateLimit`.
 	 */
-	snapshot(ws: WebSocket<any>, topic: string, platform: Platform): Promise<void>;
+	snapshot(ws: PortableWebSocket<any>, topic: string, platform: Platform): Promise<void>;
 
 	/**
 	 * Server-side join: authorize `topic`, subscribe the connection to its
@@ -387,7 +386,7 @@ export interface CursorTracker<UserInfo = unknown> {
 	 * await cursors.attach(ws, 'board:' + boardId, platform);
 	 * ```
 	 */
-	attach(ws: WebSocket<any>, topic: string, platform: Platform): Promise<void>;
+	attach(ws: PortableWebSocket<any>, topic: string, platform: Platform): Promise<void>;
 
 	/**
 	 * Stop the connection receiving `__cursor:{topic}` and end its frame
@@ -400,7 +399,7 @@ export interface CursorTracker<UserInfo = unknown> {
 	 * `__cursor:__move:{topic}` instead, which lets it move without receiving
 	 * the frames. `detach` ends that as well.
 	 */
-	detach(ws: WebSocket<any>, topic: string, platform?: Platform): void;
+	detach(ws: PortableWebSocket<any>, topic: string, platform?: Platform): void;
 
 	/**
 	 * Record a subscriber's viewport rect for a topic, from the inbound
@@ -411,7 +410,7 @@ export interface CursorTracker<UserInfo = unknown> {
 	 * non-finite `x`/`y`/`w`/`h`) is dropped silently; `zoom` defaults to 1.
 	 */
 	viewport(
-		ws: WebSocket<any>,
+		ws: PortableWebSocket<any>,
 		topic: string,
 		rect: { x: number; y: number; w: number; h: number; zoom?: number }
 	): void;
@@ -425,7 +424,7 @@ export interface CursorTracker<UserInfo = unknown> {
 	 * by viewport culling.
 	 */
 	viewportFor(
-		ws: WebSocket<any>,
+		ws: PortableWebSocket<any>,
 		topic: string
 	): { x: number; y: number; w: number; h: number; zoom: number } | null;
 
@@ -506,9 +505,9 @@ export interface CursorTracker<UserInfo = unknown> {
 	 * ```
 	 */
 	hooks: {
-		subscribe(ws: WebSocket<any>, topic: string, ctx: { platform: Platform }): void | Promise<string | null>;
-		message(ws: WebSocket<any>, ctx: { data: ArrayBuffer | Uint8Array | Record<string, any>; msg?: any; isBinary?: boolean; platform: Platform }): boolean | void;
-		close(ws: WebSocket<any>, ctx: { platform: Platform }): void;
+		subscribe(ws: PortableWebSocket<any>, topic: string, ctx: { platform: Platform }): void | Promise<string | null>;
+		message(ws: PortableWebSocket<any>, ctx: { data: ArrayBuffer | Uint8Array | Record<string, any>; msg?: any; isBinary?: boolean; platform: Platform }): boolean | void;
+		close(ws: PortableWebSocket<any>, ctx: { platform: Platform }): void;
 	};
 }
 

@@ -1,5 +1,4 @@
-import type { Platform } from '../../index.js';
-import type { WebSocket } from 'uWebSockets.js';
+import type { Platform, PortableWebSocket } from '../../index.js';
 
 /**
  * A validator: either a transform function or a Zod-like object with `.parse()`.
@@ -52,7 +51,7 @@ export interface Channel<E extends EventMap = EventMap> {
 	 * todos.send(platform, ws, 'created', newTodo);
 	 * ```
 	 */
-	send<K extends keyof E & string>(platform: Platform, ws: WebSocket<any>, event: K, data: any): number;
+	send<K extends keyof E & string>(platform: Platform, ws: PortableWebSocket<any>, event: K, data: any): number;
 }
 
 /**

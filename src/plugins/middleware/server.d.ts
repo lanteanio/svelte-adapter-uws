@@ -1,4 +1,4 @@
-import type { Platform } from '../../index.js';
+import type { Platform, PortableWebSocket } from '../../index.js';
 import type { WebSocket } from 'uWebSockets.js';
 
 export interface MiddlewareContext {
@@ -41,7 +41,7 @@ export interface Middleware {
 	 * fails and no earlier one caught that from its `next()`.
 	 */
 	run(
-		ws: WebSocket<any>,
+		ws: PortableWebSocket<any>,
 		message: { topic: string; event: string; data?: unknown },
 		platform: Platform
 	): Promise<MiddlewareContext | null>;

@@ -300,8 +300,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the connections you pick and serializes it once for all of them. See
   [walking the subscribers](./docs/platform.md#platformforeachsubscribertopic-fn).
 - The `PortableWebSocket` type has only the connection methods that every adapter
-  of the family has. `WebSocket` stays the whole type of uWebSockets.js, and both
-  need the type argument. See
+  of the family has, and `platform` and the plugins take it. `WebSocket` stays the
+  whole type of uWebSockets.js, and both need the type argument. See
   [socket methods on every adapter](./docs/platform-contract.md#socket-methods-on-every-adapter).
 - `platform.observeDelivery(observer)` asks once per published event and worker,
   with the topic, the event, the data and the number of local connections. The

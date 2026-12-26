@@ -1,5 +1,4 @@
-import type { WebSocket } from 'uWebSockets.js';
-import type { CloseContext } from '../../index.js';
+import type { CloseContext, PortableWebSocket } from '../../index.js';
 import type { RevocationReason } from '../../connection.js';
 
 export const features: Readonly<{ identityRevocation: true }>;
@@ -27,9 +26,9 @@ export class RevocationError extends Error {
 export interface RevocationRegistry<UserData> {
 	hooks: {
 		/** Call once on open. False means a terminal close was requested; skip further setup. */
-		open(ws: WebSocket<UserData>): boolean;
+		open(ws: PortableWebSocket<UserData>): boolean;
 		/** Call once after presence close to release any hold created by a recoverable disconnect. */
-		close(ws: WebSocket<UserData>, ctx: CloseContext): void;
+		close(ws: PortableWebSocket<UserData>, ctx: CloseContext): void;
 	};
 	/**
 	 * Request close code 4403 on matching sockets indexed in this worker's registry,
@@ -41,7 +40,7 @@ export interface RevocationRegistry<UserData> {
 	 * fences late opens on that worker alone while other workers keep their sockets open.
 	 * A previously held identity with no live sockets on this worker can return zero.
 	 */
-	revoke(identity: string, options?: { reason?: RevocationReason; keep?: WebSocket<UserData> }): number;
+	revoke(identity: string, options?: { reason?: RevocationReason; keep?: PortableWebSocket<UserData> }): number;
 }
 
 /**
