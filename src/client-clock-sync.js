@@ -15,7 +15,7 @@
  * @module svelte-adapter-uws/client-clock-sync
  */
 
-import { clientConnection, connectionFollowers } from './client-connection.js';
+import { ensureConnection, connectionFollowers, withClockSync } from './client-connection.js';
 import { monotonicNow, setTimer, clearTimer } from './client-runtime.js';
 import { WIRE_CLOCK_SYNC_TAG, buildClockSyncPing, parseClockSyncPong } from './runtime/wire.js';
 
@@ -183,10 +183,10 @@ export function subscribeClockSync(clock) {
 	function attach(connection) {
 		if (!active) return;
 		unsubCurrent?.();
-		unsubCurrent = connection._clockSync(createClockSync).subscribe(clock);
+		unsubCurrent = withClockSync(connection)._clockSync(createClockSync).subscribe(clock);
 	}
 	connectionFollowers.add(attach);
-	attach(clientConnection.get());
+	attach(ensureConnection());
 	return () => {
 		if (!active) return;
 		active = false;

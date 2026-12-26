@@ -273,6 +273,11 @@ describe('client wire-id.cap dispatch and welcome metadata', () => {
 		expect(conn.maxPayloadLength).toBe(65536);
 		expect(conn.serverCaps).toEqual(['a:1']);
 
+		// An application message of that type has no session id and changes nothing.
+		sock1.deliver(JSON.stringify({ type: 'welcome', name: 'Ada' }));
+		expect(conn.maxPayloadLength).toBe(65536);
+		expect(conn.serverCaps).toEqual(['a:1']);
+
 		conn.simulateOffline();
 		expect(conn.maxPayloadLength).toBeNull();
 		expect(conn.serverCaps).toBeNull();

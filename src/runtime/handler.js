@@ -57,7 +57,7 @@ import { knownWsExports, createOpenContext, getMountedMessageHook, runOpenHook, 
 import { subscribeRecorded, guardSocketTopics, receivedTopics } from './utils/subscription-topics.js';
 import { guardSocketReceiver, markSocketClosed, openUserData } from './utils/socket-receiver.js';
 import { flushWireRetirements, sendWireRetirement } from './utils/wire-retirement.js';
-import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, beforeOpenHook, corkUpgrade, guardCloseFrames, endWithCloseGuard, isClosePending, flushPendingClose, clearPendingClose, getCloseDeadlineIntent, isDeferredRecoveryClose } from './utils/close-frame.js';
+import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, beginOpen, corkUpgrade, guardCloseFrames, endWithCloseGuard, isClosePending, flushPendingClose, clearPendingClose, getCloseDeadlineIntent, isDeferredRecoveryClose } from './utils/close-frame.js';
 import { LEAVE_CLOSE_CODE } from './utils/close-contract.js';
 import { sendControl, CONTROL_DELIVERED, CONTROL_REFUSED, CONTROL_GONE } from './handler/control-egress.js';
 import { authorizeResumeTopics, replayDeniedFrame, replayTruncatedFrame, resumedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './utils/resume-authorization.js';
@@ -2761,6 +2761,7 @@ if (WS_ENABLED) {
 				fatal(permitRestored, 'ws.connection-permit-carrier', null);
 				if (!permitRestored) return;
 			}
+			beginOpen(ws);
 			let userData;
 			let openContext;
 			try {
@@ -2854,10 +2855,7 @@ if (WS_ENABLED) {
 				return;
 			}
 			firstMessage?.schedule(ws, null);
-			if (wsModule.open) {
-				beforeOpenHook(ws);
-				runOpenHook(wsModule, ws, openContext);
-			}
+			if (wsModule.open) runOpenHook(wsModule, ws, openContext);
 		},
 
 		message: (ws, message, isBinary) => {

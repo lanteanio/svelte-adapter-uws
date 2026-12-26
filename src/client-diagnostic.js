@@ -9,38 +9,23 @@
 // inputs. test/client-diagnostic.test.js holds the two byte-identical for every
 // call site in the client, so a change to the envelope fails there first.
 
-const PREFIX = 'lantean/diagnostic';
-const SCHEMA_VERSION = 1;
-const NON_ASCII = /[\u007f-\uffff]/g;
-
-/** @param {string} character */
-function unicodeEscape(character) {
-	return '\\u' + character.charCodeAt(0).toString(16).padStart(4, '0');
-}
-
 /**
  * Format one client diagnostic: the bracketed family tag, the package-owned
  * English message, then the record as ASCII-only JSON, so text from the
  * server or the page cannot reorder the console line around it.
  *
- * @param {{ source: string, component: string, event: string, severity: string, message: string, attributes?: unknown }} input
+ * @param {'warn' | 'debug'} severity
+ * @param {string} component
+ * @param {string} event
+ * @param {string} message
+ * @param {unknown} [attributes]
  * @returns {string}
  */
-export function formatDiagnostic(input) {
-	const record = {
-		schemaVersion: SCHEMA_VERSION,
-		occurredAt: null,
-		source: input.source,
-		component: input.component,
-		event: input.event,
-		severity: input.severity,
-		level: input.severity,
-		dataClass: 'operational',
-		message: input.message,
-		attributes: input.attributes ?? null
-	};
-	const suffix = JSON.stringify(record).replace(NON_ASCII, unicodeEscape);
-	return `[${PREFIX} source=${record.source} component=${record.component} event=${record.event} severity=${record.severity}] ${record.message} ${suffix}`;
+export function formatDiagnostic(severity, component, event, message, attributes = null) {
+	const source = 'svelte-adapter-uws';
+	const record = JSON.stringify({ schemaVersion: 1, occurredAt: null, source, component, event, severity, level: severity, dataClass: 'operational', message, attributes });
+	return `[lantean/diagnostic source=${source} component=${component} event=${event} severity=${severity}] ${message} ` +
+		record.replace(/[\u007f-\uffff]/g, (character) => '\\u' + character.charCodeAt(0).toString(16).padStart(4, '0'));
 }
 
 // A throw inside a Svelte subscriber interrupts its process-wide notification
@@ -52,10 +37,7 @@ export function reportStoreFailure() {
 	if (reportedFailure) return;
 	reportedFailure = true;
 	try {
-		console.warn(formatDiagnostic({
-			source: 'svelte-adapter-uws', component: 'client.store', event: 'client.store.subscriber.failed',
-			severity: 'warn', message: 'A client store callback failed. Other subscribers will continue receiving updates.'
-		}));
+		console.warn(formatDiagnostic('warn', 'client.store', 'client.store.subscriber.failed', 'A client store callback failed. Other subscribers will continue receiving updates.'));
 	} catch { /* an overridden console must not interrupt the notification queue */ }
 }
 
@@ -63,9 +45,6 @@ export function reportInvalidKey() {
 	if (reportedKey) return;
 	reportedKey = true;
 	try {
-		console.debug(formatDiagnostic({
-			source: 'svelte-adapter-uws', component: 'client.store', event: 'client.store.key.invalid',
-			severity: 'debug', message: 'A live collection item was dropped because its key was neither a number nor a string.'
-		}));
+		console.debug(formatDiagnostic('debug', 'client.store', 'client.store.key.invalid', 'A live collection item was dropped because its key was neither a number nor a string.'));
 	} catch { /* diagnostics are best effort */ }
 }

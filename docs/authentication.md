@@ -13,9 +13,9 @@ A `__Host-` prefixed session cookie with `Secure`, `Path=/` and no `Domain` attr
 Where those bytes are cut, a cookie named U+00A0 followed by `__Host-sid`, which a sibling subdomain can set, reads as `__Host-sid` when it comes first. The native runtime and `createTestServer` drop the first cookie of a `Cookie` line when it has a `__Host-` name that occurs again in the request, so the real cookie is used. If only the look-alike is sent, it is still read as `__Host-sid`: issue a new session ID at login. Do not store a `Partitioned` and an unpartitioned cookie under the same `__Host-` name: the browser sends both, and their order decides which one is read.
 
 Use your account service in `src/lib/server/auth.js`. Here `authenticate`
-checks credentials, `createSession` stores a session and returns its ID, and
-`deleteSession` removes it and `getSession` returns a user with `id`, `name` and `role` or a falsy value
-for an invalid session. Use string IDs suitable for [topic names](./hooks.md#topic-validation).
+checks credentials. `createSession` stores a session and returns its ID, and
+`deleteSession` removes it. `getSession` returns a user with `id`, `name` and `role`,
+or a falsy value for an invalid session. Use string IDs suitable for [topic names](./hooks.md#topic-validation).
 
 This example uses HTTPS and a secure session cookie. The browser sends the
 cookie on the upgrade. The hook checks it again and authorizes each topic.
@@ -222,6 +222,10 @@ Close the connection and load the page yourself.
   <button>Sign out</button>
 </form>
 ```
+
+If a script signs the user out, for example through a login library, call the
+same two lines after it: `connect().close({ leave: true })` and
+`location.replace('/login')`.
 
 An enhanced sign-in form calls `location.replace('/dashboard')` once the action
 has succeeded. With `leave: true` the presence plugin removes the user at once.

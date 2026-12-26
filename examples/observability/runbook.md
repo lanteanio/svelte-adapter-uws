@@ -258,9 +258,10 @@ consumers tolerate more than request/response lanes.
 
 **Check:** `ws_backpressure_max_bytes` for sampled headroom against your
 configured `maxBackpressure`, then `rate(ws_dropped_frames_total[5m])` and
-`rate(ws_dropped_bytes_total[5m])` for exact loss. The bounded socket walk can
-miss a short-lived queue or a connection beyond its cap; the native drop-event
-counters cannot.
+`rate(ws_dropped_bytes_total[5m])` for loss. The bounded socket walk can miss a
+short-lived queue or a connection beyond its cap; the native drop counters see each
+of them, and are a lower bound: uWS names one of several small events it skips for
+a connection in one turn.
 
 **Do:** slow the publisher, coalesce, or shed. Sustained backpressure ends in uWS
 dropping messages.
@@ -679,10 +680,10 @@ threshold nobody could justify.
   application-specific; a no-subscriber publish can be intentional.
 - `ws_backpressure_max_bytes` - the sampled headroom detail behind
   `AdapterBackpressureSustained`; compare against your configured ceiling.
-- `ws_dropped_frames_total` - exact native frame-loss counter. Chart its rate
+- `ws_dropped_frames_total` - native frame-loss counter, a lower bound. Chart its rate
   beside sampled headroom; workload policy decides when volatile-message loss
   should page.
-- `ws_dropped_bytes_total` - exact native byte-loss counter. Chart its rate
+- `ws_dropped_bytes_total` - native byte-loss counter, a lower bound. Chart its rate
   beside sampled headroom; workload policy decides when volatile-message loss
   should page.
 - `relay_spill_dropped_bytes_total` - impact detail for

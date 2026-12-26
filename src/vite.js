@@ -202,7 +202,23 @@ function watchLegacySsrUrls(server, state) {
 	const pendingRequests = server._pendingRequests;
 	if (typeof load !== 'function' || typeof pendingRequests?.has !== 'function' ||
 		typeof graph?.getModuleById !== 'function' || typeof graph.urlToModuleMap?.get !== 'function') return;
-	function ssrLoadModule(url, ...args) {
+	// An invalidation takes the unfinished namespace away from a module that is
+	// evaluating. One that it imports and that imports it back then fails, and
+	// Vite 5 keeps that error on every module above until the next invalidation,
+	// so a route would answer 500 for good.
+	async function ssrLoadModule(url, ...args) {
+		for (let attempt = 1; ; attempt++) {
+			try { return await loadCurrent.call(this, url, ...args); }
+			catch (error) {
+				if (!/not yet fully initialized due to circular dependency/.test(error?.message)) throw error;
+				for (const node of graph.idToModuleMap.values()) {
+					if (node.ssrError === error) node.ssrModule = node.ssrError = null;
+				}
+				if (state.closed || attempt === 3) throw error;
+			}
+		}
+	}
+	function loadCurrent(url, ...args) {
 		if (state.closed || typeof url !== 'string' || !(state.currentLoad || state.legacyDirty || state.activeLoad)) {
 			return load.call(this, url, ...args);
 		}
@@ -3504,6 +3520,7 @@ export default function uws(options = {}) {
 			const previousExports = node?.exports;
 			const fetchBinding = node?.id ? fetchBindings.get(node.id) : undefined;
 			if (node?.id) fetchBindings.delete(node.id);
+			if (node?.promise && !node.evaluated) outliveEvaluation(node);
 			const result = originalInvalidate.call(this, node);
 			if (state.closed || lifecycleState !== state || !node?.id) return result;
 			const activeLoad = state.activeLoad;
@@ -3556,6 +3573,29 @@ export default function uws(options = {}) {
 			if (evaluated.invalidateModule === invalidateModule) evaluated.invalidateModule = originalInvalidate;
 			if (state.watchedEvaluated === evaluated) state.watchedEvaluated = null;
 		};
+	}
+
+	// Vite 8 marks a module as evaluated when any evaluation of it ends, also one
+	// that an invalidation has replaced meanwhile. It then takes the new one for
+	// finished and stops looking for circular imports, so modules that import
+	// each other wait for each other for good, and with them every request that
+	// needs one. Only the last evaluation to end marks the module here.
+	const replacedEvaluations = new WeakMap();
+	function outliveEvaluation(node) {
+		const running = replacedEvaluations.get(node);
+		if (running) { running.count++; return; }
+		const replaced = { count: 1 };
+		replacedEvaluations.set(node, replaced);
+		let evaluated = false;
+		Object.defineProperty(node, 'evaluated', {
+			configurable: true,
+			enumerable: true,
+			get: () => evaluated,
+			set(value) {
+				if (value && replaced.count > 0) replaced.count--;
+				else evaluated = value;
+			}
+		});
 	}
 
 	function settleLegacyLoad(state, loading, generation) {

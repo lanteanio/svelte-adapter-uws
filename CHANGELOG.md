@@ -32,6 +32,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   can now be disconnected, also one that reads as fast as it can. Browsers and proxies do
   not do that; a client of your own should wait for each answer. Answers without a body still have
   no such limit. See [HTTP pipelining](./docs/architecture.md#http-pipelining).
+- The `subscribe` hooks printed in the guides and type comments refuse the topics they
+  do not know. Returning nothing admits, and the older examples for presence, seeding
+  and the game lane did that for every topic. If you copied one, return `false` at the
+  end. See [the hook](./docs/hooks.md#subscribe-acknowledgements).
 - A client that may write to a CRDT document could make the authority copy or build it
   again for a small update, which took up to seconds each time, and could store one that
   took minutes to open. The authority now applies every update to the document in memory
@@ -79,9 +83,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   every 250 ms. A `subscribe` hook that calls `group.hooks.subscribe` has to
   return its result, which can now be a promise.
 - A `subscribe` hook that calls `platform.checkSubscribe` for the topic it is
-  deciding no longer runs itself until the server is out of memory. The call
-  answers `RATE_LIMITED` once 4096 are waiting on one connection, until all of
-  them have answered. The server
+  deciding no longer runs itself until the server is out of memory or, without
+  `await`, forever. The call answers `RATE_LIMITED` once 4096 are waiting on one
+  connection or 16384 started without a pause, until none waits. A hook
+  that starts the check in a function of its own and does not await that
+  function is not covered. The server
   [names the cause once](./docs/errors.md#adapter-err-subscribe-hook-loop), also
   for a hook that calls `platform.subscribe`.
 - Every way to publish now reaches exactly the connections that are on the
@@ -282,6 +288,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The [installation guide](./docs/installation.md#install-without-access-to-github) says
+  how to install without access to GitHub, and the [platform guide](./docs/platform.md)
+  why HTTP requests in flight have no built-in ceiling and how to set one.
 - `svelte-adapter-uws/plugins/smooth/commands` exports `createCommandBundler` alone, to be
   loaded with `import()` by apps that decide at run time whether they send binary commands.
 - A CRDT channel sends edits that are too large for one update together in parts when
@@ -323,8 +332,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the connections you pick and serializes it once for all of them. See
   [walking the subscribers](./docs/platform.md#platformforeachsubscribertopic-fn).
 - The `PortableWebSocket` type has only the connection methods that every adapter
-  of the family has. `WebSocket` stays the whole type of uWebSockets.js, and both
-  need the type argument. See
+  of the family has, and `platform` and the plugins take it. `WebSocket` stays the
+  whole type of uWebSockets.js, and both need the type argument. See
   [socket methods on every adapter](./docs/platform-contract.md#socket-methods-on-every-adapter).
 - `platform.observeDelivery(observer)` asks once per published event and worker,
   with the topic, the event, the data and the number of local connections. The
@@ -551,34 +560,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   allocating a temporary byte view.
 - Smooth reuses numeric stream lookups for consecutive updates in the
   same row of a group. Each update still returns its own state object.
-- Browser bundle tests check that all 13 entries have a download limit.
-  Each limit adds the larger of 2% or 256 bytes to the recorded Brotli size.
-  Smaller bundles pass. Smooth adds compact acknowledgements, numeric and
-  cell decoding, and atomic grouped updates.
-  The client recovers subscriptions and queued sends after page suspension.
-  Cursor validates a whole group before accepting its dictionary changes.
-  A read-only CRDT channel can replace local drafts with the server snapshot.
-  Smooth commands omit server state checks and the optional object shape
-  encoder. Clients can still read both forms of object.
-  Status-only imports omit unused clock helpers. Implicit connections omit
-  five debug notices about overload, revocation, binary ingress, permanent
-  closure and dropped sends. Explicit connections retain them in debug mode.
+- An application loads only the parts of the browser client that it uses.
+  Sending, server requests, the stores for overloads, refusals, revocations
+  and dropped messages, binary ingress, clock sync and codecs come in only
+  with the names that use them, and binary topic frames have a small reader of
+  their own. Behaviour, names and the wire stay the same.
+- A page that only shows `status` no longer loads the topic code because
+  another page of the application uses it. Next to a page with `connect()` it
+  loads about 9 KB of the client in a SvelteKit 3 build. That was 12 KB in
+  0.6.0-next.99.
+- `status`, `on`, `crud` and the client of the CRDT plugin are smaller than in
+  0.6.0-next.99. `connect`, the full client and the other plugins are larger,
+  because of what is named below the table. A test holds each of these entries to its recorded Brotli size
+  plus 2%:
 
   | Browser entry | 0.6.0-next.99 (B) | Now (B) |
   | --- | ---: | ---: |
-  | status | 5800 | 6358 |
-  | connect | 12415 | 13846 |
-  | connectCore | 7187 | 8063 |
-  | on | 11045 | 12178 |
-  | crud | 11700 | 12824 |
-  | namespace connect + status | 12617 | 14017 |
-  | full client | 14806 | 16278 |
-  | presence/client | 12009 | 13205 |
-  | replay/client | 11831 | 12987 |
-  | crdt/client | 6685 | 7172 |
-  | crdt/channel | 36845 | 38830 |
-  | cursor/client (eager) | 18962 | 21628 |
-  | smooth/client | 24761 | 31448 |
+  | status | 5800 | 5498 |
+  | connect | 12415 | 13178 |
+  | connectCore | 7187 | 8205 |
+  | on | 11045 | 10559 |
+  | crud | 11700 | 11302 |
+  | namespace connect + status | 12617 | 13316 |
+  | full client | 14806 | 16156 |
+  | presence/client | 12009 | 13723 |
+  | replay/client | 11831 | 12096 |
+  | crdt/client | 6685 | 6665 |
+  | crdt/channel | 36845 | 41370 |
+  | crdt/sync | not there | 22042 |
+  | cursor/client (eager) | 18962 | 22660 |
+  | smooth/client | 24761 | 33797 |
+
+  Added since next.99: the client recovers subscriptions and queued sends
+  after a page was suspended or slept, and checks the wire revision. Smooth adds compact acknowledgements, numeric and
+  cell decoding, and atomic grouped updates. Cursor validates a whole group
+  before accepting its dictionary changes. A read-only CRDT channel can
+  replace local drafts with the server snapshot. Connections that no
+  `connect()` call opened omit five debug notices about overload, revocation,
+  binary ingress, permanent closure and dropped sends.
 
 - Smooth reuses numeric streams in groups that also change literal fields.
   A truncated group leaves the previous values and field types intact.
@@ -801,6 +820,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `http_requests_total` and `http_request_duration_seconds` count files, pages and
   endpoint answers over 64 KiB and streams with a `Content-Length`. Only the ones a
   visitor broke off were counted, so error shares read too high.
+- The queue example that sets `maxPendingTotal` also sets `maxSize`. Without it one key
+  could take every waiting place, and pushes for all other keys were refused.
+- The guide for `ctx.rng` in smooth entities says that the page knows its numbers in
+  advance and that dice, loot or damage belong on the server.
 - A page that unsubscribes from a topic no longer ends a join that the server made with
   `ws.subscribe(topic)`. Without a `subscribe` hook the page got no events of that topic
   any more until it connected again. End it with `ws.unsubscribe` or `platform.unsubscribe`,
@@ -937,6 +960,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   server up to 2 seconds, but at most a quarter of `SHUTDOWN_TIMEOUT`.
 - A request whose body ends while the server shuts down gets its answer. The server
   waited for the body, then closed the connection before the answer had left.
+- A connection that the adapter itself refuses after an `upgrade` hook that waited,
+  for example because `attribution` threw, now ends at once. The client saw the
+  close frame, but the connection stayed open for up to ten seconds.
 - A client learns at once that `ws.end()` inside a `ws.cork()` ended its connection,
   also from a timer or after an `await`. It could take 16 seconds. The `close` hook
   then runs when the cork is over.
@@ -1168,10 +1194,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The error for a uWebSockets.js that does not load, and `svelte-adapter-uws-preflight`,
   no longer offer an install where it cannot help. An old glibc, musl, a Node
   version or CPU without a binary, and Bun each get the step that does.
+- Saving a file shortly after the Vite dev server has started no longer leaves
+  every route without an answer, or with a 500 on Vite 5, until the next restart.
 - Saving a file while the Vite dev server loads the WebSocket handler for the
   first time no longer leaves HTTP routes and a framework that had already
   imported the module on two instances of the same modules. On Vite 6 this also
   happened when a plugin invalidated a module and imported it right away.
+- The `cursor(topic)` and `presence(topic)` lists of a page go on when its last
+  `on(topic)` closes. They used to stand still, and its own cursor moves were lost,
+  until the page was loaded again.
 - `snapshotRateLimit` also covers wire subscribes to `__presence:*` and
   `__cursor:*`, which used to get a snapshot each time. Unsubscribing a topic
   drops its waiting request at once instead of letting it use up the next slot.
@@ -1190,6 +1221,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   where it rests goes out after 100 ms of quiet, or twice `throttle` if that is more.
 - With `minMove`, a cursor that returns to the same position after a frame without
   coordinates is sent again once it rests. Observers used to keep the old frame.
+- `minMove` also counts `z`, and a change of `yaw` or `pitch` by 0.01 radians. A
+  pointer that moved only in depth, only turned or changed another field stayed
+  as it was for everybody else.
+- With `minMove`, a cursor frame for which `position()` returns `undefined` goes
+  to everybody, as with `null`. It used to close the sender's connection.
 - One user whose presence `select` returned a BigInt or a cycle no longer blocks
   everybody else's joins, diffs and heartbeats. Only [that join is refused](./docs/plugins.md#presence),
   with a `TypeError` that names the field.

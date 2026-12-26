@@ -69,6 +69,17 @@ describe.each(serverSurfaces.filter(([name]) => name !== 'Vite dev'))('a connect
 	});
 
 	it.each([
+		['refuses in open, after an upgrade hook that answers at once', 'refused', 'send', 0, 1008],
+		['refuses in open, after an upgrade hook that waited', 'refused', 'send', 20, 1008],
+		['ends because the open hook froze it', 'frozen', 'freeze', 20, 1011]
+	])('that the adapter %s', async (_name, id, steps, wait, code) => {
+		const { received, silence } = await upgradeRaw(server.wsUrl, `?id=${id}&steps=${steps}&wait=${wait}`);
+		const reason = Buffer.from(code === 1008 ? 'Attribution failed' : 'Open handler error');
+		expect(received.subarray(-reason.length - 4)).toEqual(Buffer.concat([Buffer.from([0x88, reason.length + 2, code >> 8, code & 255]), reason]));
+		expect(silence).toBeLessThan(200);
+	});
+
+	it.each([
 		['timer', 'send,end'],
 		['timer', 'send,end,close,send,end'],
 		['timer', 'cork,close'],

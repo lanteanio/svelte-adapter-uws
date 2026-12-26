@@ -96,11 +96,14 @@ import adapter from 'svelte-adapter-uws';
 `adapter()` serves [HTTP only](./docs/http.md). Routes, load functions and form
 actions stay as they are, and `node build` still starts the server. If you pass
 options or import the generated handler into your own server, compare the
-[adapter options](./docs/adapter-options.md) first.
+[adapter options](./docs/adapter-options.md) first. `SOCKET_PATH` is not supported: the
+server listens on `HOST` and `PORT`.
 
 To add WebSockets on the same port, set `adapter({ websocket: true })`, add `uws()`
 to the Vite plugins and export a named hook such as `message` from
 `src/hooks.ws.js`, all as shown above. There is no wrapper around the server.
+`node build` then needs [`ORIGIN`](./docs/environment.md), for example
+`ORIGIN=http://localhost:3000`, and `vite dev` needs `npm install -D ws`.
 
 ## What you get
 
@@ -152,7 +155,7 @@ The [architecture guide](./docs/architecture.md) shows how the packages work tog
 
 - [svelte-realtime](https://github.com/lanteanio/svelte-realtime) adds RPC and reactive subscriptions.
 - [svelte-adapter-uws-extensions](https://github.com/lanteanio/svelte-adapter-uws-extensions) connects Redis and Postgres.
-- [svelte-adapter-ws](https://github.com/lanteanio/svelte-adapter-ws) runs on Node with `ws`. Early version, not recommended for production until it reaches 0.6.0.
+- [svelte-adapter-ws](https://github.com/lanteanio/svelte-adapter-ws) runs on Node with `ws`. Use it to [install without access to GitHub](./docs/installation.md#install-without-access-to-github).
 - [svelte-adapter-bunserve](https://github.com/lanteanio/svelte-adapter-bunserve) runs on Bun. Early version, not recommended for production until it reaches 0.6.0.
 
 ## License

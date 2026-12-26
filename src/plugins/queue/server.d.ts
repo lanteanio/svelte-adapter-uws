@@ -41,8 +41,10 @@ export interface QueueOptions {
 	 * `concurrency` still start N x concurrency tasks at once. This is a
 	 * scheduling bound, not an admission bound: work above it waits its
 	 * turn (and is then subject to `maxPendingTotal`) rather than being
-	 * rejected, and keys are then serviced round-robin so a saturated key
-	 * cannot starve the others. Pass `Infinity` to disable the cap.
+	 * rejected, and keys are then serviced round-robin, so a busy key
+	 * cannot take every running slot. Waiting places are first come, first
+	 * served: keep `maxSize` well below `maxPendingTotal`, or one key can
+	 * take them all. Pass `Infinity` to disable the cap.
 	 *
 	 * The default is a ceiling, not a working limit: at 1_000_000 the
 	 * gate never binds and in-flight work is unbounded in practice, as it
@@ -218,6 +220,7 @@ export interface Queue {
  * // Bound the whole queue, not just one key.
  * const queue = createQueue({
  *   concurrency: 4,
+ *   maxSize: 1000,
  *   maxKeys: 10_000,
  *   maxPendingTotal: 50_000,
  *   maxRunningTotal: 64

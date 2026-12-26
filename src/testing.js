@@ -57,7 +57,7 @@ import { createOpenContext, getMountedMessageHook, runOpenHook, runDrainHook, ru
 import { subscribeRecorded, unsubscribeRecorded, guardSocketTopics, receivedTopics, receivesTopic, subscribeToCohort } from './runtime/utils/subscription-topics.js';
 import { guardSocketReceiver, isSocketClosed, markSocketClosed, openUserData } from './runtime/utils/socket-receiver.js';
 import { flushWireRetirements, retirementsFull, sendWireRetirement } from './runtime/utils/wire-retirement.js';
-import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, beforeOpenHook, corkUpgrade, guardCloseFrames, endWithCloseGuard, closeFrameReason, isClosePending, flushPendingClose, clearPendingClose, getCloseDeadlineIntent, isDeferredRecoveryClose } from './runtime/utils/close-frame.js';
+import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, beginOpen, corkUpgrade, guardCloseFrames, endWithCloseGuard, closeFrameReason, isClosePending, flushPendingClose, clearPendingClose, getCloseDeadlineIntent, isDeferredRecoveryClose } from './runtime/utils/close-frame.js';
 import { LEAVE_CLOSE_CODE } from './runtime/utils/close-contract.js';
 import { installAttribution, createAttributionFailureReporter } from './runtime/utils/attribution.js';
 import { normalizeEgressOptions, createEgressAccount, excludedRecipient, binaryFrameChargeBytes, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch } from './runtime/utils/egress-account.js';
@@ -4539,6 +4539,7 @@ export async function createTestServer(input = {}) {
 				fatal(permitRestored, 'ws.connection-permit-carrier', null);
 				if (!permitRestored) return;
 			}
+			beginOpen(ws);
 			let userData;
 			let openContext;
 			try {
@@ -4599,10 +4600,7 @@ export async function createTestServer(input = {}) {
 				return;
 			}
 			firstMessage?.schedule(ws, null);
-			if (handler.open) {
-				beforeOpenHook(ws);
-				runOpenHook(handler, ws, openContext);
-			}
+			if (handler.open) runOpenHook(handler, ws, openContext);
 			for (const resolve of connectionWaiters) resolve(undefined);
 			connectionWaiters = [];
 		},

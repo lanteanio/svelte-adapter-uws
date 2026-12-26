@@ -1,5 +1,4 @@
-import type { Platform } from '../../index.js';
-import type { WebSocket } from 'uWebSockets.js';
+import type { Platform, PortableWebSocket } from '../../index.js';
 
 export interface PresenceOptions<UserData = unknown, Selected extends Record<string, any> = Record<string, any>> {
 	/**
@@ -293,12 +292,13 @@ export interface PresenceTracker<Selected extends Record<string, any> = Record<s
 	 * @example
 	 * ```js
 	 * export function subscribe(ws, topic, { platform }) {
+	 *   if (topic !== 'room') return false; // a topic this hook does not know
 	 *   presence.join(ws, topic, platform);
 	 * }
 	 * ```
 	 * @throws {TypeError} Topic contains quotes, backslashes, or control characters.
 	 */
-	join(ws: WebSocket<any>, topic: string, platform: Platform): void;
+	join(ws: PortableWebSocket<any>, topic: string, platform: Platform): void;
 
 	/**
 	 * Remove a connection from all topics.
@@ -316,7 +316,7 @@ export interface PresenceTracker<Selected extends Record<string, any> = Record<s
 	 * }
 	 * ```
 	 */
-	leave(ws: WebSocket<any>, platform: Platform): void;
+	leave(ws: PortableWebSocket<any>, platform: Platform): void;
 
 	/**
 	 * Release the local grace hold for one topic and string roster key. Returns
@@ -347,7 +347,7 @@ export interface PresenceTracker<Selected extends Record<string, any> = Record<s
 	 * }
 	 * ```
 	 */
-	sync(ws: WebSocket<any>, topic: string, platform: Platform): void;
+	sync(ws: PortableWebSocket<any>, topic: string, platform: Platform): void;
 
 	/**
 	 * Set dynamic fields on the present user as a field-level delta.
@@ -379,7 +379,7 @@ export interface PresenceTracker<Selected extends Record<string, any> = Record<s
 	 * presence.update(ws, 'room', { typing: true }, platform);
 	 * ```
 	 */
-	update(ws: WebSocket<any>, topic: string, fields: Record<string, any>, platform: Platform): void;
+	update(ws: PortableWebSocket<any>, topic: string, fields: Record<string, any>, platform: Platform): void;
 
 	/**
 	 * Get the current presence list for a topic.
@@ -467,10 +467,10 @@ export interface PresenceTracker<Selected extends Record<string, any> = Record<s
 	 * ```
 	 */
 	hooks: {
-		subscribe(ws: WebSocket<any>, topic: string, ctx: { platform: Platform }): void | Promise<string | null>;
-		unsubscribe(ws: WebSocket<any>, topic: string, ctx: { platform: Platform }): void;
-		message(ws: WebSocket<any>, ctx: { data: ArrayBuffer | Uint8Array | Record<string, any>; msg?: any; platform: Platform }): true | void;
-		close(ws: WebSocket<any>, ctx: { platform: Platform; code?: number; leave?: boolean }): void;
+		subscribe(ws: PortableWebSocket<any>, topic: string, ctx: { platform: Platform }): void | Promise<string | null>;
+		unsubscribe(ws: PortableWebSocket<any>, topic: string, ctx: { platform: Platform }): void;
+		message(ws: PortableWebSocket<any>, ctx: { data: ArrayBuffer | Uint8Array | Record<string, any>; msg?: any; platform: Platform }): true | void;
+		close(ws: PortableWebSocket<any>, ctx: { platform: Platform; code?: number; leave?: boolean }): void;
 	};
 }
 

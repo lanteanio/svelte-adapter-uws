@@ -901,8 +901,8 @@ export default function (opts = {}) {
 			builder.log.minor('Copying assets');
 			builder.writeClient(`${out}/client${kitConfig.paths.base}`);
 			builder.writePrerendered(`${out}/prerendered${kitConfig.paths.base}`);
-			// Copy before the first await. In watch mode SvelteKit 2 does not wait for
-			// the adapter and removes its server output while the assets are compressed.
+			// Copy before anything here takes long. In watch mode SvelteKit 2 does not
+			// wait for the adapter and removes its server output while the assets are compressed.
 			builder.writeServer(tmp);
 
 			if (precompress) {

@@ -12,7 +12,7 @@ import { formatDiagnostic as formatClientDiagnostic } from '../src/client-diagno
 import { formatDiagnostic, normalizeDiagnosticMessage } from '../src/runtime/diagnostic-format.js';
 
 const CLIENT_MODULES = ['src/client.js', 'src/client-connection.js', 'src/client-topics.js', 'src/client-ingress.js', 'src/client-diagnostic.js', 'src/plugins/crdt/channel.js'];
-const FIXED_FIELDS = ['source', 'component', 'event', 'severity', 'message'];
+const FIXED_FIELDS = ['severity', 'component', 'event', 'message'];
 
 /** @param {any} node @param {(node: any) => void} visit */
 function walk(node, visit) {
@@ -24,28 +24,22 @@ function walk(node, visit) {
 	}
 }
 
-/** Every formatDiagnostic({...}) call in a client module, with its fixed fields. */
+/** Every formatDiagnostic(...) call in a client module, with its fixed fields. */
 function callSites(file) {
 	const source = readFileSync(new URL('../' + file, import.meta.url), 'utf8');
 	const ast = parse(source, { ecmaVersion: 'latest', sourceType: 'module', locations: true });
 	const sites = [];
 	walk(ast, (node) => {
 		if (node.type !== 'CallExpression' || node.callee.type !== 'Identifier' || node.callee.name !== 'formatDiagnostic') return;
-		const [arg] = node.arguments;
 		const where = `${file}:${node.loc.start.line}`;
-		expect(arg?.type, where).toBe('ObjectExpression');
+		expect(node.arguments.length, `${where} passes the fixed fields and at most attributes`).toBeLessThanOrEqual(FIXED_FIELDS.length + 1);
 		/** @type {Record<string, string>} */
-		const fixed = {};
-		for (const property of arg.properties) {
-			const key = property.key?.name ?? property.key?.value;
-			if (!FIXED_FIELDS.includes(key)) continue;
-			expect(property.value.type, `${where} ${key} must be a string literal`).toBe('Literal');
-			expect(typeof property.value.value, `${where} ${key}`).toBe('string');
-			fixed[key] = property.value.value;
-		}
-		expect(Object.keys(fixed).sort(), where).toEqual([...FIXED_FIELDS].sort());
-		const keys = arg.properties.map((property) => property.key?.name ?? property.key?.value);
-		expect(keys.filter((key) => !FIXED_FIELDS.includes(key) && key !== 'attributes'), `${where} passes only the fixed fields and attributes`).toEqual([]);
+		const fixed = { source: 'svelte-adapter-uws' };
+		FIXED_FIELDS.forEach((field, i) => {
+			expect(node.arguments[i]?.type, `${where} ${field} must be a string literal`).toBe('Literal');
+			expect(typeof node.arguments[i].value, `${where} ${field}`).toBe('string');
+			fixed[field] = node.arguments[i].value;
+		});
 		sites.push({ where, fixed });
 	});
 	return sites;
@@ -81,7 +75,7 @@ describe('client diagnostic lines', () => {
 		for (const { where, fixed } of sites) {
 			for (const attributes of ATTRIBUTES) {
 				const input = attributes === undefined ? { ...fixed } : { ...fixed, attributes };
-				expect(formatClientDiagnostic(input), where).toBe(formatDiagnostic(input));
+				expect(formatClientDiagnostic(fixed.severity, fixed.component, fixed.event, fixed.message, attributes), where).toBe(formatDiagnostic(input));
 			}
 		}
 	});

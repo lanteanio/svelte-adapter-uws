@@ -197,7 +197,7 @@ export interface RateLimiter {
 	 * if (!allowed) return; // drop message
 	 * ```
 	 */
-	consume(ws: import('uWebSockets.js').WebSocket<any>, cost?: number): ConsumeResult;
+	consume(ws: import('../../index.js').PortableWebSocket<any>, cost?: number): ConsumeResult;
 
 	/**
 	 * Clear the bucket for a key (optionally scoped to a tenant), allowing fresh requests.

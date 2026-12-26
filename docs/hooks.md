@@ -63,12 +63,13 @@ export function message(ws, { data, isBinary, msg }) {
   console.log("Got raw frame, byteLength:", data.byteLength);
 }
 
-// Called when a client tries to subscribe to a topic (optional)
-// Return false to deny the subscription
+// Called for every topic a client asks for (optional)
+// Return false to deny the subscription. Returning nothing admits.
 export function subscribe(ws, topic, { platform }) {
   const { role } = ws.getUserData();
-  // Only admins can subscribe to admin topics
-  if (topic.startsWith("admin") && role !== "admin") return false;
+  if (topic === "news") return true;
+  if (topic === "admin") return role === "admin";
+  return false; // every topic this hook does not know
 }
 
 // Called when a client unsubscribes from a topic (optional). Clean up per-topic
@@ -123,6 +124,37 @@ export function resume(ws, { sessionId, lastSeenSeqs, platform }) {
   }
 }
 ```
+
+### Counting who reads a topic
+
+For the number alone, [`platform.subscribers(topic)`](platform.md) already counts the connections of this worker. The rest of this section is for something of your own that you keep for each reader.
+
+A page can leave a topic while your async `subscribe` hook is still deciding. `unsubscribe` then runs at once, so that nobody stays in a room they left, and once more when the hook has finished. A plain number that goes up in one hook and down in the other ends up too low. Keep the connections instead:
+
+```js
+const readers = new Map(); // topic -> Set of connections
+const closed = new WeakSet();
+
+export async function subscribe(ws, topic, { authorizationOnly }) {
+  if (!(await mayRead(ws.getUserData(), topic)) || closed.has(ws)) return false;
+  if (authorizationOnly) return; // asks for a list, does not subscribe
+  if (!readers.has(topic)) readers.set(topic, new Set());
+  readers.get(topic).add(ws);
+}
+
+export function unsubscribe(ws, topic) {
+  const connections = readers.get(topic);
+  connections?.delete(ws);
+  if (connections?.size === 0) readers.delete(topic);
+}
+
+export function close(ws) {
+  closed.add(ws);
+  for (const topic of [...readers.keys()]) unsubscribe(ws, topic);
+}
+```
+
+`readers.get(topic)?.size ?? 0` is the number of readers in this worker. A `platform.checkSubscribe()` of your own server code looks like a reader to this hook.
 
 ## Session resume
 
@@ -266,12 +298,14 @@ The server's `subscribe` hook controls denial reasons:
 export function subscribe(ws, topic, { platform }) {
   const { userId, role } = ws.getUserData();
   if (!userId) return "UNAUTHENTICATED"; // -> subscribe-denied
-  if (topic.startsWith("admin") && role !== "admin") {
-    return "FORBIDDEN";
-  }
-  // omit / return undefined, null or true -> subscribed
+  if (topic === `user:${userId}`) return true; // -> subscribed
+  if (topic === "admin" && role === "admin") return true;
+  return "FORBIDDEN"; // every topic this hook does not know
 }
 ```
+
+No return value, `undefined`, `null` and `true` all admit. The hook decides
+about every topic a client asks for, so end it with a refusal.
 
 Any other answer, such as `403`, `{ allowed: false }`, a `Response` or an
 `Error`, is refused with `INTERNAL_ERROR`. The server
@@ -280,10 +314,13 @@ minute for each hook.
 
 Decide in the hook itself. `platform.subscribe` and `platform.checkSubscribe`
 ask the hook, so calling one for the topic the hook is deciding runs the hook
-again, thousands of times for one request. Once 4096 of these calls wait on one
-connection, its further ones answer `RATE_LIMITED` until all have answered, and
-the server [says so once](./errors.md#adapter-err-subscribe-hook-loop). Calling
-them for another topic is fine unless the rule for that topic asks back.
+again, thousands of times for one request, also when the hook does not wait for
+the answer. Once 4096 of these calls wait on one connection, or 16384 started
+without a pause, its further ones answer `RATE_LIMITED` until none waits, and the
+server [says so once](./errors.md#adapter-err-subscribe-hook-loop). Await every such call:
+one that a function of its own makes without being awaited can still hold the
+worker for good, because each check has ended before the next one starts. Calling them
+for another topic is fine unless the rule for that topic asks back.
 
 The client automatically retries only `RATE_LIMITED` by default (see
 [Capacity model](./adapter-options.md#capacity-model)). If a temporary database or session-store

@@ -15,8 +15,10 @@
  * in flight at once.
  *
  * Keys with waiting work are serviced round-robin, one task per visit,
- * so a saturated key cannot starve the others once `maxRunningTotal`
- * binds. A key holds at most one place in that service line at a time,
+ * so a busy key cannot take every running slot once `maxRunningTotal`
+ * binds. The places for waiting tasks are first come, first served:
+ * without a `maxSize` well below `maxPendingTotal`, one key can take
+ * them all, and a push for any other key is refused. A key holds at most one place in that service line at a time,
  * and loses it the moment it stops having startable work - including
  * when `clear()` empties it - so the line is bounded by the number of
  * live keys and cannot outlive the keys it names.

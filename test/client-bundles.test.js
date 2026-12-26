@@ -31,24 +31,24 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
 
 // Measured with the locked esbuild and Node's default Brotli quality.
-// The allowance covers small changes in minification and compression.
+// The 2% allowance covers small changes in minification and compression.
 // Only a larger download can exceed it. The cursor renderer is lazy.
 const BROTLI_BYTES = {
-	status: 6727,
-	connect: 14411,
-	connectCore: 8468,
-	'reserved events': 6715,
-	on: 12758,
-	crud: 13540,
-	'namespace connect + status': 14565,
-	full: 17034,
-	'plugins/presence/client': 13904,
-	'plugins/replay/client': 13842,
-	'plugins/crdt/client': 7348,
-	'plugins/crdt/channel': 42990,
+	status: 5498,
+	connect: 13178,
+	connectCore: 8205,
+	'reserved events': 6774,
+	on: 10559,
+	crud: 11302,
+	'namespace connect + status': 13316,
+	full: 16156,
+	'plugins/presence/client': 13723,
+	'plugins/replay/client': 12096,
+	'plugins/crdt/client': 6665,
+	'plugins/crdt/channel': 41370,
 	'plugins/crdt/sync': 22042,
-	'plugins/cursor/client (eager)': 23375,
-	'plugins/smooth/client': 34229
+	'plugins/cursor/client (eager)': 22660,
+	'plugins/smooth/client': 33797
 };
 
 const checkedSizes = new Set();
@@ -69,7 +69,7 @@ function checkSize(name, files) {
 		console.log(`${name}: ${raw} raw / ${brotli} brotli`);
 	}
 	if (recorded !== undefined) {
-		const limit = recorded + Math.max(256, Math.ceil(recorded * 0.02));
+		const limit = Math.ceil(recorded * 1.02);
 		expect(brotli, `${name} Brotli bytes`).toBeLessThanOrEqual(limit);
 	}
 }
@@ -176,26 +176,51 @@ describe('browser client bundles', () => {
 		expect(text).not.toContain('ShapeTable');
 	});
 
-	it('loads the binary command sender late when it is imported from its own entry', () => {
-		// Vite in a process of its own, as its native bundler refuses the arrays of
-		// this realm. esbuild alone would keep the sender with the smooth client,
-		// which exports it as well.
+	/**
+	 * The chunks of a Vite build with one page per entry. Vite runs in a process of
+	 * its own, as its native bundler refuses the arrays of this realm.
+	 * @param {Record<string, string>} pages
+	 * @returns {{ file: string, name: string, imports: string[], modules: string }[]}
+	 */
+	function viteChunks(pages) {
 		const script = `
 			import { build } from 'vite';
-			const entry = "import { createSmoothChannel } from 'svelte-adapter-uws/plugins/smooth/client'; globalThis.keep = [createSmoothChannel, () => import('svelte-adapter-uws/plugins/smooth/commands')];";
+			const pages = ${JSON.stringify(pages)};
+			const page = (id) => /(\\w+)\\.page\\.js$/.exec(id)?.[1];
 			const { output } = await build({
 				configFile: false,
 				logLevel: 'silent',
 				plugins: [{
 					name: 'entry',
 					enforce: 'pre',
-					resolveId: (id) => id.endsWith('app-entry.js') ? '\\0app-entry.js' : id.startsWith('svelte/') ? { id, external: true } : null,
-					load: (id) => id === '\\0app-entry.js' ? entry : null
+					resolveId: (id) => page(id) ? '\\0' + page(id) + '.page.js' : id.startsWith('svelte/') ? { id, external: true } : null,
+					load: (id) => pages[page(id)] ?? null
 				}],
-				build: { write: false, rollupOptions: { input: 'app-entry.js' } }
+				build: { write: false, rollupOptions: { input: Object.fromEntries(Object.keys(pages).map((name) => [name, name + '.page.js'])) } }
 			});
-			console.log(JSON.stringify(output.filter((c) => c.type === 'chunk').map((c) => ({ file: c.fileName, imports: c.imports, modules: Object.keys(c.modules).join() }))));`;
-		const chunks = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', script], { cwd: root, encoding: 'utf8' }));
+			console.log(JSON.stringify(output.filter((c) => c.type === 'chunk').map((c) => ({ file: c.fileName, name: c.isEntry ? c.name : '', imports: c.imports, modules: Object.keys(c.modules).join() }))));`;
+		return JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', script], { cwd: root, encoding: 'utf8' }));
+	}
+
+	it('loads no topic code on a page that uses none, next to pages that do', () => {
+		const page = (/** @type {string} */ names) => `import { ${names} } from 'svelte-adapter-uws/client'; globalThis.keep = [${names}];`;
+		const chunks = viteChunks({ status: page('status, failure, ready, onRequest'), connect: page('connect'), on: page('on') });
+		const loaded = (/** @type {string} */ name) => {
+			const files = new Set([chunks.find((chunk) => chunk.name === name)?.file]);
+			for (const file of files) for (const next of chunks.find((chunk) => chunk.file === file)?.imports ?? []) files.add(next);
+			return chunks.filter((chunk) => files.has(chunk.file)).map((chunk) => chunk.modules).join();
+		};
+		expect(loaded('status')).toContain('src/client-connection.js');
+		expect(loaded('status')).not.toMatch(/src\/client-(topics|connect|connect-options)\.js/);
+		expect(loaded('on')).toContain('src/client-topics.js');
+		expect(loaded('on')).not.toContain('src/client-connect-options.js');
+		expect(loaded('connect')).toContain('src/client-connect-options.js');
+	});
+
+	it('loads the binary command sender late when it is imported from its own entry', () => {
+		// esbuild alone would keep the sender with the smooth client, which exports
+		// it as well.
+		const chunks = viteChunks({ app: "import { createSmoothChannel } from 'svelte-adapter-uws/plugins/smooth/client'; globalThis.keep = [createSmoothChannel, () => import('svelte-adapter-uws/plugins/smooth/commands')];" });
 		const holds = (name) => chunks.filter((chunk) => chunk.modules.includes('smooth/' + name + '.js'));
 		const [sender, ...copies] = holds('commands');
 		expect(copies).toEqual([]);
@@ -290,6 +315,31 @@ describe('browser client bundles', () => {
 		expect(bundle.text).not.toContain('auth-preflight');
 		expect(bundle.text).not.toContain('wallEpoch');
 		expect(bundle.text).not.toContain('setImmediate');
+	});
+
+	it('carries sending, requests and the notice stores only for a page that can reach them', async () => {
+		// One text of each part that no minifier changes.
+		const parts = {
+			sending: 'svti.me/client-queue',
+			requests: 'The reply has ',
+			overloads: 'message-overloaded',
+			ingress: 'ingress-bound',
+			codecs: 'onAttach'
+		};
+		const { status, on, connect, connectCore } = ENTRIES;
+		for (const [name, contents, expected] of [
+			['status', status, []],
+			['on', on, []],
+			['onRequest', "import { onRequest } from 'svelte-adapter-uws/client'; globalThis.keep = [onRequest];", ['requests']],
+			['overloads', "import { overloads } from 'svelte-adapter-uws/client'; globalThis.keep = [overloads];", ['overloads']],
+			['bindIngress', "import { bindIngress } from 'svelte-adapter-uws/client'; globalThis.keep = [bindIngress];", ['ingress']],
+			['registerWireCodec', "import { registerWireCodec } from 'svelte-adapter-uws/client'; globalThis.keep = [registerWireCodec];", ['codecs']],
+			['connect', connect, ['sending', 'requests', 'overloads']],
+			['connectCore', connectCore, ['sending', 'requests', 'overloads']]
+		]) {
+			const { text } = await bundleForBrowser(contents);
+			expect(Object.keys(parts).filter((part) => text.includes(parts[part])), name).toEqual(expected);
+		}
 	});
 
 	it('keeps topics out of the core connection and a complete RPC-only import', async () => {

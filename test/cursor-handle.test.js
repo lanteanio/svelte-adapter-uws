@@ -1129,6 +1129,8 @@ describe('main-thread fallback', () => {
 		let shift = 0;
 		const project = vi.fn((p, key) => {
 			if (key === 'broken') throw new Error('no such pointer');
+			if (key === 'nowhere') return undefined;
+			if (key === 'half') return { x: 30, y: NaN };
 			return p.z > 100 ? null : { x: p.x + p.z + shift, y: p.y };
 		});
 		const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -1140,20 +1142,20 @@ describe('main-thread fallback', () => {
 		expect(MockWebSocket._last._sent.some((frame) => String(frame).includes('cursor.protocol:6'))).toBe(true);
 
 		const mock = MockWebSocket._last;
-		const users = ['far', 'near', 'broken'].map((key) => ({ key, user: {} }));
+		const users = ['far', 'near', 'broken', 'nowhere', 'half'].map((key) => ({ key, user: {} }));
 		mock.emit({ topic: '__cursor:' + topic, event: 'catalog', data: users });
 		mock.emit({ topic: '__cursor:' + topic, event: 'bulk', data: [
-			{ key: 'broken', data: { x: 1, y: 1 } }, { key: 'far', data: { x: 1, y: 1, z: 500 } }, { key: 'near', data: { x: 10, y: 20, z: 5, yaw: 1 } }
+			{ key: 'broken', data: { x: 1, y: 1 } }, { key: 'nowhere', data: { x: 2, y: 2 } }, { key: 'half', data: { x: 3, y: 3 } }, { key: 'far', data: { x: 1, y: 1, z: 500 } }, { key: 'near', data: { x: 10, y: 20, z: 5, yaw: 1 } }
 		] });
 		const lastArc = () => canvas.ctx.ops.filter((o) => o[0] === 'arc').at(-1)?.slice(1, 3);
 		await expect.poll(lastArc).toEqual([30, 40]);
-		expect(canvas.ctx.ops.filter((o) => o[0] === 'arc').every((o) => o[1] === 30)).toBe(true);
+		expect(canvas.ctx.ops.filter((o) => o[0] === 'arc').every((o) => o[1] === 30 && o[2] === 40)).toBe(true);
 		expect(project.mock.calls.find(([, key]) => key === 'near')[0]).toMatchObject({ x: 10, y: 20, z: 5, yaw: 1 });
 		// A camera that moves needs no new position.
 		shift = 40;
 		await expect.poll(lastArc).toEqual([110, 40]);
 		await expect.poll(() => [...get(handle.feed)].map(([key, entry]) => [key, entry.data])).toEqual([
-			['broken', { x: 1, y: 1 }], ['far', { x: 1, y: 1, z: 500 }], ['near', { x: 10, y: 20, z: 5, yaw: 1 }]
+			['broken', { x: 1, y: 1 }], ['nowhere', { x: 2, y: 2 }], ['half', { x: 3, y: 3 }], ['far', { x: 1, y: 1, z: 500 }], ['near', { x: 10, y: 20, z: 5, yaw: 1 }]
 		]);
 		expect(errors).toHaveBeenCalledOnce();
 		errors.mockRestore();
