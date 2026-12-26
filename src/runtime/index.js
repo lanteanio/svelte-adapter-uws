@@ -193,8 +193,9 @@ function cipherPolicyOrExit() {
 	try {
 		return parseTlsCipherPolicy(raw);
 	} catch {
+		// Only a word is repeated. Key text can end up in the wrong setting.
 		console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.TLS_CIPHER_POLICY,
-			`${ENV_PREFIX}SSL_CIPHER_POLICY='${raw}'. Use 'aead' or 'compatibility'.`));
+			`${ENV_PREFIX}SSL_CIPHER_POLICY${/^[a-z-]{0,20}$/i.test(raw) ? `='${raw}'` : ' has an unknown value'}. Use 'aead' or 'compatibility'.`));
 		process.exit(1);
 	}
 }

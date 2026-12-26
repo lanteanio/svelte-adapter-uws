@@ -315,6 +315,13 @@ describeUWS('ADAPTER-ERR-TLS-CIPHER-POLICY', () => {
 		);
 		expect(output).not.toContain('Listening on');
 	}, 120000);
+
+	it('does not repeat a value that is no word', async () => {
+		const { code, output } = await refusalOf(builtEntry, { SSL_CIPHER_POLICY: '/c2VjcmV0/a2V5+' });
+		expect(code).toBe(1);
+		expect(output).toContain(adapterConsoleLine(ADAPTER_ERROR_IDS.TLS_CIPHER_POLICY, "SSL_CIPHER_POLICY has an unknown value. Use 'aead' or 'compatibility'."));
+		expect(output).not.toContain('c2VjcmV0');
+	}, 120000);
 });
 
 describeUWS('ADAPTER-ERR-CLUSTER-CONFIG-COMPUTE', () => {
