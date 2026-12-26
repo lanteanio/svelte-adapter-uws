@@ -168,6 +168,10 @@ describe('bounded redirect and soft-404 crawl', () => {
 		expect(loop).toMatchObject({ ok: false, kind: 'redirect-loop' });
 	});
 
+	it('names a page behind a rate limit without failing', async () => {
+		expect(await crawlUrl('https://example.com/busy', { fetchImpl: async () => new Response('', { status: 429 }) })).toMatchObject({ ok: true, kind: 'rate-limited' });
+	});
+
 	it('recognizes not-found titles/headings without matching ordinary prose', () => {
 		expect(looksLikeSoft404('<title>Page not found</title>')).toBe(true);
 		expect(looksLikeSoft404('<h1>410 Gone</h1>')).toBe(true);
