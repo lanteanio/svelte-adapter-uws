@@ -44,11 +44,11 @@ const BROTLI_BYTES = {
 	full: 16073,
 	'plugins/presence/client': 13612,
 	'plugins/replay/client': 12038,
-	'plugins/crdt/client': 6629,
-	'plugins/crdt/channel': 42990,
+	'plugins/crdt/client': 6614,
+	'plugins/crdt/channel': 41302,
 	'plugins/crdt/sync': 22042,
 	'plugins/cursor/client (eager)': 22644,
-	'plugins/smooth/client': 33788
+	'plugins/smooth/client': 33749
 };
 
 const checkedSizes = new Set();

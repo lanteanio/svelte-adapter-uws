@@ -527,7 +527,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stores for overloads, refusals, revocations and dropped messages, binary
   ingress, clock sync and codecs come in only with the names that use them,
   and binary topic frames have a small reader of their own. Behaviour, names
-  and the wire stay the same. A test holds each of the 13 entries to its
+  and the wire stay the same. A test holds each of these entries to its
   recorded Brotli size plus 2%:
 
   | Browser entry | 0.6.0-next.99 (B) | Now (B) |
@@ -541,10 +541,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   | full client | 14806 | 16073 |
   | presence/client | 12009 | 13612 |
   | replay/client | 11831 | 12038 |
-  | crdt/client | 6685 | 6629 |
-  | crdt/channel | 36845 | 38565 |
+  | crdt/client | 6685 | 6614 |
+  | crdt/channel | 36845 | 41302 |
+  | crdt/sync | not there | 22042 |
   | cursor/client (eager) | 18962 | 22644 |
-  | smooth/client | 24761 | 33788 |
+  | smooth/client | 24761 | 33749 |
 
   What is larger than in next.99 comes from repairs since: the client recovers
   subscriptions and queued sends after a page was suspended or slept, and
