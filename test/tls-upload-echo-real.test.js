@@ -43,9 +43,11 @@ const client = `
 	})();
 `;
 
-// Starts uploads of 8 MiB side by side and reports how many were answered.
+// Starts uploads of 8 MiB side by side and reports how many were answered. uSockets
+// reads on for as long as each read fills its 512 KiB, and a client on the same
+// Windows machine always fills them. So there it sends in small parts.
 const waiting = `
-	const { parentPort, workerData: { count, ...options } } = require('node:worker_threads');
+	const { parentPort, workerData: { count, parts, ...options } } = require('node:worker_threads');
 	const { request } = require('node:https');
 	const upload = Buffer.alloc(8 * 1024 * 1024, 7);
 	Promise.all(Array.from({ length: count }, (_, i) => new Promise((resolve) => {
@@ -56,7 +58,9 @@ const waiting = `
 			res.on('end', () => resolve(size));
 		});
 		req.on('error', () => resolve(0));
-		req.end(upload);
+		if (!parts) return req.end(upload);
+		const next = (at) => at < upload.length ? req.write(upload.subarray(at, at + 65536), () => setTimeout(next, 1, at + 65536)) : req.end();
+		next(0);
 	}))).then((sizes) => parentPort.postMessage(sizes));
 `;
 
@@ -98,7 +102,7 @@ describe.runIf(hasUWS && openssl)('an upload over direct TLS', () => {
 		const memory = () => { gc(); return process.memoryUsage().arrayBuffers / 1024 / 1024; };
 		const before = memory();
 		const worker = new Worker(waiting, { eval: true, workerData: {
-			count, host: '127.0.0.1', port: server.port, path: '/delayed-body-read?id=', method: 'POST',
+			count, parts: process.platform === 'win32', host: '127.0.0.1', port: server.port, path: '/delayed-body-read?id=', method: 'POST',
 			headers: { origin: `https://127.0.0.1:${server.port}`, 'content-type': 'application/octet-stream', 'content-length': 8 * 1024 * 1024 }
 		} });
 		try {
