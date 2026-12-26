@@ -74,7 +74,7 @@ import { hasMultipleWorkers } from './handler/cluster-sequence-policy.js';
 import { isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './utils/upgrade-headers.js';
 import { collectRequestHeaders, createRequest, declareSingleValuedProxyHeaders, framingRefusal, isFramingHeader } from './utils/request-headers.js';
 import { createSlidingWindowLimiter, MAX_RATE_KEY_LEN } from './utils/rate-limiter.js';
-import { createLoopHold, LOOP_HOLD_CLOSE_REASON, LOOP_HOLD_MS } from './utils/loop-hold.js';
+import { createLoopHold, LOOP_HOLD_CLOSE_REASON, LOOP_HOLD_MS, PING_BYTES } from './utils/loop-hold.js';
 import { CONTROL_FLOOD_CLOSE_CODE } from './utils/byte-budget.js';
 import { containMessageWorkFailure, createMessageAdmission, runAdmittedMessageHook, runAdmittedMessageWork } from './utils/message-admission.js';
 import { installAttribution, createAttributionFailureReporter } from './utils/attribution.js';
@@ -946,7 +946,7 @@ if (WS_ENABLED) {
 	};
 	// uWebSockets.js answers a ping by itself, but its cost counts like any frame's.
 	const countTransportFrame = (/** @type {import('uWebSockets.js').WebSocket<any>} */ ws, /** @type {ArrayBuffer} */ message) => {
-		if (!isClosePending(ws) && loopHold.holds(ws, message.byteLength)) refuseLoopHold(ws);
+		if (!isClosePending(ws) && loopHold.holds(ws, message.byteLength + PING_BYTES)) refuseLoopHold(ws);
 	};
 	// Publish-egress ledger and ceilings: the account is configured from the
 	// serialized option section, and the tenant resolver comes from the handler

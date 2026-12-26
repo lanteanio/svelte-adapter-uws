@@ -24,6 +24,12 @@ export const LOOP_HOLD_MS = 250;
 /** What a frame costs beside its payload: a small one is mostly header. */
 const FRAME_BYTES = 8;
 
+/**
+ * What a ping or pong counts on top, 64 bytes in all. An empty one takes 6 bytes
+ * on the wire but as much work as a small message, and nobody needs many.
+ */
+export const PING_BYTES = 56;
+
 export const LOOP_HOLD_CLOSE_REASON = 'event loop held';
 
 /**

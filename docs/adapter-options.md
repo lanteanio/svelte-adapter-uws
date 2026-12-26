@@ -731,7 +731,8 @@ controls and refused ones included. uWebSockets.js goes on reading one connectio
 while more waits than fits into one read (512 KiB), and nobody else on the worker
 gets an answer meanwhile. When this has lasted 250 ms and more than 8 MiB went by, the
 connections that sent more than 1 MiB of it are closed with **4429**, and
-[`ADAPTER-ERR-LOOP-HELD`](./errors.md#adapter-err-loop-held) names them in the log.
+[`ADAPTER-ERR-LOOP-HELD`](./errors.md#adapter-err-loop-held) names them in the log. A ping
+counts as 64 bytes.
 A client that sends up to 8 MiB at once does not reach this by itself, however slow
 the work for its messages is. A message counts with its size after decompression and
 8 bytes more. An import that sends more than that at once to a hook with slow

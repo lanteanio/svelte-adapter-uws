@@ -4,9 +4,10 @@
 import { fork } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { Worker } from 'node:worker_threads';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
-import { createLoopHold } from '../src/runtime/utils/loop-hold.js';
+import { createLoopHold, LOOP_HOLD_CLOSE_REASON } from '../src/runtime/utils/loop-hold.js';
 import { freePort, hasUWS } from './helpers/real-runtime.js';
 import { buildFixtureOnce } from './helpers/fixture-build.js';
 
@@ -16,6 +17,9 @@ function frames(opcode, text, count) {
 	const frame = Buffer.concat([Buffer.from([0x80 | opcode, 0x80 | body.length, 0, 0, 0, 0]), body]);
 	return Buffer.alloc(frame.length * count, frame);
 }
+
+/** 4429 and the reason, as the server sends it. */
+const closeFrame = Buffer.concat([Buffer.from([0x88, 2 + LOOP_HOLD_CLOSE_REASON.length, 4429 >> 8, 4429 & 255]), Buffer.from(LOOP_HOLD_CLOSE_REASON)]);
 
 describe.runIf(hasUWS && process.platform === 'linux')('a client that sends without a pause', () => {
 	let child, port;
@@ -43,16 +47,39 @@ describe.runIf(hasUWS && process.platform === 'linux')('a client that sends with
 		['control frames', frames(1, '{"type":"unsubscribe","topic":"a"}', 8000)],
 		['pings', frames(9, '', 40000)],
 		['application messages', frames(1, '{"rpc":"board/known","args":[1200]}', 8000)]
-	])('is closed, and everybody else gets a turn: %s', async (_name, chunk) => {
+	])('is closed as soon as it holds everybody else up: %s', async (_name, chunk) => {
 		const socket = await connect();
 		const raw = socket._socket;
-		const closed = new Promise((resolve) => socket.once('close', resolve));
 		socket.on('error', () => {});
-		const send = () => { if (!raw.destroyed) raw.write(chunk) ? setImmediate(send) : raw.once('drain', send); };
+		// Look for the close frame only: a client that parses every pong sends too slowly.
+		raw.removeAllListeners('data');
+		const closed = new Promise((resolve) => {
+			let tail = Buffer.alloc(0);
+			raw.on('data', (data) => {
+				tail = Buffer.concat([tail.subarray(-32), data]);
+				if (tail.includes(closeFrame)) resolve('closed');
+			});
+			raw.once('close', () => resolve('gone without a close frame'));
+		});
+		// Always some megabytes ahead, so that the server seldom gets to the end.
+		const block = Buffer.alloc(Math.floor(4e6 / chunk.length) * chunk.length, chunk);
+		let queued = 0;
+		const send = () => { for (; queued < 3 && !raw.destroyed; queued++) raw.write(block, () => { queued--; send(); }); };
 		send();
-		const answer = fetch(`http://127.0.0.1:${port}/healthz`).then((response) => response.status);
-		expect(await closed).toBe(4429);
-		expect(await answer).toBe(200);
+		let outcome;
+		const over = Promise.race([closed, new Promise((resolve) => setTimeout(resolve, 5000, 'open'))]).then((value) => { outcome = value; });
+		let longest = 0;
+		while (!outcome) {
+			const start = performance.now();
+			expect((await fetch(`http://127.0.0.1:${port}/healthz`)).status).toBe(200);
+			longest = Math.max(longest, performance.now() - start);
+			await new Promise((resolve) => setTimeout(resolve, 20));
+		}
+		await over;
+		raw.destroy();
+		// Where the kernel hands over less than a full read, everybody has a turn
+		// and the connection may stay.
+		if (outcome !== 'closed') expect({ outcome, held: longest > 1000 }).toEqual({ outcome: 'open', held: false });
 	}, 15000);
 
 	it('keeps a client that sends a lot at once', async () => {
@@ -75,22 +102,29 @@ describe.runIf(hasUWS)('a burst that ends', () => {
 				message(ws, { data }) {
 					if (data.byteLength < 100) return void ws.send('handled ' + handled);
 					handled++;
-					for (const until = performance.now() + 30; performance.now() < until;);
+					for (const until = performance.now() + 10; performance.now() < until;);
 				}
 			}
 		});
-		try {
-			const socket = new WebSocket(server.wsUrl, { perMessageDeflate: false });
-			await new Promise((resolve) => socket.once('open', resolve));
-			const answer = new Promise((resolve) => {
-				socket.on('message', (data) => { if (String(data).startsWith('handled')) resolve(String(data)); });
-				socket.once('close', (code) => resolve('closed ' + code));
+		// The sender has a thread of its own, so it goes on while the work runs.
+		const sender = new Worker(`
+			const { parentPort, workerData } = require('node:worker_threads');
+			const { WebSocket } = require('ws');
+			const socket = new WebSocket(workerData, { perMessageDeflate: false });
+			socket.on('message', (data) => { if (String(data).startsWith('handled')) parentPort.postMessage(String(data)); });
+			socket.on('close', (code) => parentPort.postMessage('closed ' + code));
+			socket.on('error', () => {});
+			socket.on('open', () => {
+				for (let i = 0; i < 70; i++) socket.send('x'.repeat(100000));
+				socket.send('done');
 			});
-			for (let i = 0; i < 20; i++) socket.send(JSON.stringify({ text: 'x'.repeat(100000) }));
-			socket.send('done');
-			expect(await answer).toBe('handled 20');
-			socket.terminate();
-		} finally { await server.close(); }
+		`, { eval: true, workerData: server.wsUrl });
+		try {
+			expect(await new Promise((resolve, reject) => sender.once('message', resolve).once('error', reject))).toBe('handled 70');
+		} finally {
+			await sender.terminate();
+			await server.close();
+		}
 	}, 15000);
 });
 

@@ -48,7 +48,7 @@ import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, i
 import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe } from './runtime/handler/liveness.js';
 import { registerGameIngress, relayClientGame, GAME_FANOUT_CAP, GAME_FANOUT_SCHEMA_VERSION, gameRoomUsesJson, markGameRoomJson, gameAnnouncementReceipt, gameDeliveryReceipt, hasGameFanoutRecipient, encodeGameCompact, prepareGamePublish } from './runtime/handler/game-ingress.js';
 import { WS_CURSOR_MOVE_DISPATCH, dispatchCursorMoveToMessageHook, registerCursorMoveIngress } from './runtime/handler/cursor-ingress.js';
-import { createLoopHold, LOOP_HOLD_CLOSE_REASON } from './runtime/utils/loop-hold.js';
+import { createLoopHold, LOOP_HOLD_CLOSE_REASON, PING_BYTES } from './runtime/utils/loop-hold.js';
 import { containMessageWorkFailure, createMessageAdmission, runAdmittedMessageHook, runAdmittedMessageWork } from './runtime/utils/message-admission.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { closeResumeBuffer, openResumeBuffer, settleResumeBuffer } from './runtime/utils/resume-buffers.js';
@@ -527,7 +527,7 @@ export async function createTestServer(input = {}) {
 	const loopHold = createLoopHold();
 	const refuseLoopHold = (ws) => { ws.end(CONTROL_FLOOD_CLOSE_CODE, LOOP_HOLD_CLOSE_REASON); };
 	const countTransportFrame = (ws, message) => {
-		if (!isClosePending(ws) && loopHold.holds(ws, message.byteLength)) refuseLoopHold(ws);
+		if (!isClosePending(ws) && loopHold.holds(ws, message.byteLength + PING_BYTES)) refuseLoopHold(ws);
 	};
 	// Publish-egress ledger and ceilings, mirroring the production wiring: the
 	// section rides `options.egress` (already judged by the shared guard
