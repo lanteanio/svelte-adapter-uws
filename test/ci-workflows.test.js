@@ -720,7 +720,7 @@ describe('the declared support floor is executed, not just declared', () => {
 		["import {\n\tconnect\n} from '../src/x.js';", ['../src/x.js']],
 		["import '../src/x.js';", ['../src/x.js']],
 		["const { connect } = await import('../src/x.js?fresh-' + Date.now());", ['../src/x.js']],
-		["export * from \"../src/plugins/x/y.js\";", ['../src/plugins/x/y.js']],
+		["export * from \"../src/plugins/x/client.js\";", ['../src/plugins/x/client.js']],
 		["import { it } from 'vitest';", []]
 	])('finds the modules in %j', (source, modules) => {
 		expect(relativeModules(source)).toEqual(modules);
