@@ -588,15 +588,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
   | Browser entry | 0.6.0-next.99 (B) | Now (B) |
   | --- | ---: | ---: |
-  | status | 5800 | 5498 |
+  | status | 5800 | 5496 |
   | connect | 12415 | 13178 |
   | connectCore | 7187 | 8205 |
-  | on | 11045 | 10559 |
-  | crud | 11700 | 11302 |
+  | on | 11045 | 10566 |
+  | crud | 11700 | 11319 |
   | namespace connect + status | 12617 | 13316 |
-  | full client | 14806 | 16156 |
+  | full client | 14806 | 16194 |
   | presence/client | 12009 | 13723 |
-  | replay/client | 11831 | 12096 |
+  | replay/client | 11831 | 12103 |
   | crdt/client | 6685 | 6665 |
   | crdt/channel | 36845 | 41370 |
   | crdt/sync | not there | 22042 |
