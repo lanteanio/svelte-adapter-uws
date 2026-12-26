@@ -10,7 +10,8 @@
 // enqueued, the way a producer that recycles buffers would. `?detach=tail`
 // transfers the last chunk at EOF. `?wait=N` waits N ms before the last chunk.
 // `?reuse=1` hands over one buffer for every chunk. `?held=N` ends the body N ms
-// after the first chunk the client held up. Any path under
+// after the first chunk the client held up. `?burst=1` leaves the milliseconds
+// between the chunks out. Any path under
 // /declared-stream serves the same body, so a case can use a route path of its
 // own.
 export function GET({ url }) {
@@ -39,6 +40,7 @@ export function GET({ url }) {
 		}), { headers });
 	}
 	const held = Number(url.searchParams.get('held'));
+	const burst = url.searchParams.has('burst');
 	let last = Infinity;
 	let i = 0;
 	return new Response(new ReadableStream({
@@ -48,7 +50,7 @@ export function GET({ url }) {
 				controller.close();
 				return;
 			}
-			if (i > 0 && !held) await new Promise((resolve) => setTimeout(resolve, i + 1 === chunks ? wait : 5));
+			if (i > 0 && !held && (!burst || i + 1 === chunks)) await new Promise((resolve) => setTimeout(resolve, i + 1 === chunks ? wait : 5));
 			if (i < chunks) controller.enqueue(chunk(i++));
 			else {
 				tail?.buffer.transfer();

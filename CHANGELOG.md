@@ -1297,6 +1297,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Visitors on a slow line get large files, pages and streams in full. The server
   no longer closes a response while its socket is full, unless the socket has not
   taken anything for 60 seconds. The end of a large chunk is sent at once.
+- A streamed response is no longer cut off about ten seconds after a chunk that
+  did not fit into the socket, although the visitor had read everything. It could
+  happen when the application paused, or wrote only a little, after that chunk. A
+  response with a `Content-Length` could keep up to 16 KB back until the next chunk.
 - A streamed response fails when the application detaches the buffer of a chunk
   before it was sent. Without a declared length the chunk was left out silently.
 - `staticHeaders` reserves `transfer-encoding` so static response framing
