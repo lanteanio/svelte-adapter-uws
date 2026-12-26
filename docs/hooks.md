@@ -63,12 +63,13 @@ export function message(ws, { data, isBinary, msg }) {
   console.log("Got raw frame, byteLength:", data.byteLength);
 }
 
-// Called when a client tries to subscribe to a topic (optional)
-// Return false to deny the subscription
+// Called for every topic a client asks for (optional)
+// Return false to deny the subscription. Returning nothing admits.
 export function subscribe(ws, topic, { platform }) {
   const { role } = ws.getUserData();
-  // Only admins can subscribe to admin topics
-  if (topic.startsWith("admin") && role !== "admin") return false;
+  if (topic === "news") return true;
+  if (topic === "admin") return role === "admin";
+  return false; // every topic this hook does not know
 }
 
 // Called when a client unsubscribes from a topic (optional). Clean up per-topic
@@ -297,12 +298,14 @@ The server's `subscribe` hook controls denial reasons:
 export function subscribe(ws, topic, { platform }) {
   const { userId, role } = ws.getUserData();
   if (!userId) return "UNAUTHENTICATED"; // -> subscribe-denied
-  if (topic.startsWith("admin") && role !== "admin") {
-    return "FORBIDDEN";
-  }
-  // omit / return undefined, null or true -> subscribed
+  if (topic === `user:${userId}`) return true; // -> subscribed
+  if (topic === "admin" && role === "admin") return true;
+  return "FORBIDDEN"; // every topic this hook does not know
 }
 ```
+
+No return value, `undefined`, `null` and `true` all admit. The hook decides
+about every topic a client asks for, so end it with a refusal.
 
 Any other answer, such as `403`, `{ allowed: false }`, a `Response` or an
 `Error`, is refused with `INTERNAL_ERROR`. The server

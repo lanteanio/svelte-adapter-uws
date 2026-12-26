@@ -155,7 +155,7 @@ The [architecture guide](./docs/architecture.md) shows how the packages work tog
 
 - [svelte-realtime](https://github.com/lanteanio/svelte-realtime) adds RPC and reactive subscriptions.
 - [svelte-adapter-uws-extensions](https://github.com/lanteanio/svelte-adapter-uws-extensions) connects Redis and Postgres.
-- [svelte-adapter-ws](https://github.com/lanteanio/svelte-adapter-ws) runs on Node with `ws`. Early version, not recommended for production until it reaches 0.6.0.
+- [svelte-adapter-ws](https://github.com/lanteanio/svelte-adapter-ws) runs on Node with `ws`. Use it to [install without access to GitHub](./docs/installation.md#install-without-access-to-github).
 - [svelte-adapter-bunserve](https://github.com/lanteanio/svelte-adapter-bunserve) runs on Bun. Early version, not recommended for production until it reaches 0.6.0.
 
 ## License

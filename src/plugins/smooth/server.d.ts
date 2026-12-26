@@ -38,6 +38,8 @@ export interface SmoothApplyContext {
 	 * Deterministic generator reseeded from the command id before every
 	 * application, so randomness drawn here is identical on prediction,
 	 * replay, and authority. Never call `Math.random()` inside `apply`.
+	 * The page knows these numbers before it sends a command, and a changed
+	 * page can pick them. Draw what has value on the server.
 	 */
 	rng: SharedRandom;
 	/**

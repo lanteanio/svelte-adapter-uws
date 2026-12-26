@@ -18,10 +18,10 @@ export function open(ws, { platform }) {
 }
 
 export function subscribe(ws, topic, { platform }) {
-  // When a client subscribes to 'online', send it the current count
-  if (topic === "online") {
-    platform.send(ws, "online", "set", online);
-  }
+  // The topics clients may read. Refuse the others.
+  if (topic !== "online") return false;
+  // Send a new subscriber the current count
+  platform.send(ws, "online", "set", online);
 }
 
 export function close(ws, { platform }) {
@@ -41,18 +41,19 @@ export function close(ws, { platform }) {
 <p>{$online} online</p>
 ```
 
-The `subscribe` hook fires at the right moment - after the client is actually subscribed to the topic. `platform.send()` sends only to that one client, so it gets the current value without waiting for the next broadcast.
+The `subscribe` hook runs when the client asks for the topic. `platform.send()` sends only to that one client, so it gets the current value without waiting for the next broadcast.
+
+The hook decides about every topic a client asks for, and returning nothing admits. Without the first line, everybody could read every topic.
 
 This same pattern works for any topic where new subscribers need to see the current state. For a CRUD list, you could send the full dataset in `subscribe`:
 
 ```js
 // src/hooks.ws.js
 export async function subscribe(ws, topic, { platform }) {
-  if (topic === "todos") {
-    const todos = await db.getTodos();
-    for (const todo of todos) {
-      platform.send(ws, "todos", "created", todo);
-    }
+  if (topic !== "todos") return false;
+  const todos = await db.getTodos();
+  for (const todo of todos) {
+    platform.send(ws, "todos", "created", todo);
   }
 }
 ```

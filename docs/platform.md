@@ -525,6 +525,19 @@ if the application keeps working. It is live before the first sample and
 in Vite and `createTestServer`. In middleware mode Vite counts requests
 that reach its middleware. Reading the count imposes no concurrency limit.
 
+There is no built-in ceiling, because only the application knows which requests
+share a scarce resource such as a database pool. Refuse them in `handle`:
+
+```js
+// src/hooks.server.js
+export async function handle({ event, resolve }) {
+  if (event.platform?.pressure.inflightRequests > 200 && event.url.pathname.startsWith('/api/reports')) {
+    return new Response('Busy, try again', { status: 503, headers: { 'retry-after': '5' } });
+  }
+  return resolve(event);
+}
+```
+
 ```js
 platform.pressure;
 // {
@@ -933,6 +946,7 @@ By default only your server code publishes to a topic. The **game lane** lets an
 ```js run
 // In your join RPC / subscribe gate, once the connection is authorized:
 export function subscribe(ws, topic, { platform }) {
+  if (topic !== ws.getUserData().room) return false; // not the room of this player
   platform.grantPublish(ws, topic); // the client may now publish to this room
 }
 ```

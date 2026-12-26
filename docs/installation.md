@@ -110,9 +110,7 @@ another compatible release as
 a direct dependency or with a package manager override (including a self-built
 tarball compiled with `UWS_HTTPRESPONSE_NO_WRITEMARK`; see
 [omitting the uWebSockets response header](./http.md#omitting-the-uwebsockets-response-header)).
-To install on a network that cannot reach GitHub, use
-[svelte-adapter-ws](https://www.npmjs.com/package/svelte-adapter-ws), an early version
-that is not recommended for production until it reaches 0.6.0.
+On a network that cannot reach GitHub, [use another adapter](#install-without-access-to-github).
 
 The stable 0.5.12 install uses a Git dependency and requires a Git client on PATH.
 
@@ -125,6 +123,29 @@ npm can reject a cross-series combination when the adapter falls outside a
 declared peer range. Other package managers may only warn. Two prereleases
 can satisfy those ranges without having been tested together. Check the
 versions in the startup banner after upgrading.
+
+### Install without access to GitHub
+
+[svelte-adapter-ws](https://www.npmjs.com/package/svelte-adapter-ws) serves the same
+app on Node with the `ws` library. It has the same hooks, client, plugins and platform,
+and everything it needs comes from npm. In an app that uses svelte-adapter-uws already:
+
+```bash
+npm uninstall svelte-adapter-uws uWebSockets.js
+npm install svelte-adapter-ws
+```
+
+Then replace `svelte-adapter-uws` with `svelte-adapter-ws` in every import, in your
+types and in `src/app.d.ts`, also in subpaths such as `svelte-adapter-uws/vite` and
+`svelte-adapter-uws/client`. Imports of `svelte-realtime`, `svelte-adapter-uws-extensions`
+and `$live` stay as they are. Delete the lockfile entry of the old adapter with a fresh
+`npm install`, build, and start the server with `node build` as before.
+
+The other adapter is slower with many connections and large topics, because the
+messages go through JavaScript. Its README
+[lists the differences](https://github.com/lanteanio/svelte-adapter-ws#how-it-differs-from-svelte-adapter-uws).
+
+### Deprecated names
 
 A deprecated name keeps working until the next major version. This does not cover
 prereleases (`-next`): names can change between them.
