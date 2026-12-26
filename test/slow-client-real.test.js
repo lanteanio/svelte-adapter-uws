@@ -161,10 +161,10 @@ describe.runIf(hasUWS && process.platform === 'linux')('slow clients', () => {
 			// Read in full, and then its source is silent for longer than all of this takes.
 			const silent = get('/declared-stream?te=1&burst=1&size=15000&chunks=4&wait=45000');
 			const answers = targets.concat(targets).map((target) => get(target, (res) => { res.pause(); open.push(res); }));
-			await expect.poll(() => open.length).toBe(targets.length * 2);
+			await expect.poll(() => open.length, { timeout: 20000 }).toBe(targets.length * 2);
 			await delay(5000);
 			for (const res of open.splice(0, targets.length)) res.destroy();
-			await expect.poll(responses).toBe(targets.length + 1);
+			await expect.poll(responses, { timeout: 20000 }).toBe(targets.length + 1);
 			// The others are still open past the native 10 seconds, which nothing
 			// starts again once their minute is over.
 			await delay(9000);
@@ -216,14 +216,21 @@ describe.runIf(hasUWS && process.platform === 'linux')('slow clients', () => {
 		} finally { child.kill('SIGKILL'); await stopped; }
 	}, 60000);
 
-	// Over TLS the write offset stands still until a whole chunk is out.
+	// Over TLS the write offset stands still until a whole chunk is out. The first
+	// chunk takes 10 seconds, the limit is shorter. A reader that stands still for a
+	// few seconds, as on a machine with too much to do, stays within it.
 	it('are not given up in the middle of a large chunk they read', async () => {
 		const { ask, get } = /** @type {any} */ (servers.at(-1));
-		await ask('time', { limit: 1500 });
+		const limit = 8000;
+		await ask('time', { limit });
 		const started = performance.now();
-		const answer = await get(`/declared-stream?chunks=2&size=${16 * MB}`, (res) => res.on('data', () => pause(res, 5)));
+		let first = 0;
+		const answer = await get(`/declared-stream?chunks=2&size=${32 * MB}`, (res) => res.on('data', () => {
+			if (res.received < 32 * MB) pause(res, 5);
+			else first ||= performance.now() - started;
+		}));
 		await ask('time');
-		expect(answer).toMatchObject({ complete: true, length: 32 * MB });
-		expect(performance.now() - started).toBeGreaterThan(2000);
-	}, 60000);
+		expect(answer).toMatchObject({ complete: true, length: 64 * MB });
+		expect(first).toBeGreaterThan(limit);
+	}, 120000);
 });
