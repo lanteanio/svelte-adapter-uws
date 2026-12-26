@@ -108,7 +108,7 @@ On `SIGTERM` or `SIGINT`, the server:
 4. Waits for in-flight SSR work and pending HTTP responses, including static downloads and replies waiting for a request body to finish. Admin requests stay outside this wait. On SSR and admin requests, `request.signal` aborts on a client disconnect for GET and HEAD, and while a request body is still arriving. Once a body has arrived in full, including a form post without fields, a disconnect leaves the signal active so the action can finish. When the shutdown budget runs out, the signal aborts with a reason naming the shutdown even if the body arrived in full.
 5. Runs the `hooks.ws` `dispose` hook, if there is one. It starts once every `close` hook has finished, the promises they returned included, so this is the place to stop what those hooks use.
 6. Runs the `sveltekit:shutdown` listeners on `process` and **awaits** them, so a database pool close or a final durable write completes before the process goes away.
-7. Exits.
+7. Closes the connections that are still open and exits. An answer that was handed to the operating system still reaches a client that reads it later.
 
 Steps 3 to 6 share ONE budget, `SHUTDOWN_TIMEOUT` seconds (default 30), which starts after the delay in step 2. Application code runs in steps 3 to 6, and none of it can hold the process past that budget: when it expires the sequence continues, the phase that ran out is named on stderr, and the exit still happens.
 
