@@ -210,7 +210,7 @@ const arrayCrudStorage = {
 	create(list, item, options) {
 		const { keyOf, key, prepend, known } = options;
 		const id = keyOf(item);
-		if (id != null && (known ? known.has(id) && list.some((x) => keyOf(x) === id) : holdsKey(list, key, id))) return arrayCrudStorage.update(list, item, options);
+		if (id != null && (!known || known.has(id)) && (key ? holdsKey(list, key, id) : list.some((x) => keyOf(x) === id))) return arrayCrudStorage.update(list, item, options);
 		return prepend ? [item, ...list] : [...list, item];
 	},
 	update(list, item, { keyOf }) {
@@ -312,12 +312,16 @@ function seededTopic(topic, outdated) {
  * @param {() => S} copy
  * @param {number | null | undefined} maxAge
  * @param {{ create: Function, update: Function, delete: Function, expire: (state: S, id: string, options: any) => S }} storage
- * @param {{ keyOf: (item: any) => any, key?: string, prepend?: boolean }} options
+ * @param {{ keyOf: (item: any) => any, key?: string, prepend?: boolean, gaps?: any }} options - `gaps`
+ *   replaces them when the starting rows have an empty slot
  */
 function liveCollection(topic, rows, initial, copy, maxAge, storage, options) {
 	const source = seededTopic(topic, () => rows.length > 0);
 	if (!isTimed(maxAge)) {
-		return source.scan(initial, (state, { event, data }) => applyCrudReducer(state, event, data, storage, options));
+		return source.scan(initial, (state, { event, data }) => {
+			if (options.gaps) options = state?.includes(undefined) || state?.includes(null) ? options.gaps : { ...options, gaps: undefined };
+			return applyCrudReducer(state, event, data, storage, options);
+		});
 	}
 	const timestamps = new Map();
 	const { keyOf } = options;
@@ -389,10 +393,15 @@ function liveCollection(topic, rows, initial, copy, maxAge, storage, options) {
  */
 export function crud(topic, initial = [], options = {}) {
 	const key = options.key || 'id';
-	const { maxAge } = options;
-	const keyOf = isTimed(maxAge) ? (/** @type {any} */ x) => collectionId(x, key) : (/** @type {any} */ x) => x[key];
+	const { maxAge, prepend = false } = options;
+	const keyOf = (/** @type {any} */ x) => collectionId(x, key);
 	return liveCollection(topic, initial, initial, () => initial.filter(item => keyOf(item) !== undefined), maxAge,
-		arrayCrudStorage, { keyOf, key, prepend: options.prepend || false });
+		arrayCrudStorage, isTimed(maxAge) ? { keyOf, prepend } : {
+			// Only the starting data can have an empty slot, so the first event looks for
+			// one. Testing each row at each event costs a long list up to a fifth more time.
+			keyOf: (/** @type {any} */ x) => x[key], key, prepend,
+			gaps: { keyOf: (/** @type {any} */ x) => x?.[key], prepend }
+		});
 }
 
 /**

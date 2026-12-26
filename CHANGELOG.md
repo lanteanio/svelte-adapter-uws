@@ -826,6 +826,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `crud()` no longer loses rows when its starting data has an empty slot, `null` or
+  `undefined` in it.
 - A cursor tracker with `viewport` or `backpressure` that is no longer used leaves nothing
   behind. Without `CLUSTER_WORKERS` each one left a small entry until the process ended.
 - A graceful stop waits for the rest of answers of up to 64 KiB too. A visitor on a

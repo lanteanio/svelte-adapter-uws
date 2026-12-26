@@ -53,6 +53,23 @@ describe.runIf(hasUWS)('stores that start while the topic is already read', () =
 		for (const { value } of lists) expect(value).toEqual([row(1), row(7, 'again'), row(2)]);
 	});
 
+	it.each([[{}], [{ prepend: true }], [{ maxAge: 60000 }]])('crud() keeps going behind an empty slot in its starting data with options %j', async options => {
+		const publish = await hold('todos');
+		const slots = new Array(3);
+		slots[1] = row(1);
+		const lists = [slots, [null, row(1), undefined]].map(start => read(client.crud('todos', start, options)));
+		const rows = () => lists.map(({ value }) => value.filter(item => item != null));
+		const ordered = (...items) => Array(2).fill(options.prepend ? items.reverse() : items);
+
+		await publish('created', row(2));
+		await publish('created', row(3));
+		expect(rows()).toEqual(options.prepend ? Array(2).fill([row(3), row(2), row(1)]) : Array(2).fill([row(1), row(2), row(3)]));
+		await publish('updated', row(2, 'new'));
+		await publish('created', row(1, 'again'));
+		await publish('deleted', row(3));
+		expect(rows()).toEqual(ordered(row(1, 'again'), row(2, 'new')));
+	});
+
 	it('crud() still appends rows without the key field', async () => {
 		const publish = await hold('todos');
 		const list = read(client.crud('todos', [{ text: 'a' }]));
