@@ -101,7 +101,8 @@ the application resumes the socket earlier, and the next pause starts a new ten
 seconds. A pause takes effect once the current read pass is over, and that pass reads
 on for as long as the kernel keeps a full native read buffer of data waiting, so what
 a paused request holds beyond its queue depends on socket buffer sizes and the
-sender. Size route budgets for the allowed concurrent uploads and the application
+sender. On Windows it can be the whole body, up to its limit (see
+[the proxy](./deployment.md#the-proxy)). Size route budgets for the allowed concurrent uploads and the application
 parser's own memory.
 
 An answer never leaves its connection open behind a request body that has not
