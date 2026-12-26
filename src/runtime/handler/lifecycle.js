@@ -1015,7 +1015,8 @@ export function relayPublish(topic, envelope, compress, seq, capability, event, 
 			try {
 				if (settlement !== false) {
 					if (resumeBuffers.size > 0) captureResumeFrame(topic, seq, envelope, compress === true, validEpoch);
-					result = (isGapNotice(topic, envelope) ? publishGapNotice : publishJsonFanout)(topic, envelope, WS_COMPRESSION_ON && compress === true);
+					const compressed = WS_COMPRESSION_ON && compress === true;
+					result = isGapNotice(topic, envelope) ? publishGapNotice(topic, envelope, compressed) : publishJsonFanout(topic, envelope, compressed);
 				}
 				counters.publishOutcomeHook?.(result);
 			} finally {

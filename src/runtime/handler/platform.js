@@ -327,15 +327,20 @@ export function publishGapNotice(topic, envelope, compress, cache = null) {
 		return publishJsonFanout(topic, envelope, compress, cache);
 	}
 	let reached = false;
-	for (const ws of topicSubscribers.members(topic)) {
-		if (isClosePending(ws)) continue;
-		try {
-			const ud = ws.getUserData();
-			// A delivery policy can take a socket off the topic during the walk.
-			if (!receivesTopic(ud[WS_SUBSCRIPTIONS], topic)) continue;
-			if (!mistakesGapNotice(ud)) deliveryAuthorization.send(ws, envelope, false, compress, topic, cache, null, topic);
-			reached = true;
-		} catch { counters.closedWsAborts++; }
+	const fanout = deliveryAuthorization.begin();
+	try {
+		for (const ws of topicSubscribers.members(topic)) {
+			if (isClosePending(ws)) continue;
+			try {
+				const ud = ws.getUserData();
+				// A delivery policy can take a socket off the topic during the walk.
+				if (!receivesTopic(ud[WS_SUBSCRIPTIONS], topic)) continue;
+				if (!mistakesGapNotice(ud)) deliveryAuthorization.send(ws, envelope, false, compress, topic, cache, null, topic);
+				reached = true;
+			} catch { counters.closedWsAborts++; }
+		}
+	} finally {
+		deliveryAuthorization.finish(fanout);
 	}
 	return reached;
 }
@@ -663,7 +668,8 @@ export const platform = {
 			const compress = WS_COMPRESSION_ON && compressOption !== false;
 			if (settlement !== false) {
 				if (resumeBuffers.size > 0) captureResumeFrame(topic, seq, envelope, compress, epoch);
-				result = (event === GAP_EVENT ? publishGapNotice : publishJsonFanout)(topic, envelope, compress, deliveryAuthorization.cache(envelope, topic, event, authSnap));
+				const cache = deliveryAuthorization.cache(envelope, topic, event, authSnap);
+				result = event === GAP_EVENT ? publishGapNotice(topic, envelope, compress, cache) : publishJsonFanout(topic, envelope, compress, cache);
 			}
 			counters.publishOutcomeHook?.(result);
 			let relayAdmitted = false;
@@ -743,7 +749,8 @@ export const platform = {
 			const compress = WS_COMPRESSION_ON && compressOption !== false;
 			if (settlement !== false) {
 				if (resumeBuffers.size > 0) captureResumeFrame(topic, seq, envelope, compress, epoch);
-				result = (event === GAP_EVENT ? publishGapNotice : publishJsonFanout)(topic, envelope, compress, deliveryAuthorization.cache(envelope, topic, event, authSnap));
+				const cache = deliveryAuthorization.cache(envelope, topic, event, authSnap);
+				result = event === GAP_EVENT ? publishGapNotice(topic, envelope, compress, cache) : publishJsonFanout(topic, envelope, compress, cache);
 			}
 			counters.publishOutcomeHook?.(result);
 			if (wsDebug) {
