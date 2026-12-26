@@ -649,7 +649,7 @@ export const withIngressState = /* @__PURE__ */ providePart((connection, link) =
 export const withFacts = /* @__PURE__ */ providePart((connection, link) => {
 	link.heard.push((/** @type {any} */ msg) => {
 		const { facts } = link;
-		if (msg.type === 'welcome') {
+		if (msg.type === 'welcome' && typeof msg.sessionId === 'string') {
 			facts.limit = Number.isSafeInteger(msg.maxPayloadLength) && msg.maxPayloadLength >= 1 ? msg.maxPayloadLength : null;
 			facts.caps = Array.isArray(msg.caps)
 				? Object.freeze(msg.caps.filter((/** @type {unknown} */ token) => typeof token === 'string' && token.length > 0))
