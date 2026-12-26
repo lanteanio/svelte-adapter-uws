@@ -166,8 +166,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   has to wait for the callback.
 - **BREAKING** `deliverWebhook` sends nothing when `maxRedirects` or a value of `retry` is
   no usable number, and the error names the option. It used the default instead, so
-  `maxRedirects: '0'` followed redirects and `attempts: '1'` sent three requests. Text
-  that is a number now counts as one, see [the options](./docs/adapter-options.md#sending-a-webhook-deliverwebhook-and-the-delivery-controls).
+  `maxRedirects: '0'` followed redirects and `attempts: '1'` sent three requests. Empty
+  text and a `retry` that is no object, such as `false`, are refused too; only the
+  outcome shows it (`ok: false`, `attempts: 0`). Text that is a number now counts as one, see [the options](./docs/adapter-options.md#sending-a-webhook-deliverwebhook-and-the-delivery-controls).
 - **BREAKING** `createPinnedLookup` allows private addresses only with `allowPrivate: true`,
   and `validateRedirectHop` a downgrade to `http:` only with `allowDowngrade: true`. Any
   other value that is not empty did the same, also the text `'false'`.
