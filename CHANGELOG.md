@@ -822,6 +822,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A cursor tracker with `viewport` or `backpressure` that is no longer used leaves nothing
+  behind. Without `CLUSTER_WORKERS` each one left a small entry until the process ended.
 - A graceful stop waits for the rest of answers of up to 64 KiB too. A visitor on a
   slow line got them cut off, while larger ones arrived whole.
 - `http_requests_total` and `http_request_duration_seconds` count files, pages and

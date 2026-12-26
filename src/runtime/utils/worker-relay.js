@@ -30,6 +30,17 @@ export const workerRelay = /* @__PURE__ */ (() => {
 	return globalThis[WORKER_RELAY_KEY];
 })();
 
+// Without other workers no frame arrives, so nothing else would drop the entry of a
+// tracker that is gone.
+const dropped = /* @__PURE__ */ new FinalizationRegistry((ref) => { workerRelay.receivers.delete(ref); });
+
+/** @param {RelayReceiver} receiver */
+export function addReceiver(receiver) {
+	const ref = new WeakRef(receiver);
+	workerRelay.receivers.add(ref);
+	dropped.register(receiver, ref);
+}
+
 /**
  * Offer a frame of another worker to the receivers.
  * @param {string} topic
