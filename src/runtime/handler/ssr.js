@@ -21,7 +21,7 @@ import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { resolveRequestId, writeChunkWithBackpressure } from '../utils.js';
 import { randomUuid, setTimer, clearTimer, setImmediateTimer, clearImmediateTimer } from '../runtime.js';
 import { onHttpAborted, PayloadTooLargeError, send400, send413, send500, endBodyless, bodylessCanClose, assertResponseStatus, declaresBody, refuseHeaders, drainLimit, DRAIN_ALLOWANCE } from './http-helpers.js';
-import { WRITABLE_LIMIT_MS, onWritable } from '../utils/writable-wait.js';
+import { WRITABLE_LIMIT_MS, drainUnnoticed, onWritable } from '../utils/writable-wait.js';
 import { untrustedHop } from '../utils/trusted-proxies.js';
 import { canonicalizeAddress } from '../utils/address.js';
 import { is_tls, origin, address_header, bodyLimitFor, get_origin, isTrustedProxyPeer, WS_COMPRESSION_ON, trusted_proxies, resolveClientIp } from './config.js';
@@ -1603,6 +1603,8 @@ class FramedBody {
 			onWritable(res, (offset) => {
 				if (settled || state.aborted) {
 					settle(false);
+					// A later chunk that only went into the cork, see drainUnnoticed.
+					if (!state.aborted) res.cork(() => {});
 					return true;
 				}
 				// The unsent part is read from the chunk as the socket drains.
@@ -1932,6 +1934,7 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 			if (next !== null) result = write(next, true);
 		});
 		if (state.aborted) return;
+		if (result === true) drainUnnoticed(res);
 		for (;;) {
 			if (result === false) break;
 			if (result !== true && (!(await result) || state.aborted)) break;

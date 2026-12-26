@@ -398,6 +398,54 @@ describeUWS('built production runtime crash-safety invariants', () => {
 		} finally { rmSync(dir, { recursive: true, force: true }); }
 	});
 
+	it.each([['chunked', {}, 40000], ['with a length', { 'content-length': '40000' }, 39999]])('sends what the socket refused of a small chunk while the source pauses, %s', async (_, headers, all) => {
+		const state = { aborted: false, responseStarted: false, closedByServer: false, cancelResponse: null };
+		const body = [];
+		let event, enqueue, corked = 0, sent = 0, free = 0, left = 0;
+		const flush = () => {
+			const bytes = Math.min(left, free);
+			left -= bytes;
+			free -= bytes;
+			sent += bytes;
+			return left === 0;
+		};
+		// Within a cork a write succeeds as soon as everything before it is out.
+		// write() keeps the bytes in any case, tryEnd() only when it succeeds.
+		const write = (bytes, optional) => {
+			const ok = flush();
+			if (ok || !optional) {
+				body.push(Buffer.from(bytes));
+				left += bytes.byteLength;
+			}
+			return ok;
+		};
+		const res = {
+			cork(fn) { corked++; fn(); if (--corked === 0) flush(); return this; },
+			writeStatus() { return this; },
+			writeHeader() { return this; },
+			write: (bytes) => write(bytes, false),
+			tryEnd: (bytes) => [write(bytes, true), false],
+			onWritable(fn) { event = fn; return this; },
+			end: vi.fn(),
+			close: vi.fn()
+		};
+		const writable = (room) => { free = room; expect(event(Buffer.concat(body).length)).toBe(true); };
+		const stream = new ReadableStream({ start(controller) { enqueue = () => controller.enqueue(new Uint8Array(10000)); } });
+		void writeResponse(res, new Response(stream, { status: 200, headers }), state);
+		const next = async (room) => { free = room; enqueue(); await new Promise((resolve) => setTimeout(resolve, 5)); };
+		await next(4000);
+		writable(1e6);
+		expect(sent).toBe(10000);
+		await next(0);
+		await next(0); // the first one that fails, and waits
+		writable(1e6);
+		await next(0);
+		writable(1e6);
+		expect(sent).toBe(all); // the last byte of a length waits for the end
+		state.aborted = true;
+		state.cancelResponse?.();
+	});
+
 	describe('1. synchronous onAborted inside res.write / res.tryEnd never calls res.onWritable', () => {
 		it('ssr.js startBoundedBody/endBoundedBody does not call res.onWritable when tryEnd aborts synchronously', async () => {
 			vi.useFakeTimers();
@@ -493,11 +541,12 @@ describeUWS('built production runtime crash-safety invariants', () => {
 
 			const done = writeResponse(res, new Response(stream, { status: 200 }), state);
 			await vi.advanceTimersByTimeAsync(1);
+			expect(onWritable).toHaveBeenCalledOnce(); // for a first chunk that did not fit
 			pushThird();
 			await done;
 
 			expect(writes).toBe(2);
-			expect(onWritable).not.toHaveBeenCalled();
+			expect(onWritable).toHaveBeenCalledOnce();
 			expect(end).not.toHaveBeenCalled();
 			expect(vi.getTimerCount()).toBe(0);
 		});

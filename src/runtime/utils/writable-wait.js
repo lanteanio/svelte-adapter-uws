@@ -49,6 +49,21 @@ export function onWritable(res, callback) {
 	});
 }
 
+/**
+ * For a response that goes on after a write that succeeded. A small one only
+ * went into the cork, and uWebSockets does not say when the socket refuses it
+ * after that. The 10 seconds run then, whatever is written later, and without a
+ * callback the writable event starts them again. With one it ends them, and the
+ * empty cork sends what was refused.
+ * @param {any} res
+ */
+export function drainUnnoticed(res) {
+	res.onWritable(() => {
+		res.cork(() => {});
+		return true;
+	});
+}
+
 /** A finished response must not be touched again. @param {any} res */
 export function stopWaiting(res) {
 	waiting.delete(res);

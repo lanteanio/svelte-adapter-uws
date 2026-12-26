@@ -128,6 +128,28 @@ describe.runIf(hasUWS && process.platform === 'linux')('slow clients', () => {
 		].map((run) => run())));
 	}, 60000);
 
+	// uWebSockets does not say that the socket refused a chunk of less than 16 KB,
+	// only the next write fails. Which chunk is the first one differs a little from
+	// one connection to the next, so many end their burst around it.
+	it.concurrent('get small chunks when the source pauses after the first one that did not fit', async () => {
+		const size = 15000;
+		const stream = '/declared-stream?burst=1&size=' + size;
+		await Promise.all(servers.flatMap(({ get }) => ['&te=1', ''].map(async (framing) => {
+			const { length } = await get(stream + '&te=1&chunks=100000&held=1', (res) => pause(res, 1000));
+			const cut = [];
+			await Promise.all(Array.from({ length: 40 }, async (_, i) => {
+				const chunks = length / size - 20 + i;
+				let before = 0;
+				const answer = await get(`${stream}${framing}&chunks=${chunks + 1}&wait=${PAUSE_MS}`, (res) => {
+					pause(res, 2000);
+					setTimeout(() => { before = res.received; }, PAUSE_MS - 2000);
+				});
+				if (before !== chunks * size || !answer.complete) cut.push({ chunks, before: before / size, ...answer });
+			}));
+			expect(cut).toEqual([]);
+		})));
+	}, 60000);
+
 	it('are closed when they read nothing, and may leave at any time', async () => {
 		const targets = ['/large-static/disk', '/big-buffer', '/declared-stream?te=1&chunks=256'];
 		await Promise.all(servers.map(async ({ ask, get }) => {
