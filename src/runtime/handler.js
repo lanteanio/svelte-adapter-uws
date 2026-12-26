@@ -116,8 +116,8 @@ function traceUpgradeRejection(req, headers, reason, peer) {
 // the client address class only - never headers, cookies or userData. Callers
 // test `wsDebug` first, so a server without it pays one branch per outcome.
 // A refusal written before the headers are read reports the id the client
-// sent (null without one) and the class of the transport peer; from the rate
-// limit on, the class of the client address the proxy settings resolve. Every
+// sent (null without one) and the class of the transport peer; from the origin
+// check on, the class of the client address the proxy settings resolve. Every
 // line names which one it carries in `addressSource` ('transport' or
 // 'resolved'), since behind a proxy the two differ for the same client.
 
