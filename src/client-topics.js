@@ -70,7 +70,7 @@ export function makeScan(source) {
  * connection object and return the hooks the core calls.
  *
  * @param {any} connection
- * @param {{ debug: boolean, retryInternalError: boolean, socket: () => WebSocket | null, generation: () => number, denials: import('svelte/store').Writable<{ topic: string, reason: string, ref: number | string } | null>, frames: any }} link
+ * @param {{ debug: boolean, retryInternalError: boolean, socket: () => WebSocket | null, generation: () => number, denials?: (denial: { topic: string, reason: string, ref: number | string }) => void, frames: any }} link
  */
 function createTopicPlane(connection, link) {
 	const { debug, socket, generation: connectionGeneration, frames } = link;
@@ -929,7 +929,7 @@ function createTopicPlane(connection, link) {
 						help: 'https://svti.me/subscribe-denied'
 					}
 				}));
-				link.denials.set({ topic: msg.topic, reason: msg.reason, ref: msg.ref });
+				link.denials?.({ topic: msg.topic, reason: msg.reason, ref: msg.ref });
 				if (current) notifySubscribeAck({ type: 'subscribe-denied', topic: msg.topic, reason: msg.reason, retrying });
 				return true;
 			}

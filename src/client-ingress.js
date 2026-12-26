@@ -1,4 +1,4 @@
-import { SOCKET_OPEN } from './client-connection.js';
+import { SOCKET_OPEN, withIngressState } from './client-connection.js';
 import { buildBinaryFrame } from './runtime/wire.js';
 import { formatDiagnostic } from './client-diagnostic.js';
 
@@ -137,5 +137,5 @@ function createIngressPlane(socket, debug, supported, noSeq = () => false, flush
 
 /** @param {{ _ingress: (factory: typeof createIngressPlane) => ReturnType<typeof createIngressPlane> }} connection */
 export function withIngress(connection) {
-	return connection._ingress(createIngressPlane);
+	return withIngressState(connection)._ingress(createIngressPlane);
 }

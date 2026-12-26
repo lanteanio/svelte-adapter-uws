@@ -3,7 +3,7 @@ import { clientWritable as writable, subscribeContained } from './client-store.j
 import { reportStoreFailure, reportInvalidKey } from './client-diagnostic.js';
 import { monotonicNow, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, microtask, nextReconnectDelay } from './client-runtime.js';
 import { withIngress } from './client-ingress.js';
-import { singleton, sessionGeneration, connectionFollowers, setWireCodec, ensureConnection, followStore, classifyCloseCode } from './client-connection.js';
+import { singleton, sessionGeneration, connectionFollowers, setWireCodec, ensureConnection, followStore, classifyCloseCode, withDenials, withOverloads, withOversized, withRequests, withRevoked } from './client-connection.js';
 import { managedTopics, makeScan, withTopics } from './client-topics.js';
 import { connectCore } from './client-connect-options.js';
 
@@ -233,7 +233,7 @@ export const status = {
  */
 export const denials = {
 	subscribe(fn) {
-		return followStore(conn => conn.denials).subscribe(fn);
+		return followStore(conn => withDenials(conn).denials).subscribe(fn);
 	}
 };
 
@@ -268,7 +268,7 @@ export const failure = {
  */
 export const overloads = {
 	subscribe(fn) {
-		return followStore(conn => conn.overloads).subscribe(fn);
+		return followStore(conn => withOverloads(conn).overloads).subscribe(fn);
 	}
 };
 
@@ -279,7 +279,7 @@ export const overloads = {
  */
 export const oversized = {
 	subscribe(fn) {
-		return followStore(conn => conn.oversized).subscribe(fn);
+		return followStore(conn => withOversized(conn).oversized).subscribe(fn);
 	}
 };
 
@@ -292,7 +292,7 @@ export const oversized = {
  */
 export const revoked = {
 	subscribe(fn) {
-		return followStore(conn => conn.revoked).subscribe(fn);
+		return followStore(conn => withRevoked(conn).revoked).subscribe(fn);
 	}
 };
 
@@ -323,7 +323,7 @@ export function onRequest(handler) {
 	function follow(connection) {
 		if (!active || singleton !== connection) return;
 		stop();
-		stop = connection.onRequest(handler);
+		stop = withRequests(connection).onRequest(handler);
 	}
 	const cleanup = () => {
 		if (!active) return;

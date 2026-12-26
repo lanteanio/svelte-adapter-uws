@@ -14,6 +14,8 @@ import { now, monotonicNow, randomFloat, setTimer, setIntervalTimer, clearTimer,
 import { formatDiagnostic } from './client-diagnostic.js';
 import { LEAVE_CLOSE_CODE, REVOCATION_CLOSE_CODE } from './runtime/utils/close-contract.js';
 
+const SOCKET_CONNECTING = 0;
+export const SOCKET_OPEN = 1;
 const WIRE_RELOAD_INTERVAL_MS = 60000;
 
 /**
@@ -40,9 +42,6 @@ export function followWireRevision(serverRevision) {
 		if (sessionStorage.getItem(key) === entry) location.reload();
 	} catch { /* Storage or navigation is unavailable. Reconnection is already scheduled. */ }
 }
-
-const SOCKET_CONNECTING = 0;
-export const SOCKET_OPEN = 1;
 
 /** @typedef {ReturnType<typeof import('./client-webtransport-socket.js').openReliableStream>} StreamSocket */
 /** @typedef {typeof connectionDiagnostics} ConnectionDiagnostics */
@@ -344,6 +343,37 @@ export function ensureTransportConnection(options, urlResolver, authPreflight, r
 /** @type {((msg: any) => void) | null} */
 let reservedDispatch = null;
 
+/** @type {typeof readEvents | null} */
+let eventReader = null;
+
+/**
+ * Hand every event of a JSON data frame to the reserved listeners, then to
+ * the topic plane. A `batch` frame from platform.publishBatched carries its
+ * events in the order the server submitted them; under `batch.hoist:1` its own
+ * topic and event fill in items that omit them. Set by whatever listens, so a
+ * bundle that listens to nothing carries no reader.
+ * @param {any} msg
+ * @param {boolean} batch
+ * @param {{ event: (msg: any, json?: boolean) => void } | null} receiver
+ */
+function readEvents(msg, batch, receiver) {
+	if (!batch) {
+		reservedDispatch?.(msg);
+		receiver?.event(msg, true);
+		return;
+	}
+	for (const item of msg.events) {
+		if (!item || typeof item !== 'object') continue;
+		const topic = typeof item.topic === 'string' ? item.topic : msg.topic;
+		const event = item.event !== undefined ? item.event : typeof msg.event === 'string' ? msg.event : undefined;
+		if (typeof topic === 'string' && event !== undefined) {
+			const whole = topic === item.topic && event === item.event ? item : { ...item, topic, event };
+			reservedDispatch?.(whole);
+			receiver?.event(whole, true);
+		}
+	}
+}
+
 /**
  * Hand every JSON data event to `dispatch` ahead of the topic plane. Set by
  * client-core.js on its first listener, so other bundles carry no dispatcher.
@@ -351,6 +381,325 @@ let reservedDispatch = null;
  */
 export function setReservedDispatch(dispatch) {
 	reservedDispatch = dispatch;
+	eventReader = readEvents;
+}
+
+/** @type {Array<(connection: any, link: any) => void>} */
+const parts = [];
+
+/**
+ * A part of the connection that only some pages use, such as sending. `build`
+ * runs for every connection as it is created and adds its members.
+ * Every part is a constant of this module that is annotated pure: a bundler
+ * drops it when nothing in the whole application reads the constant, and runs
+ * it with this module otherwise, also when the reader sits in a chunk that
+ * loads later. So whoever needs a part passes the connection through it.
+ * @param {(connection: any, link: any) => void} build
+ * @returns {(connection: any) => any}
+ */
+function providePart(build) {
+	parts.push(build);
+	return (connection) => connection;
+}
+
+/** @param {any} connection @param {string} name @param {() => any} get */
+function addGetter(connection, name, get) {
+	Object.defineProperty(connection, name, { get, enumerable: true, configurable: true });
+}
+
+/**
+ * A store of the latest notice of one kind, `null` until the first.
+ * @param {'denials' | 'overloads' | 'oversized' | 'revoked'} name
+ */
+function provideNotice(name) {
+	return providePart((connection, link) => {
+		const store = writable(null);
+		link[name] = store.set;
+		connection[name] = { subscribe: store.subscribe };
+	});
+}
+
+// The latest subscribe-denied response, for consumers that want to show a
+// banner ("Access denied") or a reason-coded retry. The topic plane sets it.
+export const withDenials = /* @__PURE__ */ provideNotice('denials');
+export const withOversized = /* @__PURE__ */ provideNotice('oversized');
+export const withRevoked = /* @__PURE__ */ provideNotice('revoked');
+export const withOverloads = /* @__PURE__ */ providePart((connection, link) => {
+	const store = writable(null);
+	link.heard.push((/** @type {any} */ msg) => {
+		if (msg.type !== 'message-overloaded' || typeof msg.reason !== 'string' || (msg.scope !== 'connection' && msg.scope !== 'global')) return;
+		/** @type {import('./client.js').MessageOverload} */
+		const overload = { reason: msg.reason, scope: msg.scope };
+		if (Number.isSafeInteger(msg.retryAfterMs) && msg.retryAfterMs > 0) overload.retryAfterMs = msg.retryAfterMs;
+		link.diagnostics?.overload(overload);
+		store.set(overload);
+	});
+	connection.overloads = { subscribe: store.subscribe };
+});
+
+export const withRequests = /* @__PURE__ */ providePart((connection, link) => {
+	// Single onRequest handler. Server-initiated push-with-reply lands
+	// here: server sends { type: 'request', ref, event, data }, this
+	// callback returns the reply value (sync or async) and the framework
+	// sends { type: 'reply', ref, data } back. A throwing / rejecting
+	// handler turns into { type: 'reply', ref, error: <message> } so the
+	// server's awaiting Promise rejects symmetrically. With no handler
+	// installed, request frames are dropped silently and the server's
+	// request times out.
+	/** @type {((event: string, data: unknown) => unknown | Promise<unknown>) | null} */
+	let requestHandler = null;
+	link.heard.push((/** @type {any} */ msg, /** @type {any} */ sock) => {
+		const { type, ref, event } = msg;
+		if (type !== 'request' || (typeof ref !== 'number' && typeof ref !== 'string') || typeof event !== 'string') return;
+		const handler = requestHandler;
+		if (!handler) {
+			if (link.debug) console.warn('[ws] no request handler');
+			return;
+		}
+		// A ref belongs to one socket. Both toJSON and flushing a
+		// pending unsubscribe can synchronously replace that socket.
+		const generation = link.generation();
+		const current = () => link.current(sock) && generation === link.generation();
+		const reply = (/** @type {any} */ payload) => {
+			if (!current()) return;
+			let frame = JSON.stringify({ type: 'reply', ref, ...payload });
+			// The server refuses a larger control frame unread, and the request
+			// would wait for its timeout. A character takes up to six bytes.
+			const bytes = utf8ByteLength(frame);
+			if (bytes > 8191) {
+				frame = JSON.stringify({ type: 'reply', ref, error: payload.error?.slice(0, 1300) ?? `The reply has ${bytes} bytes, the limit is 8191` });
+			}
+			if (current()) link.flush();
+			if (current()) sock.send(frame);
+		};
+		Promise.resolve()
+			.then(() => handler(event, msg.data))
+			.then(data => reply({ data: data ?? null }))
+			.catch(err => reply({ error: String(err?.message || err) }));
+	});
+	/** @param {any} handler */
+	connection.onRequest = (handler) => {
+		requestHandler = typeof handler === 'function' ? handler : null;
+		return () => { if (requestHandler === handler) requestHandler = null; };
+	};
+});
+
+export const withSend = /* @__PURE__ */ providePart((connection, link) => {
+	/** @type {Array<string | ArrayBuffer | ArrayBufferView>} */
+	const sendQueue = [];
+	let flushingSendQueue = false;
+	const MAX_QUEUE_SIZE = 1000;
+
+	/**
+	 * Decide how a payload reaches `ws.send`. Strings and JSON-serializable
+	 * objects become text frames via JSON.stringify; `ArrayBuffer` and any
+	 * `ArrayBufferView` (Uint8Array, DataView, etc) pass through unchanged
+	 * so they reach the wire as binary frames. Used by `send`, `sendQueued`,
+	 * and the queue flush so all three paths agree on the contract.
+	 *
+	 * @param {unknown} data
+	 * @returns {string | ArrayBuffer | ArrayBufferView}
+	 */
+	function serializeForSend(data) {
+		if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) {
+			return /** @type {ArrayBuffer | ArrayBufferView} */ (data);
+		}
+		return JSON.stringify(data);
+	}
+
+	/**
+	 * Send a custom message to the server. Dropped if not connected.
+	 *
+	 * Strings and JSON-serializable objects are sent as text frames after
+	 * `JSON.stringify`. `ArrayBuffer` and any `ArrayBufferView` (Uint8Array,
+	 * DataView, etc) are sent as binary frames unchanged.
+	 *
+	 * @param {unknown} data
+	 * @returns {boolean} Whether the current open socket accepted the frame.
+	 */
+	function send(data) {
+		const sock = link.socket();
+		if (sock && sock.readyState === SOCKET_OPEN) {
+			if (link.debug) link.log('send ->', data);
+			const serialized = serializeForSend(data);
+			// A caller's toJSON can pause or close the connection while serializing.
+			if (!link.current(sock)) return false;
+			link.flush();
+			sock.send(serialized);
+			return true;
+		} else {
+			link.diagnostics?.dropped(data);
+		}
+		return false;
+	}
+
+	/**
+	 * Send a complete JSON message already encoded as text, without queuing.
+	 * The caller validates and serializes the message; no JSON parsing or
+	 * serialization happens here. A successful send is transport acceptance,
+	 * not an acknowledgement from the server. Transport errors propagate.
+	 *
+	 * @param {string} text
+	 * @returns {boolean} Whether an open socket accepted the text.
+	 */
+	function sendSerialized(text) {
+		if (typeof text !== 'string') throw new TypeError('sendSerialized requires a string');
+		const sock = link.socket();
+		if (!sock || sock.readyState !== SOCKET_OPEN) return false;
+		link.flush();
+		sock.send(text);
+		return true;
+	}
+
+	/**
+	 * Send a message, queuing it if not currently connected.
+	 * Queued messages flush automatically on reconnect (FIFO).
+	 *
+	 * Strings and JSON-serializable objects are sent as text frames after
+	 * `JSON.stringify`. `ArrayBuffer` and any `ArrayBufferView` (Uint8Array,
+	 * DataView, etc) are sent as binary frames unchanged. Queued binary
+	 * payloads are kept as-is in the in-memory queue and flushed verbatim
+	 * on reconnect.
+	 *
+	 * @param {unknown} data
+	 */
+	function sendQueued(data) {
+		const msg = serializeForSend(data);
+		const sock = link.socket();
+		if (!flushingSendQueue && !sendQueue.length && sock?.readyState === SOCKET_OPEN) flushSendQueue(sock, msg, true);
+		else {
+			if (link.debug) link.log('queued ->', data);
+			sendQueue.push(msg);
+			trimQueue();
+		}
+	}
+
+	function trimQueue() {
+		if (sendQueue.length > MAX_QUEUE_SIZE) {
+			console.warn('[ws] queue full (' + MAX_QUEUE_SIZE + '), dropping oldest message\n  See: https://svti.me/client-queue');
+			sendQueue.shift();
+		}
+	}
+
+	// The first send on an open socket avoids an array round trip. A nested
+	// send during that write waits in the same FIFO as disconnected sends.
+	/**
+	 * @param {WebSocket | StreamSocket} sock
+	 * @param {string | ArrayBuffer | ArrayBufferView} [msg]
+	 */
+	function flushSendQueue(sock, msg, immediate = false) {
+		if (flushingSendQueue || !link.current(sock)) return;
+		flushingSendQueue = true;
+		try {
+			try {
+				link.flush();
+				if (immediate) sendQueuedFrame(sock, msg, true);
+			} finally {
+				// A send can enqueue another message before throwing.
+				while (sendQueue.length && link.socket()?.readyState === SOCKET_OPEN) {
+					const next = sendQueue.shift();
+					if (next !== undefined) sendQueuedFrame(link.socket(), next);
+				}
+			}
+		} finally {
+			flushingSendQueue = false;
+		}
+	}
+
+	/**
+	 * @param {WebSocket | StreamSocket} sock
+	 * @param {string | ArrayBuffer | ArrayBufferView | undefined} msg
+	 */
+	function sendQueuedFrame(sock, msg, immediate = false) {
+		if (link.debug) link.log('flush ->', msg);
+		if (link.current(sock)) {
+			try {
+				if (sock.send(msg) !== false || ('recordRejected' in sock && sock.recordRejected)) return;
+			} catch (error) {
+				if (immediate && link.current(sock)) throw error;
+			}
+		}
+		// A transport can refuse a frame as it disconnects. Retry only
+		// that unsent frame, ahead of any sends from close callbacks.
+		if (!link.current(sock)) {
+			sendQueue.unshift(msg);
+			trimQueue();
+		}
+	}
+
+	link.opened = (/** @type {any} */ sock) => {
+		if (!sendQueue.length) return;
+		// A full-sized stream record fits once hello and resubscriptions
+		// have left the bounded write buffer, never alongside them.
+		if ('writesDone' in sock) sock.writesDone.then(() => flushSendQueue(sock));
+		else flushSendQueue(sock);
+	};
+	Object.assign(connection, { send, sendSerialized, sendQueued });
+	// Bytes the browser has accepted via `ws.send` but not yet flushed
+	// to the OS socket buffer. Mirrors the native WebSocket property.
+	// Returns 0 when the underlying socket does not exist (pre-connect
+	// or post-close). Use this for client-side paced sending: after
+	// each chunk, check `conn.bufferedAmount` against a high-water
+	// mark and back off until it drops below a low-water mark.
+	addGetter(connection, 'bufferedAmount', () => link.socket()?.bufferedAmount ?? 0);
+});
+
+export const withIngressState = /* @__PURE__ */ providePart((connection, link) => {
+	/** @type {ReturnType<typeof import('./client-ingress.js').withIngress> | null} */
+	let ingress = null;
+	link.heard.push((/** @type {any} */ msg) => {
+		const { type } = msg;
+		// The server's hello-ok answered `wire.noseq:1`: it parses ingress frames
+		// that omit their zero seq. A server that never says so gets the full header.
+		if (type === 'hello-ok') link.facts.noSeq = msg.noSeq === true;
+		if (type === 'ingress-ok' || (type === 'hello-ok' && msg.ingress === true)) {
+			// Server speaks binary ingress. Announce every bound destination now;
+			// each is confirmed by an `ingress-bound`.
+			link.facts.ingress = true;
+			ingress?.available();
+		}
+		if ((type === 'ingress-bound' || type === 'ingress-refused') && typeof msg.id === 'number') ingress?.settle(msg.id, type === 'ingress-bound');
+	});
+	// Ingress ids are stable per binding, but the server reset its binding
+	// map with a fresh connection - clear support/bound so every binding
+	// re-announces once the new connection's `ingress-ok` arrives.
+	link.opening = () => ingress?.reset();
+	// Attach binary ingress only when a consumer asks for its first binding.
+	/** @param {any} factory */
+	connection._ingress = (factory) => ingress ??= factory(link.socket, link.debug, link.facts.ingress === true, () => link.facts.noSeq === true, link.flush);
+});
+
+// What the server said about this connection, and its debug lines.
+export const withFacts = /* @__PURE__ */ providePart((connection, link) => {
+	link.heard.push((/** @type {any} */ msg) => {
+		const { facts } = link;
+		if (msg.type === 'welcome') {
+			facts.limit = Number.isSafeInteger(msg.maxPayloadLength) && msg.maxPayloadLength >= 1 ? msg.maxPayloadLength : null;
+			facts.caps = Array.isArray(msg.caps)
+				? Object.freeze(msg.caps.filter((/** @type {unknown} */ token) => typeof token === 'string' && token.length > 0))
+				: null;
+		}
+		if (msg.type === 'hello-ok' && Number.isFinite(msg.t)) facts.epoch = msg.t;
+		if (msg.type === 'resumed') link.log('resumed');
+		if (msg.type === 'ingress-ok' || (msg.type === 'hello-ok' && msg.ingress === true)) link.diagnostics?.ingress();
+	});
+	addGetter(connection, 'maxPayloadLength', () => link.facts.limit ?? null);
+	addGetter(connection, 'serverCaps', () => link.facts.caps ?? null);
+	addGetter(connection, 'baseEpochMs', () => link.facts.epoch ?? null);
+});
+
+// Demand-driven clock sync, attached when a consumer (e.g. smooth) subscribes.
+export const withClockSync = /* @__PURE__ */ providePart((connection, link) => {
+	/** @param {any} factory */
+	connection._clockSync = (factory) => link.clock ??= factory(link.socket, link.answers);
+});
+
+/**
+ * Everything `connectCore()` promises: the parts above on one connection.
+ * @param {any} connection
+ */
+export function withCore(connection) {
+	return withSend(withRequests(withFacts(withDenials(withOverloads(withOversized(withRevoked(connection)))))));
 }
 
 /** @type {((connection: any, link: any) => any) | null} */
@@ -368,6 +717,7 @@ let frameStateFactory = null;
  */
 function createTopicPlaneProvider() {
 	frameStateFactory = createFrameState;
+	eventReader = readEvents;
 	/**
 	 * Provide the topic plane factory. Every connection created from now on
 	 * attaches it at creation, and the current singleton, if there is one,
@@ -569,7 +919,7 @@ function createFrameState(debug) {
 				const { epoch } = wsEvent;
 				const known = frames.epochs.get(topic);
 				if (epoch !== undefined && Number.isSafeInteger(seq) && seq > 0 && (known === undefined || epoch === known)) {
-					const pending = frames.recoveries.get(topic);
+					const pending = frames.recoveries.size === 0 ? undefined : frames.recoveries.get(topic);
 					if (pending) {
 						if (pending.highest === undefined || seq > pending.highest) {
 							pending.highest = seq;
@@ -672,11 +1022,12 @@ function createFrameState(debug) {
 
 /**
  * Package-internal access for plugins: the implicit accessor, which creates the
- * first connection but never reopens a permanently closed one.
+ * first connection but never reopens a permanently closed one. It brings
+ * sending; a plugin that needs another part passes the connection through it.
  * @type {{ get: () => ReturnType<typeof createConnection> }}
  */
 export const clientConnection = {
-	get() { return ensureConnection(); }
+	get() { return withSend(ensureConnection()); }
 };
 
 /**
@@ -928,21 +1279,6 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		return excess;
 	}
 
-	let ingressOkSeen = false;
-	// The server's hello-ok answered `wire.noseq:1`: it parses ingress frames
-	// that omit their zero seq. A server that never says so gets the full header.
-	let ingressNoSeq = false;
-	/** @type {ReturnType<import('./client-ingress.js').withIngress> | null} */
-	let ingress = null;
-	/** @type {{ onLiveness: (msg?: any) => void, onBinary: (data: ArrayBuffer) => boolean, onClose: () => void } | null} */
-	let clockSync = null;
-	/** @type {number | null} */
-	let serverMaxPayloadLength = null;
-	/** @type {readonly string[] | null} */
-	let serverCaps = null;
-	/** @type {number | null} */
-	let baseEpochMs = null;
-
 	// sessionStorage key for the previous connection's session id. Scoped
 	// by ws path so two clients on different endpoints in the same tab do
 	// not collide. Read in-place rather than cached so private-mode tabs
@@ -954,11 +1290,6 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 			if (typeof sessionStorage !== 'undefined') sessionStorage.setItem(sessionStorageKey, id);
 		} catch {}
 	}
-
-	/** @type {Array<string | ArrayBuffer | ArrayBufferView>} */
-	const sendQueue = [];
-	let flushingSendQueue = false;
-	const MAX_QUEUE_SIZE = 1000;
 
 	/** @type {import('svelte/store').Writable<'connecting' | 'open' | 'suspended' | 'disconnected' | 'failed'>} */
 	const statusStore = writable('disconnected');
@@ -973,18 +1304,6 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 			statusStore.set('open');
 		}
 	}
-
-	// The latest subscribe-denied response, exposed via the `denials`
-	// Readable for consumers that want to show a banner ("Access denied") or
-	// a reason-coded retry. The topic plane sets it.
-	/** @type {import('svelte/store').Writable<{ topic: string, reason: string, ref: number | string } | null>} */
-	const denialsStore = writable(null);
-	/** @type {import('svelte/store').Writable<import('./client.js').MessageOverload | null>} */
-	const overloadsStore = writable(null);
-	/** @type {import('svelte/store').Writable<import('./client.js').OversizedMessage | null>} */
-	const oversizedStore = writable(null);
-	/** @type {import('svelte/store').Writable<import('./client.js').ConnectionRevocation | null>} */
-	const revokedStore = writable(null);
 
 	// The topic plane (client-topics.js), when this bundle links it: the
 	// per-topic stores and subscriptions, recovery, flow control and binary
@@ -1002,10 +1321,27 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	const link = {
 		debug,
 		retryInternalError,
+		diagnostics,
+		log,
 		socket: () => ws,
+		current: isCurrentSocket,
 		generation: () => connectionGeneration,
-		denials: denialsStore,
-		frames
+		flush: () => plane?.flush(),
+		// Whether the server answers liveness probes on this socket.
+		answers: () => livenessSupported,
+		/** @type {{ onLiveness: (msg?: any) => void, onBinary: (data: ArrayBuffer) => boolean, onClose: () => void } | null} */
+		clock: null,
+		frames,
+		// Called with every control frame.
+		/** @type {Array<(msg: any, sock: any) => void>} */
+		heard: [],
+		// What the server said about the current socket; empty without one.
+		/** @type {any} */
+		facts: {},
+		/** @type {null | (() => void)} a socket is being opened */
+		opening: null,
+		/** @type {null | ((sock: any) => void)} a socket is open and set up */
+		opened: null
 	};
 
 	// Cause of the most recent non-open status transition. Set on
@@ -1020,17 +1356,6 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	let lastCloseReason = '';
 	/** @type {{ clientRevision: number, serverRevision: number | null } | undefined} */
 	let lastWireMismatch;
-
-	// Single onRequest handler. Server-initiated push-with-reply lands
-	// here: server sends { type: 'request', ref, event, data }, this
-	// callback returns the reply value (sync or async) and the framework
-	// sends { type: 'reply', ref, data } back. A throwing / rejecting
-	// handler turns into { type: 'reply', ref, error: <message> } so the
-	// server's awaiting Promise rejects symmetrically. With no handler
-	// installed, request frames are dropped silently and the server's
-	// request times out.
-	/** @type {((event: string, data: unknown) => unknown | Promise<unknown>) | null} */
-	let requestHandler = null;
 
 	// Set to true when no more reconnects will ever be attempted.
 	// Consumers (ready()) watch this to reject instead of waiting forever.
@@ -1221,34 +1546,10 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		// dictionary would resolve ids to the wrong keys.
 		resetSocketState();
 		if (ws !== sock) return;
-		// Ingress ids are stable per binding, but the server reset its binding
-		// map with this fresh connection - clear support/bound so every binding
-		// re-announces once the new connection's `ingress-ok` arrives.
-		ingressOkSeen = false;
-		ingressNoSeq = false;
-		ingress?.reset();
-
-		/** @param {any} msg */
-		function deliver(msg) {
-			reservedDispatch?.(msg);
-			receiver?.event(msg, true);
-		}
+		link.opening?.();
 
 		function acceptWelcome(msg) {
-			serverMaxPayloadLength = Number.isSafeInteger(msg.maxPayloadLength) && msg.maxPayloadLength >= 1
-				? msg.maxPayloadLength
-				: null;
-			if (Array.isArray(msg.caps)) {
-				/** @type {string[]} */
-				const parsedCaps = [];
-				for (let i = 0; i < msg.caps.length; i++) {
-					const token = msg.caps[i];
-					if (typeof token === 'string' && token.length > 0) parsedCaps.push(token);
-				}
-				serverCaps = Object.freeze(parsedCaps);
-			} else {
-				serverCaps = null;
-			}
+			hear(msg);
 			storeSessionId(msg.sessionId);
 			log('welcome sessionId=%s', msg.sessionId);
 		}
@@ -1289,12 +1590,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 			if (ws !== sock) return;
 			log('connected');
 
-			if (sendQueue.length) {
-				// A full-sized stream record fits once hello and resubscriptions
-				// have left the bounded write buffer, never alongside them.
-				if ('writesDone' in sock) sock.writesDone.then(() => flushSendQueue(sock));
-				else flushSendQueue(sock);
-			}
+			link.opened?.(sock);
 		}
 
 		// Only the WebTransport socket sees a large message arrive piece by piece.
@@ -1316,7 +1612,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 						dropOversized(rawEvent.data.byteLength, frames?.topicOf(rawEvent.data));
 						return;
 					}
-					if (clockSync !== null && clockSync.onBinary(rawEvent.data)) return;
+					if (link.clock?.onBinary(rawEvent.data)) return;
 					receiver?.binary(rawEvent.data);
 					return;
 				}
@@ -1346,72 +1642,24 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 				// event (PROTOCOL.md section 4.1). The one exception is a
 				// `batch` frame whose topic and event were hoisted beside its
 				// `events` array (section 3.3).
-				if (msg.topic && msg.event !== undefined && (msg.type !== 'batch' || !Array.isArray(msg.events))) {
-					deliver(msg);
-					return;
-				}
-				if (msg.type === 'batch' && Array.isArray(msg.events)) {
-					// Wire-level batched frame from platform.publishBatched.
-					// Demux: drive each contained event through the same
-					// per-topic store ladder a single-event frame would
-					// take. Order matches the server's submitted order.
-					// Hoisted top-level topic/event (under `batch.hoist:1`)
-					// fills in items that omit them.
-					const hoistedTopic = typeof msg.topic === 'string' ? msg.topic : undefined;
-					const hoistedEvent = typeof msg.event === 'string' ? msg.event : undefined;
-					for (let i = 0; i < msg.events.length; i++) {
-						const e = msg.events[i];
-						if (!e || typeof e !== 'object') continue;
-						const topic = typeof e.topic === 'string' ? e.topic : hoistedTopic;
-						const event = e.event !== undefined ? e.event : hoistedEvent;
-						if (typeof topic === 'string' && event !== undefined) {
-							deliver(topic === e.topic && event === e.event ? e : { ...e, topic, event });
-						}
-					}
+				const batch = msg.type === 'batch' && Array.isArray(msg.events);
+				if (batch || (msg.topic && msg.event !== undefined)) {
+					eventReader?.(msg, batch, receiver);
 					return;
 				}
 				if (msg.type === 'welcome' && typeof msg.sessionId === 'string') {
 					acceptWelcome(msg);
 					return;
 				}
-				if (msg.type === 'resumed') {
-					log('resumed');
-					return;
+				receiver?.control(msg);
+				hear(msg);
+				if ((msg.type === 'hello-ok' && msg.liveness === true) || msg.type === 'liveness') {
+					// The server answers liveness probes. Its first echo (sent right
+					// after hello) arms the idle check; later ones are probe answers,
+					// already counted by lastServerMessage above.
+					enableLiveness(msg);
 				}
-				if (msg.type === 'hello-ok') {
-					if (typeof msg.t === 'number' && Number.isFinite(msg.t)) baseEpochMs = msg.t;
-					ingressNoSeq = msg.noSeq === true;
-					receiver?.control(msg);
-					if (msg.ingress === true) onIngressAvailable();
-					if (msg.liveness === true) enableLiveness(msg);
-					return;
-				}
-				if (receiver?.control(msg)) return;
-				if (msg.type === 'ingress-ok') {
-					// Server speaks binary ingress. Announce every bound
-					// destination now; each is confirmed by an `ingress-bound`.
-					// Absorbed here; never reaches the app surface.
-					onIngressAvailable();
-					return;
-				}
-				if (msg.type === 'ingress-refused' && typeof msg.id === 'number') {
-					ingress?.settle(msg.id, false);
-					return;
-				}
-				if (msg.type === 'ingress-bound' && typeof msg.id === 'number') {
-					ingress?.settle(msg.id, true);
-					return;
-				}
-				if (msg.type === 'message-overloaded' && typeof msg.reason === 'string' &&
-					(msg.scope === 'connection' || msg.scope === 'global')) {
-					const overload = { reason: msg.reason, scope: msg.scope };
-					if (Number.isSafeInteger(msg.retryAfterMs) && msg.retryAfterMs > 0) {
-						overload.retryAfterMs = msg.retryAfterMs;
-					}
-					diagnostics?.overload(overload);
-					overloadsStore.set(overload);
-					return;
-				}
+				if (msg.type === 'reconnect') reconnectAdvisory = drainAdvisory(msg) ?? reconnectAdvisory;
 				if (msg.type === 'error' && typeof msg.code === 'string') {
 					// A protocol-level error from the server (currently only
 					// CONTROL_FRAME_TOO_LARGE: a control frame this client sent
@@ -1432,45 +1680,6 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 							size: typeof msg.size === 'number' ? msg.size : null
 						}
 					}));
-					return;
-				}
-				if (msg.type === 'request' && (typeof msg.ref === 'number' || typeof msg.ref === 'string') && typeof msg.event === 'string') {
-					const handler = requestHandler;
-					if (!handler) {
-						warn('no request handler');
-						return;
-					}
-					const ref = msg.ref;
-					// A ref belongs to one socket. Both toJSON and flushing a
-					// pending unsubscribe can synchronously replace that socket.
-					const current = () => isCurrentSocket(sock) && generation === connectionGeneration;
-					const reply = (payload) => {
-						if (!current()) return;
-						let frame = JSON.stringify({ type: 'reply', ref, ...payload });
-						// The server refuses a larger control frame unread, and the request
-						// would wait for its timeout. A character takes up to six bytes.
-						const bytes = utf8ByteLength(frame);
-						if (bytes > 8191) {
-							frame = JSON.stringify({ type: 'reply', ref, error: payload.error?.slice(0, 1300) ?? `The reply has ${bytes} bytes, the limit is 8191` });
-						}
-						if (current()) plane?.flush();
-						if (current()) sock.send(frame);
-					};
-					Promise.resolve()
-						.then(() => handler(msg.event, msg.data))
-						.then(data => reply({ data: data ?? null }))
-						.catch(err => reply({ error: String(err?.message || err) }));
-					return;
-				}
-				if (msg.type === 'reconnect') {
-					reconnectAdvisory = drainAdvisory(msg) ?? reconnectAdvisory;
-					return;
-				}
-				if (msg.type === 'liveness') {
-					// The server answers liveness probes. Its first echo (sent right
-					// after hello) arms the idle check; later ones are probe answers,
-					// already counted by lastServerMessage above.
-					enableLiveness(msg);
 					return;
 				}
 			} catch {
@@ -1512,7 +1721,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 				if (code === REVOCATION_CLOSE_CODE && REVOCATION_TOKEN.test(reason)) {
 					const revocation = { code, reason };
 					diagnostics?.revoked(revocation);
-					revokedStore.set(revocation);
+					link.revoked?.(revocation);
 				}
 				permaClosedStore.set(true);
 				failureStore.set({ kind: 'ws-close', class: 'TERMINAL', code, ...failureDiagnosticText(reason) });
@@ -1698,144 +1907,9 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		}, delay);
 	}
 
-	/**
-	 * Decide how a payload reaches `ws.send`. Strings and JSON-serializable
-	 * objects become text frames via JSON.stringify; `ArrayBuffer` and any
-	 * `ArrayBufferView` (Uint8Array, DataView, etc) pass through unchanged
-	 * so they reach the wire as binary frames. Used by `send`, `sendQueued`,
-	 * and the queue flush so all three paths agree on the contract.
-	 *
-	 * @param {unknown} data
-	 * @returns {string | ArrayBuffer | ArrayBufferView}
-	 */
-	function serializeForSend(data) {
-		if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) {
-			return /** @type {ArrayBuffer | ArrayBufferView} */ (data);
-		}
-		return JSON.stringify(data);
-	}
-
-	/**
-	 * Send a custom message to the server. Dropped if not connected.
-	 *
-	 * Strings and JSON-serializable objects are sent as text frames after
-	 * `JSON.stringify`. `ArrayBuffer` and any `ArrayBufferView` (Uint8Array,
-	 * DataView, etc) are sent as binary frames unchanged.
-	 *
-	 * @param {unknown} data
-	 * @returns {boolean} Whether the current open socket accepted the frame.
-	 */
-	function send(data) {
-		const sock = ws;
-		if (sock && sock.readyState === SOCKET_OPEN) {
-			if (debug) log('send ->', data);
-			const serialized = serializeForSend(data);
-			// A caller's toJSON can pause or close the connection while serializing.
-			if (!isCurrentSocket(sock)) return false;
-			plane?.flush();
-			sock.send(serialized);
-			return true;
-		} else {
-			diagnostics?.dropped(data);
-		}
-		return false;
-	}
-
-	/**
-	 * Send a complete JSON message already encoded as text, without queuing.
-	 * The caller validates and serializes the message; no JSON parsing or
-	 * serialization happens here. A successful send is transport acceptance,
-	 * not an acknowledgement from the server. Transport errors propagate.
-	 *
-	 * @param {string} text
-	 * @returns {boolean} Whether an open socket accepted the text.
-	 */
-	function sendSerialized(text) {
-		if (typeof text !== 'string') throw new TypeError('sendSerialized requires a string');
-		if (!ws || ws.readyState !== SOCKET_OPEN) return false;
-		plane?.flush();
-		ws.send(text);
-		return true;
-	}
-
-	/**
-	 * Send a message, queuing it if not currently connected.
-	 * Queued messages flush automatically on reconnect (FIFO).
-	 *
-	 * Strings and JSON-serializable objects are sent as text frames after
-	 * `JSON.stringify`. `ArrayBuffer` and any `ArrayBufferView` (Uint8Array,
-	 * DataView, etc) are sent as binary frames unchanged. Queued binary
-	 * payloads are kept as-is in the in-memory queue and flushed verbatim
-	 * on reconnect.
-	 *
-	 * @param {unknown} data
-	 */
-	function sendQueued(data) {
-		const msg = serializeForSend(data);
-		if (!flushingSendQueue && !sendQueue.length && ws?.readyState === SOCKET_OPEN) flushSendQueue(ws, msg, true);
-		else {
-			if (debug) log('queued ->', data);
-			sendQueue.push(msg);
-			trimQueue();
-		}
-	}
-
-	function trimQueue() {
-		if (sendQueue.length > MAX_QUEUE_SIZE) {
-			console.warn('[ws] queue full (' + MAX_QUEUE_SIZE + '), dropping oldest message\n  See: https://svti.me/client-queue');
-			sendQueue.shift();
-		}
-	}
-
 	/** @param {WebSocket | StreamSocket} sock */
 	function isCurrentSocket(sock) {
 		return ws === sock && sock.readyState === SOCKET_OPEN;
-	}
-
-	// The first send on an open socket avoids an array round trip. A nested
-	// send during that write waits in the same FIFO as disconnected sends.
-	/**
-	 * @param {WebSocket | StreamSocket} sock
-	 * @param {string | ArrayBuffer | ArrayBufferView} [msg]
-	 */
-	function flushSendQueue(sock, msg, immediate = false) {
-		if (flushingSendQueue || !isCurrentSocket(sock)) return;
-		flushingSendQueue = true;
-		try {
-			try {
-				plane?.flush();
-				if (immediate) sendQueuedFrame(sock, msg, true);
-			} finally {
-				// A send can enqueue another message before throwing.
-				while (sendQueue.length && ws?.readyState === SOCKET_OPEN) {
-					const next = sendQueue.shift();
-					if (next !== undefined) sendQueuedFrame(ws, next);
-				}
-			}
-		} finally {
-			flushingSendQueue = false;
-		}
-	}
-
-	/**
-	 * @param {WebSocket | StreamSocket} sock
-	 * @param {string | ArrayBuffer | ArrayBufferView | undefined} msg
-	 */
-	function sendQueuedFrame(sock, msg, immediate = false) {
-		if (debug) log('flush ->', msg);
-		if (isCurrentSocket(sock)) {
-			try {
-				if (sock.send(msg) !== false || ('recordRejected' in sock && sock.recordRejected)) return;
-			} catch (error) {
-				if (immediate && isCurrentSocket(sock)) throw error;
-			}
-		}
-		// A transport can refuse a frame as it disconnects. Retry only
-		// that unsent frame, ahead of any sends from close callbacks.
-		if (!isCurrentSocket(sock)) {
-			sendQueue.unshift(msg);
-			trimQueue();
-		}
 	}
 
 	/** @type {Array<() => void>} */
@@ -1843,7 +1917,8 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	let lastBeforeUnloadMono = -Infinity;
 
 	function log(m, ...a) { if (debug) console.log('[ws] ' + m, ...a); }
-	function warn(m, ...a) { if (debug) console.warn('[ws] ' + m, ...a); }
+	/** @param {any} msg */
+	function hear(msg) { for (const listen of link.heard) listen(msg, ws); }
 
 	/** When the console may name a topic again. */
 	const oversizedNamed = new Map();
@@ -1853,7 +1928,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 			oversizedNamed.set(topic, at + 60000);
 			console.warn(`[ws] dropped a message of ${bytes} bytes (limit ${MESSAGE_LIMIT}), topic:`, topic);
 		}
-		oversizedStore.set({ topic, event, bytes, limit: MESSAGE_LIMIT });
+		link.oversized?.({ topic, event, bytes, limit: MESSAGE_LIMIT });
 	}
 
 	function paused() {
@@ -1871,15 +1946,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 			frames.lease = null;
 		}
 		plane?.reset();
-		serverMaxPayloadLength = null;
-		serverCaps = null;
-		baseEpochMs = null;
-	}
-
-	function onIngressAvailable() {
-		ingressOkSeen = true;
-		ingress?.available();
-		diagnostics?.ingress();
+		link.facts = {};
 	}
 
 	function enableLiveness(msg) {
@@ -1888,7 +1955,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 			livenessIdleMs = LIVENESS_IDLE_MS + randomFloat() * LIVENESS_SPREAD_MS;
 			armLiveness(livenessIdleMs);
 		}
-		if (clockSync !== null) clockSync.onLiveness(msg);
+		link.clock?.onLiveness(msg);
 	}
 
 	/** @param {EventTarget} target @param {string} type @param {EventListener} fn */
@@ -1979,7 +2046,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		probeLateGraceUsed = false;
 		probeSentMono = 0;
 		livenessSupported = false;
-		if (clockSync !== null) clockSync.onClose();
+		link.clock?.onClose();
 	}
 
 	/** @param {number} delay */
@@ -2250,11 +2317,6 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		activityTimer = setIntervalTimer(activityTick, ACTIVITY_INTERVAL_MS);
 	}
 
-	function onRequest(handler) {
-		requestHandler = typeof handler === 'function' ? handler : null;
-		return () => { if (requestHandler === handler) requestHandler = null; };
-	}
-
 	// Re-advertise capabilities on an already-open socket. Called by
 	// registerWireCodec when a binary plugin is imported after connect so its
 	// capability still reaches the server (the common case - import before
@@ -2277,10 +2339,6 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 
 	const connection = {
 		status: { subscribe: statusStore.subscribe },
-		denials: { subscribe: denialsStore.subscribe },
-		overloads: { subscribe: overloadsStore.subscribe },
-		oversized: { subscribe: oversizedStore.subscribe },
-		revoked: { subscribe: revokedStore.subscribe },
 		failure: { subscribe: failureStore.subscribe },
 		_permaClosed: { subscribe: permaClosedStore.subscribe },
 		_hasUrl: hasExplicitTarget,
@@ -2288,29 +2346,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		_start: doConnect,
 		// Whether close({ leave: true }) ended this connection.
 		_leaving: false,
-		send,
-		sendSerialized,
-		sendQueued,
-		// Bytes the browser has accepted via `ws.send` but not yet flushed
-		// to the OS socket buffer. Mirrors the native WebSocket property.
-		// Returns 0 when the underlying socket does not exist (pre-connect
-		// or post-close). Use this for client-side paced sending: after
-		// each chunk, check `conn.bufferedAmount` against a high-water
-		// mark and back off until it drops below a low-water mark.
-		get bufferedAmount() { return ws?.bufferedAmount ?? 0; },
-		get maxPayloadLength() { return serverMaxPayloadLength; },
-		get serverCaps() { return serverCaps; },
-		get baseEpochMs() { return baseEpochMs; },
-		onRequest,
 		_resendHello: resendHello,
-		// Attach binary ingress only when a consumer asks for its first binding.
-		_ingress(factory) {
-			return ingress ??= factory(() => ws, debug, ingressOkSeen, () => ingressNoSeq, () => plane?.flush());
-		},
-		// Attach demand-driven clock sync only when a consumer (e.g. smooth) subscribes.
-		_clockSync(factory) {
-			return clockSync ??= factory(() => ws, () => livenessSupported);
-		},
 		// An auxiliary WebSocket can reuse only this connection's static URL.
 		// Resolver grants belong to the main connection.
 		_url() { return urlResolver ? null : getUrl(); },
@@ -2318,6 +2354,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		resumeOnline,
 		close
 	};
+	for (const build of parts) build(connection, link);
 	if (topicPlaneFactory !== null) attachPlane(topicPlaneFactory);
 	return connection;
 }

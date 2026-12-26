@@ -1,5 +1,5 @@
 import {
-	singleton, singletonCreatedBy, singletonClosed, ensureTransportConnection
+	singleton, singletonCreatedBy, singletonClosed, ensureTransportConnection, withCore
 } from './client-connection.js';
 import { createAuthPreflight, createUrlResolver, validateConnectOptions } from './client-connect-options.js';
 
@@ -37,7 +37,7 @@ export function connectStreamCore(options, openSocket, helloCaps, prepare) {
 	const createsConnection = !singleton || singletonClosed;
 	const resolver = createsConnection && options.resolveUrl ? createUrlResolver(options.resolveUrl) : null;
 	const preflight = createsConnection ? createAuthPreflight(options) : null;
-	return ensureTransportConnection(options, resolver, preflight, retryInternalError, openTrackedSocket, helloCaps, (connection) => {
+	return withCore(ensureTransportConnection(options, resolver, preflight, retryInternalError, openTrackedSocket, helloCaps, (connection) => {
 		prepare(connection, () => socket);
-	});
+	}));
 }

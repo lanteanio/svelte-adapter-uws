@@ -1,4 +1,4 @@
-import { ensureConnection, setReservedDispatch } from './client-connection.js';
+import { ensureConnection, setReservedDispatch, withCore } from './client-connection.js';
 import { containSubscriber } from './client-store.js';
 
 export { sessionGeneration } from './client-connection.js';
@@ -12,7 +12,7 @@ export { connectCore } from './client-connect-options.js';
  * @returns {import('./client.js').WSCoreConnection}
  */
 export function getCoreConnection() {
-	return ensureConnection();
+	return withCore(ensureConnection());
 }
 
 /** @type {Map<string, Set<(event: any) => void>>} */
