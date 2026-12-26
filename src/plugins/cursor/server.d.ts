@@ -198,18 +198,19 @@ export interface CursorOptions<UserData = unknown, UserInfo = unknown> {
 	 * space (the board's); mapping screen coordinates into board space is the
 	 * app's responsibility.
 	 */
-	position?: (data: unknown) => { x: number; y: number } | null;
+	position?: (data: unknown) => { x: number; y: number; z?: number; yaw?: number; pitch?: number } | null | undefined;
 
 	/**
 	 * Jitter filter (opt-in). Drop a cursor move at ingest when it has not moved
-	 * at least this far (Chebyshev distance, in the units `position` returns) from
+	 * at least this far (Chebyshev distance in `x`, `y` and `z`, in the units
+	 * `position` returns) or turned at least 0.01 radians (`yaw` or `pitch`) from
 	 * the last broadcast position, so sub-threshold wobble around a point is never
 	 * fanned out. When movement then stops, the final resting position is delivered
 	 * once: `throttle` ms (at least one frame of 60 Hz) after a real move, and after
 	 * a longer trembling when it has been quiet for 100 ms, or twice `throttle` if
 	 * that is more. It is sent even if it is within `minMove` of the last broadcast -
 	 * so a still cursor is never left stranded at a stale point (an exact repeat
-	 * stays dropped: nothing is sent when the rest position is unchanged).
+	 * stays dropped: nothing is sent when the data is unchanged).
 	 * A dropped move is still kept as the latest value, so `list()` / `snapshot()`
 	 * see the true current position. `0` (default) disables it.
 	 *

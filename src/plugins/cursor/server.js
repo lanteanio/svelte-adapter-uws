@@ -84,6 +84,12 @@ const DEFAULT_MAX_MOVERS = 64;
 /** A viewer gets the positions it missed at most this often, in ms. */
 const OWED_MS = 100;
 
+/** Radians of yaw or pitch that the jitter filter lets through as a move. */
+const MIN_TURN = 0.01;
+
+/** Whether two coordinates, absent ones included, differ by at least `by`. */
+const apart = (a, b, by) => a !== b && !(Math.abs(a - b) < by);
+
 /** Warn once per process about a maxMovers that topicThrottle: 0 makes inert. */
 let maxMoversInertWarned = false;
 const CURSOR_NESTED_OPTION_KEYS = {
@@ -405,8 +411,9 @@ export function createCursor(options = {}) {
 	const viewportPadding = vp.padding ?? 256;
 	const viewportCell = vp.cell ?? 256;
 
-	// Read {x, y} out of the app's cursor `data` for culling. The default reads
-	// finite `data.x` / `data.y`; an app whose payload nests coordinates
+	// Read {x, y} out of the app's cursor `data` for culling and the jitter filter,
+	// which also reads z, yaw and pitch from it. The default takes `data` itself when
+	// `data.x` / `data.y` are finite; an app whose payload nests coordinates
 	// elsewhere overrides it. Returning null (or throwing) opts a single frame
 	// out of culling - it is delivered to every subscriber - so a coordinate-less
 	// or malformed frame is never silently culled to nothing.
@@ -415,7 +422,7 @@ export function createCursor(options = {}) {
 		: (data) =>
 				data && typeof data.x === 'number' && typeof data.y === 'number'
 					&& Number.isFinite(data.x) && Number.isFinite(data.y)
-					? { x: data.x, y: data.y }
+					? data
 					: null;
 
 	// Extract a finite {x, y} for the jitter filter. Mirrors the finiteness guard
@@ -431,19 +438,20 @@ export function createCursor(options = {}) {
 			containRejection(p, 'cursor position');
 			p = null;
 		}
-		return p;
+		return p || null;
 	};
 
 	// Jitter filter (opt-in). Drop a cursor move at ingest when it has not moved at
-	// least `minMove` (Chebyshev distance) from the LAST BROADCAST position, so a
+	// least `minMove` (Chebyshev distance in x, y and z) or turned at least MIN_TURN
+	// (yaw and pitch) from the LAST BROADCAST position, so a
 	// burst of sub-threshold wobble around a point is never fanned out. The distance
 	// is in the units `position` returns and is measured against what the subscriber
 	// last actually saw (not the last stored value), so a slow drift still delivers
 	// every `minMove` units. When movement then stops, a debounced settle delivers
 	// the final resting position once - even if it is within `minMove` of the last
 	// broadcast - so a still cursor is never left stranded at a stale point; an exact
-	// repeat stays dropped because the settle sends nothing when the rest position
-	// equals the last broadcast. 0 (default) disables it. For integer-pixel cursor
+	// repeat stays dropped because the settle sends nothing when the data equals
+	// the last broadcast. 0 (default) disables it. For integer-pixel cursor
 	// data, `minMove: 1` drops exact-repeat frames at no visual cost; raise to 2-4 to
 	// suppress sub-pixel wobble from high-DPI input. Off by default for parity with
 	// viewport culling and backpressure and because the right threshold depends on the
@@ -594,7 +602,7 @@ export function createCursor(options = {}) {
 	 * and the post-disconnect cleanup. Capped at `maxTopics` - oldest
 	 * insertion-order topic evicted on new insert at cap. Each evicted
 	 * topic's pending throttle and coalesce timers are cleared first.
-	 * @type {Map<string, Map<string, { user: any, data: any, lastBroadcast: number, timer: any, memberships: Set<string>, lastSentPos?: { x: number, y: number }, unplaced: boolean, settled: boolean, settleTimer?: any, out: { feed: any, seq: number, data: any, x: number, y: number } | null }>>}
+	 * @type {Map<string, Map<string, { user: any, data: any, lastBroadcast: number, timer: any, memberships: Set<string>, lastSentPos?: { x: number, y: number, z: any, yaw: any, pitch: any, json: string }, json: string | undefined, unplaced: boolean, settled: boolean, settleTimer?: any, out: { feed: any, seq: number, data: any, x: number, y: number } | null }>>}
 	 */
 	const topics = new Map();
 
@@ -608,7 +616,7 @@ export function createCursor(options = {}) {
 	 * @param {string} topic
 	 * @param {string} key
 	 * @param {any} platform
-	 * @param {{ x: number, y: number } | null} pos - null leaves the record alone
+	 * @param {any} pos - what finitePosition returned, null leaves the record alone
 	 */
 	function broadcastPosition(entry, topic, key, platform, pos) {
 		const unplaced = entry.unplaced;
@@ -616,7 +624,7 @@ export function createCursor(options = {}) {
 		if (pos === null) { broadcast(topic, key, entry.data, platform); return; }
 		const before = entry.lastSentPos;
 		// Copied, a custom position() may reuse its object.
-		const sent = { x: pos.x, y: pos.y };
+		const sent = { x: pos.x, y: pos.y, z: pos.z, yaw: pos.yaw, pitch: pos.pitch, json: entry.json };
 		entry.lastSentPos = sent;
 		try { broadcast(topic, key, entry.data, platform); }
 		catch (error) {
@@ -635,7 +643,7 @@ export function createCursor(options = {}) {
 		e.settled = true;
 		try {
 			const p = finitePosition(e.data);
-			if (p && (e.unplaced || !e.lastSentPos || p.x !== e.lastSentPos.x || p.y !== e.lastSentPos.y)) {
+			if (p && (e.unplaced || !e.lastSentPos || e.json !== e.lastSentPos.json)) {
 				e.lastBroadcast = monotonicNow();
 				broadcastPosition(e, meta.topic, meta.key, meta.platform, p);
 			}
@@ -1685,10 +1693,12 @@ export function createCursor(options = {}) {
 			// cursor moves are small ({x, y}-shaped, ~30 bytes) so the
 			// 256/8192 caps are never reached in practice.
 			if (typeof topic !== 'string' || topic.length === 0 || topic.length > maxTopicLength) return;
+			let json;
 			if (data !== undefined && data !== null) {
 				let dataBytes;
 				try {
-					dataBytes = Buffer.byteLength(JSON.stringify(data));
+					json = JSON.stringify(data);
+					dataBytes = Buffer.byteLength(json);
 				} catch {
 					return;
 				}
@@ -1744,7 +1754,7 @@ export function createCursor(options = {}) {
 
 				const feed = feeds.get(topic);
 				entry = {
-					topic, user: state.user, data, lastBroadcast: 0, timer: null, memberships: state.topics, unplaced: false, settled: false,
+					topic, user: state.user, data, lastBroadcast: 0, timer: null, memberships: state.topics, json: undefined, unplaced: false, settled: false,
 					// Number 0: nobody has it on screen yet.
 					out: feed ? { feed, seq: 0, data: undefined, x: NaN, y: NaN } : null
 				};
@@ -1764,10 +1774,13 @@ export function createCursor(options = {}) {
 			// (no usable coordinate) always passes through.
 			let pos = null;
 			if (minMove > 0) {
+				entry.json = json;
 				pos = finitePosition(data);
 				if (
 					pos && entry.lastSentPos &&
-					Math.max(Math.abs(pos.x - entry.lastSentPos.x), Math.abs(pos.y - entry.lastSentPos.y)) < minMove
+					!apart(pos.x, entry.lastSentPos.x, minMove) && !apart(pos.y, entry.lastSentPos.y, minMove) &&
+					!apart(pos.z, entry.lastSentPos.z, minMove) &&
+					!apart(pos.yaw, entry.lastSentPos.yaw, MIN_TURN) && !apart(pos.pitch, entry.lastSentPos.pitch, MIN_TURN)
 				) {
 					entry.data = data; // keep latest for a real move later + snapshot
 					jitterDropped++;
@@ -1775,7 +1788,7 @@ export function createCursor(options = {}) {
 					// each drop refreshes the shared queue entry in place). Skipped
 					// while a trailing throttle broadcast is pending - that already
 					// sends the latest entry.data at the window end. On fire, send
-					// only if the rest position differs from the last broadcast or
+					// only if the data differs from the last broadcast or
 					// that one had no position, so
 					// an exact repeat (minMove: 1) stays dropped.
 					if (!entry.timer) {

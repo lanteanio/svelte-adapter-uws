@@ -1132,6 +1132,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   where it rests goes out after 100 ms of quiet, or twice `throttle` if that is more.
 - With `minMove`, a cursor that returns to the same position after a frame without
   coordinates is sent again once it rests. Observers used to keep the old frame.
+- `minMove` also counts `z`, and a change of `yaw` or `pitch` by 0.01 radians. A
+  pointer that moved only in depth, only turned or changed another field stayed
+  as it was for everybody else.
+- With `minMove`, a cursor frame for which `position()` returns `undefined` goes
+  to everybody, as with `null`. It used to close the sender's connection.
 - One user whose presence `select` returned a BigInt or a cycle no longer blocks
   everybody else's joins, diffs and heartbeats. Only [that join is refused](./docs/plugins.md#presence),
   with a `TypeError` that names the field.
