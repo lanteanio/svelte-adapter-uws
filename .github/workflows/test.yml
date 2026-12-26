@@ -111,7 +111,8 @@ jobs:
           - os: windows-latest
             node: '.nvmrc'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    # Windows needs about twice as long as Linux and grows with every test file.
+    timeout-minutes: 60
     steps:
       # Actions are pinned to a commit, never a tag: `@v4` re-resolves on every
       # run, so a moved tag changes the code that checks this tree out and runs
