@@ -177,6 +177,10 @@
 			"types": "./src/plugins/crdt/channel.d.ts",
 			"default": "./src/plugins/crdt/channel.js"
 		},
+		"./plugins/crdt/sync": {
+			"types": "./src/plugins/crdt/sync.d.ts",
+			"default": "./src/plugins/crdt/sync.js"
+		},
 		"./plugins/smooth": {
 			"types": "./src/plugins/smooth/server.d.ts",
 			"default": "./src/plugins/smooth/server.js"

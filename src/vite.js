@@ -1586,7 +1586,7 @@ export default function uws(options = {}) {
 	function flushCoalescedV(wrapped, callerEntry, callerKey) {
 		const pending = coalescedV.get(wrapped);
 		if (pending === undefined) return;
-		pending.awaitingDrain = false;
+		pending.startFlush();
 		if (pending.size === 0) return;
 		let aborted = false;
 		let pressured = false;
@@ -2242,7 +2242,7 @@ export default function uws(options = {}) {
 					coalescedV.set(ws, pending);
 				}
 				if (pending.size >= MAX_COALESCED_KEYS_PER_CONNECTION && !pending.has(key)) {
-					pending.delete(pending.keys().next().value);
+					pending.dropOldest();
 					skippedEvents.lost(ws, ws.getUserData());
 				}
 				const entry = { topic, event, data, prefix };

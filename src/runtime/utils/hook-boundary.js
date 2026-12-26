@@ -2,6 +2,7 @@ import { isArrayBuffer } from 'node:util/types';
 import { recordTraceException, traceOperation, tracingEnabled } from '../tracing.js';
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { openUserData } from './socket-receiver.js';
+import { WS_PLATFORM } from './ws-symbols.js';
 import { ADAPTER_ERROR_IDS, adapterErrorDefinition } from '../error-registry.js';
 
 export const knownWsExports = new Set([
@@ -19,12 +20,28 @@ const CLOSE_HOOK = adapterErrorDefinition(ADAPTER_ERROR_IDS.CLOSE_HOOK);
 /**
  * The adapter keeps what it knows about a connection on the socket's user data,
  * and uWS hands out one object for both. A hook that froze it has to learn that
- * now: later writes would fail in the middle of somebody else's publish.
+ * now: the connection takes no lease, no binary frames and no requests any more.
+ * Sealed data is fine, every slot is there since open.
  * @param {any} ws
  */
 function requireWritableUserData(ws) {
-	if (Object.isExtensible(openUserData(ws) ?? ws.getUserData?.() ?? ws)) return;
-	throw new TypeError('The hook froze, sealed or prevented extensions of ws.getUserData(). The adapter needs it writable; freeze a value inside it instead.');
+	// This runs behind every message, so it writes to the slot instead of asking.
+	const platform = ws[WS_PLATFORM];
+	if (platform !== undefined) {
+		try { ws[WS_PLATFORM] = platform; return; }
+		catch { /* frozen */ }
+	}
+	// The user data of a dev server's socket is another object. That of a closed
+	// connection does not matter any more.
+	const user = openUserData(ws);
+	if (user === null || !Object.isFrozen(user ?? ws.getUserData?.() ?? ws)) return;
+	throw new TypeError('The hook froze ws.getUserData(). The adapter needs it writable; freeze a value inside it instead.');
+}
+
+/** The same once an async hook has settled. */
+function requireWritableAfter(ws, failed) {
+	try { requireWritableUserData(ws); }
+	catch (err) { failed(err); }
 }
 
 function handleMessageHookError(ws, err, span) {
@@ -43,10 +60,11 @@ function handleMessageHookError(ws, err, span) {
 
 function containMessageHookThenable(ws, result, then) {
 	const onRejected = (err) => { handleMessageHookError(ws, err, null); };
+	const onFulfilled = () => { requireWritableAfter(ws, onRejected); };
 	if (then === Promise.prototype.then) {
 		try {
 			if (result.constructor === Promise) {
-				return Promise.prototype.then.call(result, ignoreFulfilled, onRejected);
+				return Promise.prototype.then.call(result, onFulfilled, onRejected);
 			}
 		} catch (error) {
 			handleMessageHookError(ws, error, null);
@@ -55,14 +73,13 @@ function containMessageHookThenable(ws, result, then) {
 	}
 	return new Promise((resolve, reject) => {
 		then.call(result, resolve, reject);
-	}).then(ignoreFulfilled, onRejected);
+	}).then(onFulfilled, onRejected);
 }
 
 async function invokeMessageHook(hook, ws, context, span) {
 	try {
-		const result = hook(ws, context);
+		await hook(ws, context);
 		requireWritableUserData(ws);
-		await result;
 	} catch (err) {
 		handleMessageHookError(ws, err, span);
 	}
@@ -90,13 +107,13 @@ export function runMessageHook(hook, ws, context) {
 	if (!tracingEnabled) {
 		try {
 			const result = hook(ws, context);
-			requireWritableUserData(ws);
 			if (result !== null && (typeof result === 'object' || typeof result === 'function')) {
 				const then = /** @type {any} */ (result).then;
 				if (typeof then === 'function') {
 					return containMessageHookThenable(ws, result, then);
 				}
 			}
+			requireWritableUserData(ws);
 			return;
 		} catch (err) {
 			handleMessageHookError(ws, err, null);
@@ -251,10 +268,11 @@ export function copyTransientArrayBuffer(value) {
 function invokeLifecycleHook(handlers, hook, ws, context, report, closeReason) {
 	try {
 		const result = typeof hook === 'function' ? hook.call(handlers, ws, context) : hook(ws, context);
-		if (closeReason !== null) requireWritableUserData(ws);
 		if (result != null && typeof result.then === 'function') {
-			return result.then(ignoreFulfilled, (err) => lifecycleHookFailed(ws, report, closeReason, err));
+			const failed = (err) => lifecycleHookFailed(ws, report, closeReason, err);
+			return result.then(closeReason === null ? ignoreFulfilled : () => requireWritableAfter(ws, failed), failed);
 		}
+		if (closeReason !== null) requireWritableUserData(ws);
 	} catch (err) {
 		lifecycleHookFailed(ws, report, closeReason, err);
 	}

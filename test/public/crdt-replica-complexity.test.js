@@ -81,8 +81,7 @@ describe('CRDT authority root lookups and document size checks', () => {
 			expect(admit(direct)).toEqual({ roots: 0, encodes: 0 });
 			expect(admit(parked)).toEqual({ roots: 0, encodes: 0 });
 			expect(admit(parked, 'DUPLICATE')).toEqual({ roots: 0, encodes: 0 });
-			// The authority walks the roots before and after an encode.
-			expect(admit(fill)).toEqual({ roots: 2 * 2 * count, encodes: 2 });
+			expect(admit(fill)).toEqual({ roots: 0, encodes: 0 });
 		} finally {
 			auth.destroy();
 			seed.destroy();

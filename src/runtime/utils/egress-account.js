@@ -42,6 +42,7 @@
 import { monotonicNow } from '../runtime.js';
 import { isValidAttributionId } from './attribution.js';
 import { detachName } from './topic.js';
+import { isSocketClosed } from './socket-receiver.js';
 
 export const EGRESS_DEFAULT_WINDOW_MS = 1000;
 
@@ -784,6 +785,8 @@ export function envelopeWireBytes(envelope, recipients, exact) {
  * @returns {boolean}
  */
 export function excludedRecipient(ws, topic) {
+	// Asking a socket that is not there, or gone, costs a throw on every publish.
+	if (ws === null || ws === undefined || isSocketClosed(ws)) return false;
 	try { return ws.isSubscribed(topic); } catch { return false; }
 }
 

@@ -1065,10 +1065,6 @@ function checkUrlWithMode(url, options, mode) {
 	if (classified && 'reason' in classified) {
 		return { safe: false, reason: /** @type {any} */ (classified.reason) };
 	}
-	// The range check ran without the declaration and found nothing. With a
-	// declaration that cannot be read, that is no answer.
-	if (nat64 === INVALID_NAT64_PREFIX) return { safe: false, reason: INVALID_NAT64_PREFIX };
-
 	// Reject embedded userinfo (`user:pass@host`, `@host`, `:@host`, and
 	// backslash-userinfo `example.com\@127.0.0.1`) in strict and allowlist
 	// modes: credentials and `@` authority differentials are SSRF vectors.
@@ -1094,6 +1090,11 @@ function checkUrlWithMode(url, options, mode) {
 		});
 		if (!allowed) return { safe: false, reason: 'not-allowlisted' };
 	}
+
+	// The range check ran without the declaration and found nothing. With a
+	// declaration that cannot be read, that is no answer. This comes last, so
+	// a URL that is refused in any case keeps its own reason.
+	if (nat64 === INVALID_NAT64_PREFIX) return { safe: false, reason: INVALID_NAT64_PREFIX };
 
 	return { safe: true };
 }

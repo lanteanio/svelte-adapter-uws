@@ -425,7 +425,8 @@ describe('sync lifecycle', () => {
 		ch.destroy();
 	});
 
-	it('heals pending and degraded state on refocus but skips a healthy exchange', async () => {
+	/** A page that a test hides with `emit(true)` and shows with `emit(false)`. */
+	function mockPage() {
 		const listeners = new Map();
 		let hidden = false;
 		const previousDocument = globalThis.document;
@@ -437,10 +438,123 @@ describe('sync lifecycle', () => {
 			},
 			removeEventListener(type, fn) { listeners.get(type)?.delete(fn); }
 		});
-		const emit = next => {
-			hidden = next;
-			for (const fn of [...(listeners.get('visibilitychange') || [])]) fn();
+		return {
+			emit(next) {
+				hidden = next;
+				for (const fn of [...(listeners.get('visibilitychange') || [])]) fn();
+			},
+			restore() {
+				if (previousDocument === undefined) delete globalThis.document;
+				else globalThis.document = previousDocument;
+			}
 		};
+	}
+
+	it('sends the parts of a large upload while the page is hidden', async () => {
+		const page = mockPage();
+		clientModule.connect().close();
+		await flush(2);
+		clientModule.connect();
+		const s = makeServer();
+		const { sync } = s.transport, synced = [];
+		s.transport.sync = async (sv) => {
+			// Hidden from the second part on.
+			if (s.uploads.length === 2) page.emit(true);
+			synced.push(ch.synced);
+			return { ...await sync(sv), maxUpdateBytes: 1000 };
+		};
+		const ch = createCrdtChannel({ transport: s.transport, reconcileIntervalMs: 0 });
+		try {
+			for (let i = 0; i < 20; i++) ch.text('t').insert(0, String(i % 10).repeat(500));
+			await vi.waitFor(() => expect(ch.synced).toBe(true));
+			expect(synced).not.toContain(true);
+			expect(s.uploads).toHaveLength(20);
+			expect(s.doc.getText('t').toString()).toBe(ch.text('t').toString());
+			ch.text('t').insert(0, 'hidden');
+			expect(s.uploads).toHaveLength(21);
+			page.emit(false);
+			await flush();
+			expect(s.syncs).toHaveLength(20);
+		} finally {
+			ch.destroy();
+			page.restore();
+		}
+	});
+
+	it('sends a part again that got lost while the page is hidden', async () => {
+		const page = mockPage();
+		clientModule.connect().close();
+		await flush(2);
+		clientModule.connect();
+		const s = makeServer();
+		const { sync, sendUpdate } = s.transport;
+		let sent = 0;
+		s.transport.sync = async (sv) => ({ ...await sync(sv), maxUpdateBytes: 1000 });
+		s.transport.sendUpdate = (bytes) => {
+			if (++sent === 2) page.emit(true);
+			if (sent !== 3) sendUpdate(bytes);
+		};
+		const ch = createCrdtChannel({ transport: s.transport, reconcileIntervalMs: 0 });
+		try {
+			for (let i = 0; i < 6; i++) ch.text('t').insert(0, String(i).repeat(500));
+			await vi.waitFor(() => expect(ch.synced).toBe(true), 3000);
+			expect(sent).toBe(7);
+			expect(s.doc.getText('t').toString()).toBe(ch.text('t').toString());
+		} finally {
+			ch.destroy();
+			page.restore();
+		}
+	});
+
+	it('sends no part twice on a line so slow that the questions behind it time out', async () => {
+		const s = makeServer();
+		const { sync, sendUpdate } = s.transport;
+		const after = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+		let line = Promise.resolve(), timeouts = 0;
+		s.transport.sendUpdate = (bytes) => { line = line.then(() => after(1500)).then(() => sendUpdate(bytes)); };
+		s.transport.sync = (sv) => Promise.race([
+			line.then(() => sync(sv)).then((reply) => ({ ...reply, maxUpdateBytes: 1000 })),
+			after(200).then(() => { timeouts++; throw new Error('timeout'); })
+		]);
+		const ch = createCrdtChannel({ transport: s.transport, reconcileIntervalMs: 0 });
+		for (let i = 0; i < 3; i++) ch.text('t').insert(0, String(i).repeat(600));
+		await vi.waitFor(() => expect(s.doc.getText('t').toString()).toBe(ch.text('t').toString()), 9000);
+		expect(s.uploads).toHaveLength(3);
+		expect(timeouts).toBeGreaterThan(3);
+		ch.destroy();
+	}, 12_000);
+
+	it('reads the deletes of an answer once, however many edits wait for it', async () => {
+		const reads = [];
+		for (const count of [1, 100]) {
+			const s = makeServer();
+			const { sync } = s.transport;
+			s.doc.getText('t').insert(0, 'ab'.repeat(500));
+			s.doc.transact(() => { for (let i = 400; i > 0; i--) s.doc.getText('t').delete(i * 2 - 1, 1); });
+			let read = 0;
+			s.transport.sync = async (sv) => {
+				const reply = await sync(sv), diff = Uint8Array.from(reply.diff), { length } = diff;
+				// Yjs asks for the length with every number it reads.
+				Object.defineProperty(diff, 'length', { get() { read++; return length; } });
+				return { ...reply, diff, maxUpdateBytes: 262144 };
+			};
+			const ch = createCrdtChannel({ transport: s.transport, reconcileIntervalMs: 0 });
+			await vi.waitFor(() => expect(ch.synced).toBe(true));
+			clientModule.connect().close();
+			for (let i = 0; i < count; i++) ch.text('t').delete(ch.text('t').length - 1, 1);
+			read = 0;
+			clientModule.connect();
+			await vi.waitFor(() => expect(ch.synced).toBe(true));
+			expect(s.doc.getText('t').toString()).toBe(ch.text('t').toString());
+			reads.push(read);
+			ch.destroy();
+		}
+		expect(reads[0]).toBeGreaterThan(400);
+		expect(reads[1]).toBeLessThan(reads[0] * 2);
+	});
+
+	it('heals pending and degraded state on refocus but skips a healthy exchange', async () => {
+		const { emit, restore } = mockPage();
 		clientModule.connect().close();
 		await flush(2);
 		clientModule.connect();
@@ -507,8 +621,7 @@ describe('sync lifecycle', () => {
 			}
 		} finally {
 			ch.destroy();
-			if (previousDocument === undefined) delete globalThis.document;
-			else globalThis.document = previousDocument;
+			restore();
 		}
 	});
 

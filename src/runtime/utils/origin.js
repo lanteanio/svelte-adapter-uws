@@ -76,6 +76,12 @@ export function canonicalizeAllowedOrigins(allowedOrigins) {
 }
 
 /**
+ * The canonical form of each allowlist, so that a check parses no entry.
+ * @type {WeakMap<string[], string[]>}
+ */
+const canonicalLists = new WeakMap();
+
+/**
  * Decide whether a WebSocket upgrade request's Origin should be accepted
  * under the configured policy.
  *
@@ -93,7 +99,8 @@ export function canonicalizeAllowedOrigins(allowedOrigins) {
  * Returns `false` otherwise. Malformed Origin headers (URL parse failure)
  * are rejected.
  *
- * Pure with respect to inputs - no I/O, no globals, no module state. The
+ * Pure with respect to inputs - no I/O, no globals. A list of origins is
+ * canonicalized at its first check, so do not change it afterwards. The
  * env-driven header-name overrides and TLS state are passed via `ctx` so
  * the function is unit-testable and benchable.
  *
@@ -106,25 +113,13 @@ export function isOriginAllowed(reqOrigin, headers, ctx) {
 	if (ctx.allowedOrigins === '*') return true;
 	if (!reqOrigin) return ctx.hasUpgradeHook;
 	if (ctx.allowedOrigins === 'same-origin') {
+		// A configured ORIGIN env is the authoritative pin (the deployment's
+		// canonical public origin): compare against it and never against the
+		// Host header, which a non-browser client controls. The pin is a
+		// serialized origin already, so only the exact serialized header equals
+		// it and nothing has to be parsed.
+		if (ctx.pinnedOrigin) return reqOrigin === ctx.pinnedOrigin && reqOrigin.startsWith('http');
 		try {
-			const parsed = new URL(reqOrigin);
-			// Require an exact serialized http(s) origin: reject non-http(s)
-			// schemes such as `blob:https://...` or `file://` as well as values
-			// carrying userinfo, trailing slashes, paths, queries, fragments,
-			// whitespace, or redundant default ports.
-			if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.origin !== reqOrigin) {
-				return false;
-			}
-			// A configured ORIGIN env is the authoritative pin (the deployment's
-			// canonical public origin): compare against it and never against the
-			// Host header, which a non-browser client controls. Both sides are
-			// URL-normalized (url.origin = scheme://host:port, default port
-			// omitted) so the comparison is exact.
-			if (ctx.pinnedOrigin) {
-				const pinned = new URL(ctx.pinnedOrigin);
-				if (pinned.protocol !== 'http:' && pinned.protocol !== 'https:') return false;
-				return parsed.origin === pinned.origin;
-			}
 			const trustProxyHeaders = ctx.directPeerTrusted !== false;
 			const requestHost = (trustProxyHeaders && ctx.hostHeader && headers[ctx.hostHeader]) || headers['host'];
 			// A value that is not an authority names no host to be the same
@@ -146,16 +141,21 @@ export function isOriginAllowed(reqOrigin, headers, ctx) {
 			// 'example.com:8080'.
 			const defaultPort = requestScheme === 'https' ? ':443' : ':80';
 			if (expectedHost.endsWith(defaultPort)) expectedHost = expectedHost.slice(0, -defaultPort.length);
-			return parsed.host === expectedHost && parsed.protocol === requestScheme + ':';
+			// Compared as text first, so a foreign origin is not parsed. What is
+			// equal must still be a serialized origin: no userinfo, trailing
+			// slash, path, query, fragment, whitespace or redundant default port.
+			return reqOrigin === requestScheme + '://' + expectedHost && new URL(reqOrigin).origin === reqOrigin;
 		} catch {
 			return false;
 		}
 	}
 	if (Array.isArray(ctx.allowedOrigins)) {
-		for (let i = 0; i < ctx.allowedOrigins.length; i++) {
-			if (canonicalizeOriginEntry(ctx.allowedOrigins[i]) === reqOrigin) return true;
+		let list = canonicalLists.get(ctx.allowedOrigins);
+		if (list === undefined) {
+			list = canonicalizeAllowedOrigins(ctx.allowedOrigins);
+			canonicalLists.set(ctx.allowedOrigins, list);
 		}
-		return false;
+		return list.includes(reqOrigin);
 	}
 	return false;
 }

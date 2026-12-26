@@ -200,14 +200,17 @@ export interface CrdtAuthorityOptions {
 	 * Maximum retained + pending byte size per topic (`encodeStateAsUpdate`
 	 * length plus retained `pendingStructs` and `pendingDs` bytes). Enforced
 	 * atomically on client updates, cluster sync/relay updates, persistence
-	 * loads, and diff outputs without partially mutating the live replica.
+	 * loads, and diff outputs without partially mutating the live replica. A
+	 * client update that would take a document within a few hundred bytes of it
+	 * can be refused as well. What an update deletes is taken off first.
 	 * Safe integer >= 2 (the canonical empty document length). Default 1048576 (1 MiB).
 	 */
 	maxDocumentBytes?: number;
 	/**
 	 * Maximum byte size of a single cluster-relayed update or snapshot
 	 * (`source: 'cluster'`). Positive safe integer. Defaults to
-	 * `maxDocumentBytes`.
+	 * `maxDocumentBytes + maxUpdateBytes`. An instance with a lower one can
+	 * refuse what another has accepted, and the two documents differ from then on.
 	 */
 	maxClusterUpdateBytes?: number;
 	/**
@@ -229,9 +232,15 @@ export interface CrdtAuthorityOptions {
 	 * Yjs compares an item with the concurrent inserts at its place. A client
 	 * update gets 64 times this many comparisons. Past that, its items get the
 	 * neighbours at their place as anchors.
-	 * Nothing is refused for it. Positive safe integer, or `Infinity` for no
-	 * limit. Default 256. Does not apply to `source: 'cluster'` or
-	 * `persist.load`.
+	 * No client update is refused for it. Positive safe integer, or `Infinity`
+	 * for no limit. Default 256. An update with `source: 'cluster'` and a stored
+	 * document keep their anchors. A document that takes Yjs long to build as
+	 * one update is built in pieces, in an order that follows how it was made.
+	 * One that would take more than 4,194,304 comparisons in that order and
+	 * as one update is refused with `UPDATE_TOO_COMPLEX`: by `persist.load`,
+	 * and from another instance when the replica holds nothing. That limit is
+	 * 256 times what a client update gets by default. A larger value here
+	 * raises it in proportion, a smaller one does not lower it.
 	 */
 	maxSamePositionInserts?: number;
 	/**
@@ -269,8 +278,8 @@ export type CrdtUpdateSource = 'client' | 'cluster';
 export interface CrdtApplyOptions {
 	/**
 	 * `'client'` (default) enforces `maxUpdateBytes` and `maxDocumentBytes`.
-	 * `'cluster'` enforces `maxClusterUpdateBytes` (default `maxDocumentBytes`)
-	 * and `maxDocumentBytes`.
+	 * `'cluster'` enforces `maxClusterUpdateBytes` (default
+	 * `maxDocumentBytes + maxUpdateBytes`) and `maxDocumentBytes`.
 	 */
 	source?: CrdtUpdateSource;
 }
@@ -312,16 +321,17 @@ export type CrdtApplyResult =
 	};
 
 /**
- * Typed error raised when `persist.load` returns malformed bytes or a document
- * exceeding `maxDocumentBytes` or `maxRootTypes`.
+ * Typed error raised when `persist.load` returns malformed bytes, a document
+ * exceeding `maxDocumentBytes` or `maxRootTypes`, or one that Yjs would compare
+ * too many items to build (`UPDATE_TOO_COMPLEX`).
  */
 export class CrdtAuthorityError extends Error {
 	constructor(
-		code: 'DOCUMENT_TOO_LARGE' | 'ROOT_TYPES_LIMIT_EXCEEDED' | 'MALFORMED_UPDATE',
+		code: 'DOCUMENT_TOO_LARGE' | 'ROOT_TYPES_LIMIT_EXCEEDED' | 'UPDATE_TOO_COMPLEX' | 'MALFORMED_UPDATE',
 		message: string,
 		details?: { limit?: number; actual?: number }
 	);
-	readonly code: 'DOCUMENT_TOO_LARGE' | 'ROOT_TYPES_LIMIT_EXCEEDED' | 'MALFORMED_UPDATE';
+	readonly code: 'DOCUMENT_TOO_LARGE' | 'ROOT_TYPES_LIMIT_EXCEEDED' | 'UPDATE_TOO_COMPLEX' | 'MALFORMED_UPDATE';
 	readonly limit?: number;
 	readonly actual?: number;
 }
@@ -344,7 +354,8 @@ export interface CrdtAuthority {
 	 * Load (once - concurrent cold joins coalesce on one `persist.load`) and
 	 * reference the topic's replica. Pair every successful acquire with one
 	 * `release`. Rejects when the load failed (including `CrdtAuthorityError`
-	 * with `DOCUMENT_TOO_LARGE` or `MALFORMED_UPDATE`); the next acquire retries.
+	 * with `DOCUMENT_TOO_LARGE`, `UPDATE_TOO_COMPLEX` or `MALFORMED_UPDATE`); the
+	 * next acquire retries.
 	 */
 	acquire(topic: string): Promise<void>;
 	/**
@@ -358,11 +369,13 @@ export interface CrdtAuthority {
 	 * idempotent duplicates (`DUPLICATE`), oversized updates (`UPDATE_TOO_LARGE`),
 	 * document budget refusals (`DOCUMENT_TOO_LARGE`), client updates past
 	 * `maxSubdocuments`, `maxUpdateStructs` or `maxUpdateCopies`, with
-	 * containers nested more than 512 levels deep or with structs that wait for
-	 * others once 1,024 do (`UPDATE_TOO_COMPLEX`), payloads that are
+	 * containers nested more than 512 levels deep, or with structs that wait for
+	 * others once 1,024 do, updates that delete more than 512 levels of
+	 * containers at once (`UPDATE_TOO_COMPLEX`), payloads that are
 	 * malformed or hold nothing that fits the replica (`MALFORMED_UPDATE`),
-	 * and unloaded/destroyed topics. Enforces the exact
-	 * post-merge retained + pending byte ceiling before mutating the live replica.
+	 * and unloaded/destroyed topics. A refused update changes nothing.
+	 * `documentBytes` in a result is what the document holds at most;
+	 * `documentBytes()` reads the exact number.
 	 * Fan out `bytes` from an applied result, not the input: an item whose
 	 * anchors are out of order, as `Y.UndoManager` can emit, gets new ones
 	 * before it is applied, and a struct that can never integrate is dropped.
@@ -394,12 +407,18 @@ export interface CrdtAuthority {
 	 * `[0]`, v2 is shorter and no value in the document would change in it.
 	 * Spread the result into the answer: the client needs `format` to read
 	 * `diff`.
+	 *
+	 * `pieces` is there for a whole document (state vector `[0]` or none) that
+	 * Yjs takes long to build from one update. A channel of `createCrdtChannel`
+	 * and `applySyncAnswer` then build it in pieces, which takes less long. A
+	 * client that does not know the field applies `diff` as it is and ends with
+	 * the same document.
 	 */
 	answerSync(
 		topic: string,
 		stateVector: Uint8Array | number[] | null | undefined,
 		readsV2: boolean
-	): { format: 1 | 2; diff: Uint8Array | null };
+	): { format: 1 | 2; diff: Uint8Array | null; pieces?: Uint8Array };
 	/**
 	 * Current retained + pending byte size of a loaded topic (`encodeStateAsUpdate`
 	 * length plus retained `pendingStructs` and `pendingDs` bytes), or null when

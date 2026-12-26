@@ -31,6 +31,25 @@ export const OP_SYNC_REQUEST = 3;
 const BYTE_TO_OP = { [OP_UPDATE]: 'update', [OP_SNAPSHOT]: 'snapshot', [OP_SYNC_REQUEST]: 'sync-request' };
 
 /**
+ * Normalize opaque CRDT bytes: a Uint8Array (native) or the JSON `number[]`
+ * form. Returns null for anything else so a malformed payload drops instead
+ * of corrupting the replica.
+ * @param {any} bytes
+ * @returns {Uint8Array | null}
+ */
+export function toBytes(bytes) {
+	if (bytes instanceof Uint8Array) return bytes;
+	if (!Array.isArray(bytes)) return null;
+	const out = new Uint8Array(bytes.length);
+	for (let i = 0; i < bytes.length; i++) {
+		const b = bytes[i];
+		if (typeof b !== 'number' || !Number.isInteger(b) || b < 0 || b > 255) return null;
+		out[i] = b;
+	}
+	return out;
+}
+
+/**
  * Decode a CRDT codec payload back into the `{ event, data }` shape the JSON
  * path would have dispatched. The decoded `data` is `{ op, bytes }` with `bytes`
  * a zero-copy view of the rest of the payload. Returns null on an unknown

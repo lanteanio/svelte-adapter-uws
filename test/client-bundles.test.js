@@ -45,7 +45,8 @@ const BROTLI_BYTES = {
 	'plugins/presence/client': 13612,
 	'plugins/replay/client': 12038,
 	'plugins/crdt/client': 6629,
-	'plugins/crdt/channel': 38565,
+	'plugins/crdt/channel': 42990,
+	'plugins/crdt/sync': 22042,
 	'plugins/cursor/client (eager)': 22644,
 	'plugins/smooth/client': 33788
 };
@@ -228,11 +229,12 @@ describe('browser client bundles', () => {
 	});
 
 	const subpaths = Object.keys(pkg.exports).filter((subpath) => subpath.endsWith('/client')
-		|| subpath.startsWith('./client/') || subpath === './plugins/crdt/channel' || subpath === './plugins/cursor/store');
+		|| subpath.startsWith('./client/') || subpath === './plugins/crdt/channel' || subpath === './plugins/crdt/sync'
+		|| subpath === './plugins/cursor/store');
 
 	it('measures every entry with a download limit', () => {
 		const required = [...Object.keys(ENTRIES), eagerCursor, 'plugins/presence/client',
-			'plugins/replay/client', 'plugins/crdt/client', 'plugins/crdt/channel', 'plugins/smooth/client'];
+			'plugins/replay/client', 'plugins/crdt/client', 'plugins/crdt/channel', 'plugins/crdt/sync', 'plugins/smooth/client'];
 		for (const name of required) expect(BROTLI_BYTES[name], name).toBeGreaterThan(0);
 
 		const measured = new Set([...Object.keys(ENTRIES), eagerCursor, ...subpaths.map((path) => path.slice(2))]);

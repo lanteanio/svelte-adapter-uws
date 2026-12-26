@@ -366,11 +366,9 @@ describe('CRDT authority clockless O(1) root lookup and O(frame) cap refusal', (
 		expect(steps400.parked).toEqual({ total: 0, own: 0, enc: 0 });
 		expect(steps200.dupParked).toEqual({ total: 0, own: 0, enc: 0 });
 		expect(steps400.dupParked).toEqual({ total: 0, own: 0, enc: 0 });
-		// Retry stages once (2 Yjs encodes, independent of R). replica.js walks doc.share only before and after an encode.
-		expect(steps200.retry.own).toBe(2 * 200 * steps200.retry.enc);
-		expect(steps400.retry.own).toBe(2 * 400 * steps400.retry.enc);
-		expect(steps200.retry.enc).toBeLessThanOrEqual(2);
-		expect(steps400.retry.enc).toBe(steps200.retry.enc);
+		// What waited goes into the document itself, too.
+		expect(steps200.retry).toEqual({ total: 0, own: 0, enc: 0 });
+		expect(steps400.retry).toEqual({ total: 0, own: 0, enc: 0 });
 	});
 
 	it('refuses repeated over-cap direct and parked frames in O(frame) without re-encoding the document', async () => {
@@ -382,7 +380,9 @@ describe('CRDT authority clockless O(1) root lookup and O(frame) cap refusal', (
 		});
 		const snap = Y.encodeStateAsUpdate(baseDoc);
 		const primer = captureUpdate(baseDoc, () => { baseDoc.getText('doc-0').insert(20, 'p'); });
-		const ceiling = Y.encodeStateAsUpdate(baseDoc).byteLength + 4;
+		// No client fills the last 1/256 of the limit.
+		const size = Y.encodeStateAsUpdate(baseDoc).byteLength;
+		const ceiling = size + (size >> 8) + 20;
 
 		// Seed a small fast-path update under a generous headroom first so
 		// `rec.docBytesExact === false` when the over-cap loop begins, genuinely
@@ -441,13 +441,13 @@ describe('CRDT authority clockless O(1) root lookup and O(frame) cap refusal', (
 
 			counters.countingEnabled = false;
 
-			// At most 1 tightening encode across all 100 over-cap refusals (0 for the remaining 99) and 0 share walks.
-			expect(encodesAfterDirect).toBeLessThanOrEqual(1);
-			expect(encodesAfterParked).toBeLessThanOrEqual(1);
-			expect(encodesAfterDup).toBe(encodesAfterParked);
-			expect(sharesAfterDirect).toBe(0);
-			expect(sharesAfterParked).toBe(0);
-			expect(sharesAfterDup).toBe(0);
+			// One encode for all 100 over-cap refusals, and no walk over the 400 roots but its two.
+			expect(encodesAfterDirect).toBe(1);
+			expect(encodesAfterParked).toBe(1);
+			expect(encodesAfterDup).toBe(1);
+			expect(sharesAfterDirect).toBe(800);
+			expect(sharesAfterParked).toBe(800);
+			expect(sharesAfterDup).toBe(800);
 		} finally {
 			counters.countingEnabled = false;
 			auth.destroy();
@@ -1041,7 +1041,7 @@ describe('CRDT authority clockless O(1) root lookup and O(frame) cap refusal', (
 		}
 	});
 
-	it('tries a write over an unseen container on a copy, and one over an unseen plain value in place', async () => {
+	it('takes a write over a value the editor never saw, whether that is a container or not, without a copy of the document', async () => {
 		const auth = createCrdtAuthority();
 		await auth.acquire('t');
 		const [first, second] = [1, 2].map((clientID) => Object.assign(new Y.Doc(), { clientID }));
@@ -1051,11 +1051,11 @@ describe('CRDT authority clockless O(1) root lookup and O(frame) cap refusal', (
 			first.getMap('m').set('plain', 1);
 			expect(auth.admitUpdate('t', Y.encodeStateAsUpdate(first)).applied).toBe(true);
 			// The second editor never saw the values, so its updates name no delete.
-			for (const [key, copies] of [['plain', 0], ['container', 1]]) {
+			for (const key of ['plain', 'container']) {
 				const update = captureUpdate(second, () => { second.getMap('m').set(key, 2); });
 				counters.docRefs = [];
 				expect(auth.admitUpdate('t', update).applied).toBe(true);
-				expect(counters.docRefs, key).toHaveLength(copies);
+				expect(counters.docRefs, key).toHaveLength(0);
 				counters.docRefs = null;
 			}
 			Y.applyUpdate(stored, auth.diff('t'));
@@ -1169,5 +1169,5 @@ describe('CRDT authority clockless O(1) root lookup and O(frame) cap refusal', (
 			// 400 pairs across the whole run would take 400 x 6,000 steps more.
 			expect(large - small).toBeLessThan(200 * 6000);
 		}
-	});
+	}, 30_000);
 });

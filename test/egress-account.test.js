@@ -775,5 +775,21 @@ describe('excludedRecipient', () => {
 		expect(excludedRecipient(stranger, 'feed')).toBe(false);
 		expect(excludedRecipient(closed, 'feed')).toBe(false);
 		expect(excludedRecipient(null, 'feed')).toBe(false);
+		expect(excludedRecipient(undefined, 'feed')).toBe(false);
+	});
+
+	it('answers for no socket without a throw, which would cost every publish of the server itself', () => {
+		const calls = 20_000;
+		const time = (ask) => {
+			let best = Infinity;
+			for (let round = 0; round < 5; round++) {
+				const start = performance.now();
+				for (let i = 0; i < calls; i++) ask();
+				best = Math.min(best, performance.now() - start);
+			}
+			return best;
+		};
+		const thrown = time(() => { try { return /** @type {any} */ (null).isSubscribed('feed'); } catch { return false; } });
+		expect(time(() => excludedRecipient(null, 'feed'))).toBeLessThan(thrown / 5);
 	});
 });

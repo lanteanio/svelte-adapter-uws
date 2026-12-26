@@ -9,6 +9,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- A client that may write to a CRDT document could make the authority copy or build it
+  again for a small update, which took up to seconds each time, and could store one that
+  took minutes to open. The authority now applies every update to the document in memory
+  and never copies or builds that again. Before it opens a stored document it counts
+  what Yjs would compare, and it builds a slow one in an order that takes a fraction of
+  the time, as a page does that opens it. A document that takes too long in every order
+  is refused with `UPDATE_TOO_COMPLEX`.
+  See [documents that take long to build](./docs/plugins.md#documents-that-take-long-to-build).
+- A client that may write to a CRDT document could keep a worker busy for seconds with
+  edits to one map key, and again whenever the document was opened. That work now counts
+  against the budget of the update. The value of the key does not change.
+- With `protection: 'auto'`, a worker takes new WebSockets again about ten
+  seconds after a rush of refused ones has ended. While a pressure signal stayed
+  on, such as one connection with many topics, it went on answering `503` to
+  everybody with places free. See
+  [protection](./docs/adapter-options.md#backpressure-and-connection-limits).
+- A page of another site can no longer use up the `upgradeRateLimit` of its
+  visitor's address. A WebSocket upgrade that is refused for its `Origin` gets
+  `403` and does not count. It used to, so your own page then got `429` for the
+  visitor and for everybody else behind that address.
 - A `nat64Prefix` that cannot be read, such as one without its length or with
   quotes around it, now refuses every URL and address with `invalid-nat64-prefix`
   in `svelte-adapter-uws/safe-url` and in webhook delivery. It was ignored, so
@@ -181,7 +201,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   block a server for seconds with every keystroke of the editor at its end,
   also after a restart. The authority keeps what waits away from Yjs now, and
   at most 1,024 items may wait in a document. A client update with more is
-  refused with `UPDATE_TOO_COMPLEX`, or applied without them if the rest fits.
+  refused with `UPDATE_TOO_COMPLEX`, or applied without them if it has content that
+  fits. One that could only delete is refused as well.
   Array values that waited are no longer dropped once they fit, which could
   leave two instances with different documents.
 - A 158 KB CRDT update with thousands of formats and embedded types in a nested
@@ -220,7 +241,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   after Yjs had cleaned up formatting in its replica.
 - CRDT containers nested thousands of levels deep could be added but not
   deleted again. A client's update with more than 512 levels is refused with
-  `UPDATE_TOO_COMPLEX`.
+  `UPDATE_TOO_COMPLEX`, and so is one that deletes more than 512 at once. One that
+  waited for a missing update is left out if it would lie deeper. Delete
+  containers that are stored deeper from the inside.
 - The reverse proxy run lines in the docs now set `ORIGIN`, `ADDRESS_HEADER`
   and `TRUSTED_PROXIES`. The earlier `HOST_HEADER` line let a visitor choose
   the host name behind an nginx that answers every name, and an `ORIGIN`-only
@@ -238,10 +261,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `svelte-adapter-uws/plugins/smooth/commands` exports `createCommandBundler` alone, to be
   loaded with `import()` by apps that decide at run time whether they send binary commands.
+- A CRDT channel sends edits that are too large for one update together in parts when
+  the sync reply names `maxUpdateBytes`. Before, a server refused all of them at once, so
+  a user could lose everything typed during an outage. One large paste goes up in parts
+  too, so `maxUpdateBytes` limits a message and no longer an edit. See
+  [CRDT documents](./docs/plugins.md#crdt-documents-replicas-sync-persistence).
 - `authority.answerSync(topic, stateVector, connectionAcceptsCrdtV2(ws))` answers a first
   CRDT sync in the Yjs v2 format when that is shorter, for apps with their own transport.
-  A rich text with 5,000 edits went from 659 to 405 KB. See
-  [CRDT documents](./docs/plugins.md#crdt-documents-replicas-sync-persistence).
+  A rich text with 5,000 edits went from 659 to 405 KB. For a document that Yjs takes long
+  to build from one update it adds `pieces`, and `createCrdtChannel` then builds it faster.
+  See [CRDT documents](./docs/plugins.md#crdt-documents-replicas-sync-persistence).
+- `applySyncAnswer(doc, answer, origin)` from `svelte-adapter-uws/plugins/crdt/sync` brings
+  such an answer into a `Y.Doc` of your own, in the browser or on the server. See
+  [sync answers](./docs/plugins.md#sync-answers-for-a-document-of-your-own).
 - Cursors in 3D scenes: positions with `z`, `yaw` and `pitch` glide and travel in binary
   form, and `cursor(topic, { canvas, project })` draws them where the camera of each page
   sees them. See [pointers in 3D scenes](./docs/plugins.md#pointers-in-3d-scenes-project).
@@ -338,6 +370,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A client update that would take a CRDT document within a few hundred bytes of
+  `maxDocumentBytes` can be refused with `DOCUMENT_TOO_LARGE`. These bytes are left to
+  what another instance accepted at the same moment. `documentBytes` in a result of
+  `admitUpdate` is what the document holds at most, `documentBytes()` the exact size.
+- `maxClusterUpdateBytes` of `createCrdtAuthority` defaults to `maxDocumentBytes +
+  maxUpdateBytes`, not `maxDocumentBytes`. An update that brings much content and
+  deletes it again could be accepted by one instance and refused by the others.
 - Binary WebSocket frames with ill-formed UTF-8 are dropped by the server and the
   client, which used to replace the bad bytes with U+FFFD. The connection stays open.
   Only a peer with its own encoder can send such bytes. See [the protocol](PROTOCOL.md#63-primitive-encodings-for-codec-authors).
@@ -737,6 +776,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   any more until it connected again. End it with `ws.unsubscribe` or `platform.unsubscribe`,
   see the [migration guide](./docs/migrations/0.5-to-0.6.md#end-topics-that-server-code-joined).
   A join your `subscribe` or `subscribeBatch` hook makes for its topic still ends with the page.
+- A CRDT document that stays open for long no longer counts bytes toward
+  `maxDocumentBytes` that are not in its stored form. Edits that fit were refused.
 - An open CRDT document no longer sends all its deletions both ways with every background
   sync. For a rich text after 5,000 edits that is 234 bytes instead of 11 KB, every 30
   seconds and for each tab.
@@ -884,7 +925,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `platform.grantPublish` returns `false` and counts in `platform.closedWsAborts`
   when the connection has closed or is closing, as documented. It used to return
   `true` and bind the room to nobody.
-- An `open` or `message` hook that freezes, seals or locks `ws.getUserData()`
+- An `open` or `message` hook that freezes `ws.getUserData()`
   gets its connection closed with 1011 and an error that names the cause. It
   used to end the process when that connection closed. Shared topic ids are
   released in any case. See [the socket methods](./docs/hooks.md).
@@ -913,7 +954,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `X-Request-ID` and is reported as `runtime.ssr.failed`, like other failures.
 - The build error for a `staticHeaders` value with a character above U+00FF, such
   as the euro sign, names that character instead of control characters.
-- A route's response with a `Content-Range` header is no longer compressed,
+- A route's response with a `Content-Range` in bytes is no longer compressed,
   whatever its status, so the range still counts the bytes that are sent.
 - A WebSocket upgrade that arrives while the `shutdown` hook runs, or is still
   waiting for the `upgrade` hook then, now gets `503` with a varying
