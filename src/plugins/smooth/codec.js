@@ -1828,7 +1828,11 @@ function readKnownBatch(r, dict, count) {
 		const { key, data } = updates[i];
 		const { head, streams } = rows[i];
 		if (!streams) {
-			if (updates[i].remove) clearKeyState(dict, key);
+			if (updates[i].remove) {
+				// Release the field list immediately, even if the old stream map survives.
+				numericOrders.delete(dict.slots.get(key));
+				clearKeyState(dict, key);
+			}
 			continue;
 		}
 		if (head) {

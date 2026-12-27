@@ -8,6 +8,7 @@
 // createTestServer harness with a scripted fake connection injected into the
 // live connection set, the same shape wire-backpressure-degrade.test.js uses.
 
+import { execFileSync } from 'node:child_process';
 import { describe, it, expect, afterEach } from 'vitest';
 import {
 	encodeSmooth,
@@ -125,6 +126,43 @@ describe('repeat-set field delta (OP_STATE_DELTA_SAME)', () => {
 });
 
 describe('batched update frame (OP_UPDATE_BATCH)', () => {
+	it('releases the field order after removal even while the old streams are held', () => {
+		const codec = new URL('../src/plugins/smooth/codec.js', import.meta.url).href;
+		const script = `
+			import assert from 'node:assert/strict';
+			import { encodeSmooth, decodeSmooth, SmoothEncodeDict, SmoothDecodeDict } from ${JSON.stringify(codec)};
+
+			function remove() {
+				let stamp = 0;
+				const encoder = new SmoothEncodeDict(() => ++stamp);
+				const dict = new SmoothDecodeDict();
+				const frame = updates => encodeSmooth('update-batch', { updates }, encoder);
+				const point = (key, n) => ({ key, data: { x: n, y: n + 1, hp: 100 } });
+				for (let i = 0; i < 4; i++) {
+					const updates = [point('a', i), point('b', i)];
+					assert.deepEqual(decodeSmooth(frame(updates), dict).data.updates, updates);
+				}
+				const streams = dict.slots.get('a');
+				const fields = new WeakRef(dict.lastNum.get('a'));
+				const updates = [{ key: 'a', remove: true }, point('b', 4)];
+				const bytes = frame(updates);
+				assert.equal(decodeSmooth(bytes.subarray(0, -1), dict), null);
+				assert.equal(dict.lastNum.get('a'), fields.deref());
+				assert.deepEqual(decodeSmooth(bytes, dict).data.updates, updates);
+				assert.equal(dict.lastNum.has('a'), false);
+				assert.equal(dict.slots.has('a'), false);
+				return { streams, fields };
+			}
+
+			const { streams, fields } = remove();
+			await new Promise(setImmediate);
+			global.gc();
+			assert.equal(fields.deref(), undefined);
+			assert.ok(streams.has('x'));
+		`;
+		execFileSync(process.execPath, ['--expose-gc', '--input-type=module', '--eval', script], { windowsHide: true });
+	});
+
 	it('mixed sub-forms round-trip in one frame sharing one stamp', () => {
 		const enc = new SmoothEncodeDict(scriptedTime([1000, 1016]));
 		const dec = new SmoothDecodeDict();
