@@ -17,6 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   firewall rule.
 - A refused WebSocket upgrade closes its connection. It stayed open and kept its
   descriptor, also past `maxConnections`.
+- A flood of cursor-lane upgrades can no longer make the server refuse ordinary
+  WebSocket connections. With `protection: 'auto'` and a `cursorLane`, the refusals from
+  the full cursor sub-budget used to raise the protection posture, which then shed the
+  main lane; the cursor lane's documented isolation now holds under the automatic posture
+  too. The refusal reason still reports as `cursor_lane`.
 - A WebSocket that sends faster than its frames are handled, so that nobody else gets
   an answer, is closed with `4429` once that has lasted 250 ms and more than 8 MiB went
   by. If your app sends imports of that size at once to a slow `message` hook, send them in

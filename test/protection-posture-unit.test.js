@@ -230,7 +230,7 @@ describe('createPosture escalation and relaxation', () => {
 		const posture = createPosture({ admission: makeGate(), getThresholds });
 		tickActive(posture, 5, true);
 		tickWithCapacityRejects(posture, 10, 4);
-		for (const reason of ['over_capacity', 'cursor_lane', 'deferred_overflow', 'connection_capacity']) {
+		for (const reason of ['over_capacity', 'deferred_overflow', 'connection_capacity']) {
 			recordAdmissionRefusal(posture, reason);
 		}
 		posture.tick(snapshot(false));
@@ -334,12 +334,18 @@ describe('createPosture escalation and relaxation', () => {
 		]);
 	});
 
-	it('wires siege short-circuit refusals without incrementing capacity rejections in handler and test server', () => {
+	it('wires siege and cursor-lane refusals without incrementing capacity rejections in handler and test server', () => {
 		const spy = { recordCapacityReject: vi.fn() };
-		expect(recordAdmissionRefusal(spy, 'siege')).toBe('siege');
-		expect(spy.recordCapacityReject).not.toHaveBeenCalled();
+		// siege sheds before any gate, and a cursor-lane reject is the cursor
+		// sub-budget filling, not main capacity. Neither may feed the over-capacity
+		// escalation, or a cursor flood could shed the main lane through it.
+		for (const inert of ['siege', 'cursor_lane']) {
+			spy.recordCapacityReject.mockClear();
+			expect(recordAdmissionRefusal(spy, inert)).toBe(inert);
+			expect(spy.recordCapacityReject, inert + ' must not feed capacity').not.toHaveBeenCalled();
+		}
 
-		for (const reason of ['over_capacity', 'cursor_lane', 'connection_capacity', 'deferred_overflow']) {
+		for (const reason of ['over_capacity', 'connection_capacity', 'deferred_overflow']) {
 			spy.recordCapacityReject.mockClear();
 			expect(recordAdmissionRefusal(spy, reason)).toBe(reason);
 			expect(spy.recordCapacityReject).toHaveBeenCalledTimes(1);
@@ -499,28 +505,52 @@ describe('createPosture reject accounting', () => {
 		expect(Number.isInteger(posture.rejectedPerSecond)).toBe(true);
 	});
 
-	it('counts a saturated cursor-lane reject as over-capacity pressure, not a rate-limit reject', () => {
-		// Drive the real gate to a saturated cursor sub-budget, then record the
-		// reject the way the upgrade handler does on the cursor reject path: a
-		// cursor-lane reject is genuine capacity pressure, so it feeds the
-		// over-capacity counter (which can escalate an auto posture) and never
-		// the rate-limit counter (which is deliberately inert for escalation).
+	it('does NOT let a saturated cursor-lane reject drive the over-capacity escalation', () => {
+		// The cursor lane is documented to never starve main-WebSocket admission.
+		// A refused cursor upgrade means its own deprioritised sub-budget is full,
+		// not that the main ceiling is - the main lane can be wide open. So routing
+		// that refusal through the real reject path must leave the over-capacity
+		// signal untouched. Genuine main saturation is carried by the main lane's
+		// own over_capacity reject, which does count.
 		const admission = createUpgradeAdmission({ maxConcurrent: 4, cursorLane: { fraction: 0.25 } });
 		const posture = createPosture({ admission, getThresholds });
 		expect(admission.cursorMaxConcurrent).toBe(1);
-		expect(admission.tryAcquireCursor()).toBe(true); // sub-budget now full
-		// A second cursor upgrade is refused even though the main lane has room.
-		expect(admission.tryAcquireCursor()).toBe(false);
-		// The handler records this refusal on the capacity site.
-		posture.recordCapacityReject();
-		expect(posture.rejectedPerSecond).toBe(1);
+		expect(admission.tryAcquireCursor()).toBe(true);  // sub-budget now full
+		expect(admission.tryAcquireCursor()).toBe(false); // refused though the main lane has room
 
-		// Confirm it climbs the over-capacity escalation, not the inert 429 path:
-		// a 429 storm of the same size leaves the rolling capacity rate at the
-		// reject already counted, never higher.
+		// Record it exactly as the upgrade handler does, by reason.
+		expect(recordAdmissionRefusal(posture, 'cursor_lane')).toBe('cursor_lane');
+		expect(posture.rejectedPerSecond).toBe(0);
+		// A genuine main-lane refusal, by contrast, does feed the capacity signal.
+		expect(recordAdmissionRefusal(posture, 'over_capacity')).toBe('over_capacity');
+		expect(posture.rejectedPerSecond).toBe(1);
+		// The per-IP 429 path stays inert either way.
 		const before = posture.rejectedPerSecond;
 		for (let j = 0; j < 50; j++) posture.recordRateLimitReject();
 		expect(posture.rejectedPerSecond).toBe(before);
+	});
+
+	it('a sustained cursor-lane flood never escalates to siege, but an equal main-lane load does', () => {
+		// Reaching siege sheds the main lane. A pure cursor flood must not get
+		// there through the posture, or the documented isolation is hollow: the
+		// cursor lane would starve main admission by the back door. The matching
+		// main-lane load must still escalate, so the guard is not merely disarmed.
+		const cursorFlood = createPosture({ admission: makeGate(), getThresholds });
+		tickActive(cursorFlood, 5, true);
+		expect(cursorFlood.level).toBe('elevated');
+		for (let i = 0; i < 20; i++) {
+			for (let j = 0; j < 50; j++) recordAdmissionRefusal(cursorFlood, 'cursor_lane');
+			cursorFlood.tick(snapshot(true));
+		}
+		expect(cursorFlood.level, 'cursor flood must not shed the main lane').toBe('elevated');
+
+		const mainFlood = createPosture({ admission: makeGate(), getThresholds });
+		tickActive(mainFlood, 5, true);
+		for (let i = 0; i < 20; i++) {
+			for (let j = 0; j < 50; j++) recordAdmissionRefusal(mainFlood, 'over_capacity');
+			mainFlood.tick(snapshot(true));
+		}
+		expect(mainFlood.level, 'real main-lane saturation must still escalate').toBe('siege');
 	});
 });
 
