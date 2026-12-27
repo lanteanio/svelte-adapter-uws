@@ -89,7 +89,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that starts the check in a function of its own and does not await that
   function is not covered. The server
   [names the cause once](./docs/errors.md#adapter-err-subscribe-hook-loop), also
-  for a hook that calls `platform.subscribe`.
+  for a hook that calls `platform.subscribe`. The same holds for a `subscribeBatch`
+  hook, which could end the process.
 - Every way to publish now reaches exactly the connections that are on the
   topic, however they joined or left it, on all three servers.
   See [the socket methods](./docs/hooks.md).

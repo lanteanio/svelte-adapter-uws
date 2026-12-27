@@ -312,15 +312,16 @@ Any other answer, such as `403`, `{ allowed: false }`, a `Response` or an
 [reports its type](./errors.md#adapter-err-subscribe-hook), at most once a
 minute for each hook.
 
-Decide in the hook itself. `platform.subscribe` and `platform.checkSubscribe`
-ask the hook, so calling one for the topic the hook is deciding runs the hook
-again, thousands of times for one request, also when the hook does not wait for
-the answer. Once 4096 of these calls wait on one connection, or 16384 started
-without a pause, its further ones answer `RATE_LIMITED` until none waits, and the
-server [says so once](./errors.md#adapter-err-subscribe-hook-loop). Await every such call:
-one that a function of its own makes without being awaited can still hold the
-worker for good, because each check has ended before the next one starts. Calling them
-for another topic is fine unless the rule for that topic asks back.
+Decide in the hook itself. `platform.subscribe` and `platform.checkSubscribe` ask
+the hook, so calling one for the topic the hook is deciding, or for the parent of a
+topic that has none, runs the hook again, thousands of times for one request, also
+when the hook does not wait for the answer. Once 4096 of these calls wait on one
+connection, or 16384 started without a pause, its further ones answer `RATE_LIMITED`
+until none waits, and the server [says so
+once](./errors.md#adapter-err-subscribe-hook-loop). Await every such call: one that
+a function of its own makes without being awaited can still hold the worker for
+good, because each check has ended before the next one starts. Calling them for
+another topic is fine unless the rule for that topic asks back.
 
 The client automatically retries only `RATE_LIMITED` by default (see
 [Capacity model](./adapter-options.md#capacity-model)). If a temporary database or session-store

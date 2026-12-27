@@ -14,15 +14,24 @@
 
 //
 // The topics named in RUNS do not park. They answer at once, `loop:*` by asking
-// the platform about themselves, and the hook counts its runs for them.
+// the platform about themselves, and the hook counts its runs for them. The hook
+// for `now:<call>:<depth>` asks in the turn it is called in and does not wait,
+// <depth> functions further down on the stack.
 
 const PARKS = '__parkedResolvers';
-const RUNS = new Set(['plain', 'plain:2', 'other', 'other:meta', 'loop:check', 'loop:subscribe', 'loose:check', 'loose:check:2', 'twice:check', 'twice:subscribe']);
+const RUNS = new Set(['plain', 'plain:2', 'other', 'other:meta', 'loop:check', 'loop:subscribe', 'loose:check', 'loose:check:2', 'twice:check', 'twice:subscribe', 'parent', 'parent/child']);
 let runs = 0;
+
+const deep = (depth, ask) => depth > 0 ? deep(depth - 1, ask) : ask();
 
 async function decide(ws, topic, platform) {
 	// A loop without an end would never let the suite time out.
 	if (++runs > 40960) return new Promise(() => {});
+	if (topic.startsWith('now:')) {
+		const [, call, depth] = topic.split(':');
+		deep(Number(depth), () => { platform[call](ws, topic); });
+		return {};
+	}
 	// As a rule that reads a database does.
 	await null;
 	if (topic === 'loose:check') { platform.checkSubscribe(ws, topic); return {}; }
@@ -32,13 +41,14 @@ async function decide(ws, topic, platform) {
 		const first = await platform[ask](ws, topic), second = await platform[ask](ws, topic);
 		return { [topic]: first ?? second ?? undefined };
 	}
+	if (topic.startsWith('parent')) return { [topic]: await platform.checkSubscribe(ws, topic.split('/')[0]) ?? undefined };
 	if (topic === 'loop:subscribe') await platform.subscribe(ws, topic);
 	if (topic === 'other') await platform.subscribe(ws, 'other:meta');
 	return {};
 }
 
 export function subscribeBatch(ws, topics, { platform }) {
-	if (RUNS.has(topics[0])) return decide(ws, topics[0], platform);
+	if (RUNS.has(topics[0]) || topics[0].startsWith('now:')) return decide(ws, topics[0], platform);
 	const ud = ws.getUserData();
 	return new Promise((resolve) => {
 		if (!ud[PARKS]) ud[PARKS] = [];

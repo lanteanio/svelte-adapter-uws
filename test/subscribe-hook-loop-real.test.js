@@ -3,11 +3,15 @@
 // also when the hook asks twice or does not wait for the answer, and the server says once
 // which hook does it.
 
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MAX_PENDING_SUBSCRIBES_PER_CONNECTION as LIMIT } from '../src/runtime/utils/caps.js';
 import { beginSubscribeCheck, endSubscribeCheck } from '../src/runtime/utils/ws-symbols.js';
 import { hasUWS, connectRealClient, startRealRuntime } from './helpers/real-runtime.js';
 import { bootViteDev } from './helpers/vite-dev.js';
+import { serverSurfaces } from './helpers/server-surfaces.js';
+import { buildFixtureOnce } from './helpers/fixture-build.js';
 
 const NOTICED = Symbol.for('adapter-uws.subscribe-loop-noticed');
 
@@ -24,6 +28,7 @@ function handler() {
 				const first = await platform[ask](ws, topic), second = await platform[ask](ws, topic);
 				return first ?? second ?? undefined;
 			}
+			if (topic.startsWith('parent')) return await platform.checkSubscribe(ws, topic.split('/')[0]);
 			if (topic === 'loop:subscribe') await platform.subscribe(ws, topic);
 			if (topic === 'other') await platform.subscribe(ws, 'other:meta');
 		},
@@ -109,12 +114,34 @@ for (const [name, start] of Object.entries(surfaces)) {
 			expect(await subscribe('plain')).toEqual([1, 'subscribed']);
 		}, 60000);
 
+		// The parent of a name without a slash is the name itself.
+		it.each(['parent', 'parent/child'])('ends the loop of a hook that asks for the parent of %s', async (topic) => {
+			expect(await subscribe(topic)).toEqual([LIMIT + 1, 'RATE_LIMITED']);
+			expect(await subscribe('plain')).toEqual([1, 'subscribed']);
+		}, 60000);
+
 		it('names it for platform.subscribe too', async () => {
 			expect(await subscribe('loop:subscribe')).toEqual([LIMIT, 'subscribed']);
 			expect(notices()).toHaveLength(1);
 		}, 60000);
 	});
 }
+
+// The run inside itself ended the process or not, depending on where the stack was
+// full. So each server has a process of its own, with a small stack.
+describe('a subscribeBatch hook that asks about its own topic at once and does not wait', () => {
+	it.each(serverSurfaces.map(([name]) => [name]))('gets a turn for each run on %s', (name) => {
+		if (name === 'built production') expect(buildFixtureOnce('parkmany')).toBe(true);
+		const child = spawnSync(process.execPath, ['--stack-size=500', fileURLToPath(new URL('./helpers/subscribe-batch-stack-child.mjs', import.meta.url)), name], { encoding: 'utf8', timeout: 100000, windowsHide: true });
+		const output = child.stdout + child.stderr;
+		expect(child.status, output).toBe(0);
+		const depths = [0, 3, 10, 30, 100];
+		expect(JSON.parse(/ROWS (.*)/.exec(output)[1])).toEqual(Object.fromEntries([
+			...depths.map((depth) => ['now:subscribe:' + depth, [expect.any(Number), 'subscribed']]),
+			...depths.map((depth) => ['now:checkSubscribe:' + depth, [4 * LIMIT + 1, 'subscribed']])
+		]));
+	}, 400000);
+});
 
 describe('the count of checks in flight', () => {
 	const fill = (ws) => Array.from({ length: LIMIT }, () => beginSubscribeCheck(ws));
