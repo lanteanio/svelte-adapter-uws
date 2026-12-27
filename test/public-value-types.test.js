@@ -53,7 +53,10 @@ connect({ retryDenied: ['INTERNAL_ERROR', 'INTERNAL_ERROR'] });
 connect({ url, refreshOnUnauthorized: false });
 import { createCrdtWireCodec } from 'svelte-adapter-uws/plugins/crdt';
 // As the platform declares it, without the types of SvelteKit in this program.
-const wire: { encode: (event: string, data: unknown, state?: unknown) => Uint8Array | null } = createCrdtWireCodec()!;
+const codec = createCrdtWireCodec()!;
+const wire: { encode: (event: string, data: unknown, state?: unknown) => Uint8Array | null } = codec;
+// @ts-expect-error The platform can send more than strings.
+const narrow: typeof codec.encode = (event: string, data: string) => null;
 type AppOptions = ConnectOptions & { label: string };
 const options = { url, refreshOnUnauthorized: false } satisfies ConnectOptions;
 const named: AppOptions = { ...options, label: 'main' };
