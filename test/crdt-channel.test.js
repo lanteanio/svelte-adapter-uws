@@ -11,6 +11,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import * as Y from 'yjs';
+import { countMoves, movesDuring } from './helpers/struct-moves.js';
 
 class MockWebSocket {
 	static CONNECTING = 0;
@@ -1905,6 +1906,63 @@ describe('facets', () => {
 		expect(chB.map().get('from-a')).toBe(1); // B's first sync carried A's edit
 		chA.destroy();
 		chB.destroy();
+	});
+});
+
+describe('a delete over a long list built in small pieces', () => {
+	const PAIRS = 2000;
+	/** A synced channel on such a list, a value and bytes per entry, the next entry in front. */
+	async function open() {
+		const s = makeServer();
+		s.doc.transact(() => { for (let i = 0; i < PAIRS; i++) s.doc.getArray('l').insert(0, [Uint8Array.of(1), i]); });
+		const ch = createCrdtChannel({ transport: s.transport });
+		await flush();
+		expect(ch.array('l').length).toBe(2 * PAIRS);
+		return { s, ch };
+	}
+	const deleteAll = (s) => captureUpdate(s.doc, () => s.doc.getArray('l').delete(0, 2 * PAIRS));
+
+	// Yjs alone moves about PAIRS * PAIRS entries for it.
+	it('does not hold up the page when the frame of somebody else arrives', async () => {
+		const { s, ch } = await open();
+		const update = Array.from(deleteAll(s));
+		const moves = movesDuring(() => MockWebSocket._last.emit({ topic: wire(s), event: 'crdt', data: { op: 'update', bytes: update } }));
+		expect(ch.array('l').length).toBe(0);
+		expect(moves).toBeLessThan(20 * PAIRS);
+		ch.destroy();
+	});
+
+	it('does not hold up the page when a sync answer brings it', async () => {
+		const { s, ch } = await open();
+		deleteAll(s);
+		let moves = Infinity;
+		const { sync } = s.transport;
+		s.transport.sync = async (sv) => {
+			const reply = await sync(sv);
+			moves = 0;
+			return reply;
+		};
+		const stop = countMoves((n) => { moves += n; });
+		ch.resync();
+		await flush();
+		stop();
+		expect(ch.array('l').length).toBe(0);
+		expect(moves).toBeLessThan(20 * PAIRS);
+		ch.destroy();
+	});
+
+	it('does not hold up the page when its own user deletes the list', async () => {
+		const { s, ch } = await open();
+		const seen = [];
+		ch.array('l').onChange((delta) => seen.push(delta));
+		s.transport.sendUpdate = (bytes) => { s.uploads.push(bytes); };
+		const moves = movesDuring(() => ch.array('l').delete(0, 2 * PAIRS));
+		expect(seen).toEqual([[{ delete: 2 * PAIRS }]]);
+		expect(moves).toBeLessThan(20 * PAIRS);
+		expect(s.uploads).toHaveLength(1);
+		Y.applyUpdate(s.doc, new Uint8Array(s.uploads[0]));
+		expect(s.doc.getArray('l').length).toBe(0);
+		ch.destroy();
 	});
 });
 

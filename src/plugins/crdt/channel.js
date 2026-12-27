@@ -56,6 +56,7 @@
  */
 
 import * as Y from 'yjs';
+import { MergingDoc } from './merge.js';
 import { restoreSnapshot, detachTypeTree } from './rollback.js';
 import { relayRoom, writeUpdate } from './order.js';
 import { beyond, contentBytes, cut, lacks, pack, settled, waiting } from './parts.js';
@@ -196,7 +197,7 @@ export function createCrdtChannel(options) {
 	let goneBytes = 0;
 	/** Both for each local edit, but for one key press. @type {WeakMap<Uint8Array, [number, number]>} */
 	const deletedBy = new WeakMap();
-	const doc = new Y.Doc({
+	const doc = new MergingDoc({
 		gc: options.gc !== false,
 		gcFilter(item) {
 			if (applying) return true;
