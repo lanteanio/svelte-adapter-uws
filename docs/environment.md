@@ -234,6 +234,8 @@ A change in the folder of `SSL_CERT` is seen at once. The status of both files
 is also compared once a minute. That covers a key in another folder, links to
 files in another folder and network folders, so certificate and key can arrive
 in either order. Reading a file's status needs no right to list its folder.
+If something other than a regular file takes the place of one, such as a named
+pipe, the server keeps the old certificate and warns once.
 
 Allow filesystem watching on both the certificate directory and its
 parent. The parent watch detects directory removal, movement or replacement.

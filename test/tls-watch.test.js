@@ -35,6 +35,7 @@ import { mkdirSync, mkdtempSync, readFileSync, copyFileSync, renameSync, symlink
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
+import { once } from 'node:events';
 import { connect as tlsConnect } from 'node:tls';
 import { request as httpsRequest } from 'node:https';
 import path from 'node:path';
@@ -396,6 +397,45 @@ describeMaybe('TLS hot-reload (SSL_WATCH default): real server, real handshakes'
 		copyFileSync(certs.B.key, key);
 		await expectServed(server, certs.B);
 	}, 120000);
+
+	// Opening a pipe waits for a writer, so reading it would stop the whole server.
+	it.skipIf(process.platform === 'win32').each([
+		['SSL_CERT', 1], ['SSL_KEY', 1], ['SSL_CERT', 2]
+	])('keeps the old certificate and warns once when %s becomes a named pipe (%i workers)', async (name, workers) => {
+		const root = mkdtempSync(join(dir, 'pipe-'));
+		const paths = { SSL_CERT: join(root, 'site.pem'), SSL_KEY: join(root, 'site.key') };
+		const replace = (setting, file) => {
+			copyFileSync(file, join(root, 'new'));
+			renameSync(join(root, 'new'), paths[setting]);
+		};
+		replace('SSL_CERT', certs.A.crt);
+		replace('SSL_KEY', certs.A.key);
+		const server = await boot(paths, workers);
+		const refused = () => server.count('event=tls.reload-skipped');
+
+		execFileSync('mkfifo', [join(root, 'pipe')]);
+		renameSync(join(root, 'pipe'), paths[name]);
+		// The key is read only for a certificate that is new.
+		if (name === 'SSL_KEY') replace('SSL_CERT', certs.B.crt);
+		await expect.poll(refused, { timeout: 20000 }).toBe(workers);
+		expect(server.output()).toContain(`'${paths[name]}' is not a regular file`);
+		await expectServed(server, certs.A);
+		// Five more checks of the files.
+		await sleep(1000);
+		expect(refused()).toBe(workers);
+
+		replace('SSL_CERT', certs.B.crt);
+		replace('SSL_KEY', certs.B.key);
+		await expectServed(server, certs.B);
+
+		execFileSync('mkfifo', [join(root, 'pipe')]);
+		const before = refused();
+		renameSync(join(root, 'pipe'), paths.SSL_CERT);
+		await expect.poll(refused, { timeout: 20000 }).toBeGreaterThan(before);
+		const exited = once(child, 'exit');
+		child.kill('SIGTERM');
+		expect(await exited).toEqual([0, null]);
+	}, 60000);
 
 	it.skipIf(process.platform === 'win32').each([1, 2])('serves a renewal behind links into another directory (%i workers)', async (workers) => {
 		const root = mkdtempSync(join(dir, 'links-'));

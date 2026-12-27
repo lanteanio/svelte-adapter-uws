@@ -1083,6 +1083,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   waiting for the `upgrade` hook then, now gets `503` with a varying
   `Retry-After`. The server used to open it and close it again with 1001.
   `upgrade_rejected_total` counts these under the new reason `shutdown`.
+- A certificate or key that is replaced by a named pipe while the server runs no longer
+  stops the server. It keeps the old certificate and logs one warning until regular
+  files are back.
 - A renewed TLS certificate is served within about a minute when its key arrives
   later in another folder, when `SSL_CERT` or `SSL_KEY` is a link into another
   folder, and when the folder cannot be watched. The server used to keep the old
