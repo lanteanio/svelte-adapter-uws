@@ -151,6 +151,8 @@ Options:
 - `prepend` - add new items to the beginning instead of end (default: `false`)
 - `maxAge` - auto-remove entries that haven't been created/updated within this many milliseconds (see [maxAge](#maxage---client-side-entry-expiry) below)
 
+An `updated` event without a key cannot fill an empty slot in the starting list, including `null` and `undefined` entries.
+
 Without `maxAge`, `crud()` compares keys with their type: `"1"` does not match a row whose id is `1`. With `maxAge`, and in `lookup()`, keys are compared as strings. Ids from forms and URLs are always strings.
 
 ```js

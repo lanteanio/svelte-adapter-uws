@@ -400,7 +400,8 @@ export function crud(topic, initial = [], options = {}) {
 			// Only the starting data can have an empty slot, so the first event looks for
 			// one. Testing each row at each event costs a long list up to a fifth more time.
 			keyOf: (/** @type {any} */ x) => x[key], key, prepend,
-			gaps: { keyOf: (/** @type {any} */ x) => x?.[key], prepend }
+			// An empty slot must match no key, even a missing one.
+			gaps: { keyOf: (/** @type {any} */ x) => x == null ? NaN : x[key], prepend }
 		});
 }
 

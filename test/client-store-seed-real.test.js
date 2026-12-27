@@ -61,8 +61,13 @@ describe.runIf(hasUWS)('stores that start while the topic is already read', () =
 		const rows = () => lists.map(({ value }) => value.filter(item => item != null));
 		const ordered = (...items) => Array(2).fill(options.prepend ? items.reverse() : items);
 
+		const before = lists.map(({ value }) => value.slice());
+		await publish('updated', { text: 'no id' });
+		expect(lists.map(({ value }) => value)).toStrictEqual(before);
+
 		await publish('created', row(2));
 		await publish('created', row(3));
+		await publish('updated', { text: 'still no id' });
 		expect(rows()).toEqual(options.prepend ? Array(2).fill([row(3), row(2), row(1)]) : Array(2).fill([row(1), row(2), row(3)]));
 		await publish('updated', row(2, 'new'));
 		await publish('created', row(1, 'again'));
