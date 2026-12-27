@@ -39,7 +39,8 @@ export interface SmoothApplyContext {
 	 * application, so randomness drawn here is identical on prediction,
 	 * replay, and authority. Never call `Math.random()` inside `apply`.
 	 * The page knows these numbers before it sends a command, and a changed
-	 * page can pick them. Draw what has value on the server.
+	 * page can pick them. Draw what has value on the server: with svelte-realtime
+	 * in `onTick`, `onHit` or a `live()` function.
 	 */
 	rng: SharedRandom;
 	/**
