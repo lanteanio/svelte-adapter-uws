@@ -11,8 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Connections no longer take all file descriptors of the process. The server used to hang
   then, for everybody and on a full core. Now it closes the connections that are too many,
-  and when three quarters of the room are taken, a public address that holds more than a
-  quarter by itself gets no more. See
+  and once the process uses more than three quarters of the room, each worker limits
+  further connections from a public address according to its own share. See
   [near the limit](./docs/tuning.md#what-happens-near-the-limit), which also has a
   firewall rule.
 - A refused WebSocket upgrade closes its connection. It stayed open and kept its

@@ -72,9 +72,14 @@ limit, at least 32 and at most 1,024, for files, databases and itself. A connect
 that is closed at once, HTTP and WebSocket alike, and the others go on. At a limit of 1,024
 that leaves room for about 870 connections.
 
-Once three quarters of that room are taken, a public address that holds more than a quarter
-by itself gets no further connection. The rest stays free for everybody else. An IPv6
-address counts as its /64 network. The share does not apply to loopback and private addresses, or
+Once the process uses more than three quarters of that room, each worker checks its own
+count for a public address before accepting another connection. The share per worker is a
+quarter of the room divided by the number of workers, rounded down, with a minimum of 16.
+For example, with room for 872 connections and four workers, one worker can refuse the 55th
+connection it counts for an address even when the others have counted none. Counting starts
+only after the process fills half the room, so earlier connections can be missing from the count.
+
+An IPv6 address counts as its /64 network. The share does not apply to loopback and private addresses, or
 when `ADDRESS_HEADER`, `TRUSTED_PROXIES` or `PROXY_PROTOCOL` is set, because a proxy brings all
 visitors from one address.
 
