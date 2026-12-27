@@ -46,7 +46,7 @@ import { acquireState, releaseState, openRequestSignal, closeRequestSignal } fro
 import { envelopePrefix, envelopePrefixCacheSize, trimEnvelopePrefixCache } from './handler/envelope-cache.js';
 import { batchRelay } from './handler/relay.js';
 import { readHlc } from './handler/hlc.js';
-import { textDecoder, ssl_cert, ssl_key, is_tls, origin, xff_depth, address_header, protocol_header, host_header, port_header, body_size_limit, bodyLimitFor, resolveClientIp, resolveTransportAddress, isTrustedProxyPeer, _t_app, app, wsDebug, closeHookRegistered, get_origin, WS_COMPRESSION_ON, ADMIN_PATH } from './handler/config.js';
+import { textDecoder, ssl_cert, ssl_key, ssl_watch, is_tls, origin, xff_depth, address_header, protocol_header, host_header, port_header, body_size_limit, bodyLimitFor, resolveClientIp, resolveTransportAddress, isTrustedProxyPeer, _t_app, app, wsDebug, closeHookRegistered, get_origin, WS_COMPRESSION_ON, ADMIN_PATH } from './handler/config.js';
 import { cacheDir, clientDir, prerenderedDir, _t_static, serveStatic, DECODE_CACHE_MAX, tryPrerendered } from './handler/static-assets.js';
 import { registerAdmissionMetrics, createMetricRegistry, isBuiltInMetricsRegistry, withAdapterMetricsRegistration, replayBuiltInAdapterMetrics } from './utils/metrics.js';
 import { bumpInUserData, bumpOut, maybeWarnTopicRegistry, BATCH_FRAME_WARN_BYTES, warnLargeBatchFrame, grantSizeFor, resolvePressureThresholds, setOsPressureSources, startPressureSampling, stopPressureSampling } from './handler/pressure-metrics.js';
@@ -254,7 +254,7 @@ import { platform, resolveSharedTopicOnSubscribe, cancelRequestTimer } from './h
 import { readBody, handleSSR, answerBody } from './handler/ssr.js';
 import { readResponseBytes, discardResponseBody } from './handler/response-body.js';
 import { upgradeRefusalResponse, readUpgradeRefusal, writeUpgradeRefusal, discardUpgradeRefusal } from './handler/upgrade-refusal.js';
-import { requestDone, trackPendingResponse, isDraining, refusesUpgrades, lifecycleState, noteUpgrading, noteUpgraded, noteUpgradedSocketClosed } from './handler/lifecycle.js';
+import { requestDone, trackPendingResponse, isDraining, refusesUpgrades, lifecycleState, noteUpgrading, noteUpgraded, noteUpgradedSocketClosed, noteRequest } from './handler/lifecycle.js';
 // The lifecycle module's whole public surface, re-exported here because
 // handler.js is the module the built runtime imports: a caller reaching into
 // handler/lifecycle.js directly depends on the file split rather than on the
@@ -283,6 +283,7 @@ export function noteRelayFrameRefused(lane) {
 import { handleRequest } from './handler/request.js';
 import { handleAdminRequest, markAdminRouteMounted } from './handler/admin.js';
 import { registerRoute, yieldsToApp } from './handler/route-registry.js';
+import { guardRoute } from './utils/named-connections.js';
 
 // EVERY route registration on `app` goes through this helper, never through
 // `app.get(...)` directly: it records the registration so the TLS hot-reload
@@ -496,6 +497,7 @@ const route = (method, ...args) => {
 			args[last] = delegated;
 		}
 	}
+	if (ssl_watch) args[last] = guardRoute(args[last], noteRequest);
 	registerRoute(app, method, ...args);
 };
 

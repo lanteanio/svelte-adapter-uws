@@ -2,6 +2,7 @@ import { runClosingHook, whenAborted } from '../utils/closing-hook.js';
 import { reportInitHookError } from '../utils/hook-failure-diagnostic.js';
 import { takeWaitingConnections } from '../utils/accept-queue.js';
 import { createConnectionCeiling, peerKey } from '../utils/connection-ceiling.js';
+import { createNamedConnections } from '../utils/named-connections.js';
 import { countOpenFds, readFdLimits, LOW_FD_SOFT_LIMIT } from '../utils/fd-limit.js';
 // Substituted by the adapter's build step; a free identifier until then.
 /* global ENV_PREFIX */
@@ -92,6 +93,68 @@ function resolveDrain() {
 let tlsState = null;
 let certWatcher = null;
 let tlsRetryTimer = null;
+
+/** Null until the first renewal, so a server that has seen none pays nothing for it. @type {ReturnType<typeof createNamedConnections> | null} */
+let namedConnections = null;
+let namedSince = 0;
+let tlsSwapTimer = null;
+
+// uWS ends a connection that has not sent a request 10 s after it opened, give
+// or take the 4 s step of its clock. After that time each connection from before
+// the first renewal has its certificate, or is gone.
+const UNNAMED_CONNECTION_MS = 16000;
+
+// How long a renewal looks for a moment without an unanswered request. That is
+// long for a page or an upload and nothing for a certificate that is renewed days
+// before it expires. uWS gives a client that reads nothing the same 10 s.
+const TLS_SWAP_WAIT_MS = 10000;
+const TLS_SWAP_CHECK_MS = 50;
+
+/** Whether a renewal that has to remove names waits, for `deadline` at most once the first one is long enough ago. */
+function swapWaits(deadline) {
+	const now = monotonicNow();
+	return now - namedSince < UNNAMED_CONNECTION_MS || (namedConnections.answering > 0 && now < deadline);
+}
+
+/** Go on with a renewal as soon as it need not wait any longer. */
+function swapLater(deadline) {
+	tlsSwapTimer = setTimer(() => {
+		if (swapWaits(deadline)) return swapLater(deadline);
+		tlsSwapTimer = null;
+		renewCertificate(true);
+	}, TLS_SWAP_CHECK_MS);
+}
+
+/**
+ * Whether the server names can be changed now. If names have to be removed, the
+ * HTTP connections under them are closed by then.
+ */
+function readyToSwap(waited) {
+	if (namedConnections === null) {
+		namedConnections = createNamedConnections();
+		namedSince = monotonicNow();
+	}
+	if (tlsState.hosts.length === 0) return true;
+	if (!waited) {
+		const deadline = monotonicNow() + TLS_SWAP_WAIT_MS;
+		if (swapWaits(deadline)) {
+			swapLater(deadline);
+			return false;
+		}
+	}
+	namedConnections.closeAll();
+	return true;
+}
+
+function admitNamed(res) {
+	return namedConnections.named(res);
+}
+
+/** Called ahead of every request while the certificate can be renewed. */
+export function noteRequest(res) {
+	namedConnections?.request(res);
+	return true;
+}
 
 // Health of the RELOAD PATH itself, which is a different question from which
 // certificate is being served. Keeping the previous certificate when a reload
@@ -225,14 +288,22 @@ function tlsRecovered() {
  * double-fire, unconditional cluster broadcast) is a no-op. Validates the cert
  * + key BEFORE touching the app, so a partial write keeps the previous
  * certificate (TLS never drops). No-op on a non-TLS server and when boot
- * disabled hot-reload (unreadable boot cert). Exported so the cluster
+ * disabled hot-reload (unreadable boot cert). A renewal that has to remove names
+ * can wait for the connections under them; a call meanwhile changes nothing, the
+ * files are read when the wait is over. Exported so the cluster
  * primary-broadcast handler (index.js) can drive a reload on this worker.
  */
 export function reloadTls() {
-	if (!is_tls || !ssl_watch || tlsState === null) return;
+	if (!is_tls || !ssl_watch || tlsState === null || tlsSwapTimer !== null) return;
+	renewCertificate(false);
+}
+
+/** @param {boolean} waited whether the connections under the names had their time already */
+function renewCertificate(waited) {
 	let swappedHosts = null;
 	try {
-		const result = applyServerNames(app, { certPath: ssl_cert, keyPath: ssl_key, hosts: ssl_sni_hosts, hostsSetting: ENV_PREFIX + 'SSL_SNI_HOSTS', cipherPolicy: ssl_cipher_policy }, tlsState);
+		const result = applyServerNames(app, { certPath: ssl_cert, keyPath: ssl_key, hosts: ssl_sni_hosts, hostsSetting: ENV_PREFIX + 'SSL_SNI_HOSTS', cipherPolicy: ssl_cipher_policy }, tlsState, () => readyToSwap(waited));
+		if (result.waiting) return;
 		if (!result.changed) {
 			// The certificate being served is the one on disk, also after a
 			// refused pair was taken back.
@@ -243,7 +314,7 @@ export function reloadTls() {
 		// The swap just replaced each host's SNI domain router with a fresh empty
 		// one; mirror the app's full route set onto them before any handshake
 		// resolves to a routeless router. Synchronous, so no request interleaves.
-		mirrorRoutes(app, result.hosts);
+		mirrorRoutes(app, result.hosts, admitNamed);
 		tlsState = { hosts: result.hosts, fingerprint: result.fingerprint };
 		tlsHealth.generation++;
 		tlsHealth.lastReloadAt = wallEpoch();
@@ -405,6 +476,10 @@ export function stopTlsReload() {
 	if (tlsRetryTimer !== null) {
 		clearTimer(tlsRetryTimer);
 		tlsRetryTimer = null;
+	}
+	if (tlsSwapTimer !== null) {
+		clearTimer(tlsSwapTimer);
+		tlsSwapTimer = null;
 	}
 	disarmTlsExpirySentinel();
 }
@@ -898,11 +973,15 @@ export function trackAppSockets() {
 		liveSocketCount += count;
 		if (count < 0) {
 			connectionCeiling?.closed(res);
+			namedConnections?.closed();
 			return;
 		}
 		openedSocketCount++;
 		const refused = connectionCeiling !== null ? connectionCeiling.opened(res) : null;
-		if (refused === null) return;
+		if (refused === null) {
+			namedConnections?.opened(res);
+			return;
+		}
 		reportRefusedConnection(refused);
 		res.close();
 	});

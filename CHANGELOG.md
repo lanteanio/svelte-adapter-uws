@@ -849,6 +849,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The second and every later renewal of a certificate while the server runs no longer crashes
+  it. HTTP connections opened since the first renewal used memory that uWebSockets.js frees
+  with the old certificate. The server now closes them first, and waits up to 10 seconds
+  for open answers. WebSockets stay connected. See
+  [certificate renewal](./docs/environment.md#rotate-tls-certificates).
 - A page still open from 0.5 no longer shows a [gap notice](./docs/source-gaps.md#pages-from-before-an-upgrade)
   as data. After a short interruption of Redis a flag turned into an object and a list
   got a foreign row, until the page was loaded again. A client of your own that sends a

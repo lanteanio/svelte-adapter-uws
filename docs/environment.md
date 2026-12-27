@@ -219,8 +219,8 @@ SSL_CERT=./cert.pem SSL_KEY=./key.pem PORT=443 HOST=0.0.0.0 BODY_SIZE_LIMIT=10M 
 ## Rotate TLS certificates
 
 The adapter watches for changes to your certificate and key. Set
-`SSL_WATCH=0` to disable this. An update keeps the listener and current
-connections open.
+`SSL_WATCH=0` to disable this. An update keeps the listener and all WebSockets
+open.
 
 1. The boot certificate remains in the default TLS context. Clients
    without SNI or with unmatched SNI keep using it until restart.
@@ -229,6 +229,15 @@ connections open.
    SNI with the same routes. Matching handshakes use the new certificate.
 3. In a cluster, the primary broadcasts the reload. Each worker checks
    the files and fingerprint again before switching.
+
+The first renewal after a start closes no connection. Each later one closes the
+HTTP connections that were opened with SNI since then, because uWebSockets.js
+cannot replace a certificate under them. Browsers and proxies open new ones on
+their own. The server waits up to 10 seconds for a moment in which no request is
+waiting for its answer, then it closes them all the same. So a large download, an
+event stream or another answer that takes longer can be cut off, and on a busy
+server also a short one. A client can go on with a cut download by a range request.
+A second renewal within 16 seconds of the first waits until they are over.
 
 A change in the folder of `SSL_CERT` is seen at once. The status of both files
 is also compared once a minute. That covers a key in another folder, links to

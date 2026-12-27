@@ -3,7 +3,13 @@
 // directory watch re-reads it and swaps the served cert without re-binding the
 // listen socket: the renewed cert is registered as uWS SNI server names for its
 // host(s) (auto-discovered from the SAN), so new TLS handshakes matching the
-// SNI get the fresh cert while in-flight connections survive.
+// SNI get the fresh cert.
+//
+// WebSockets and the connections of clients without SNI live through every
+// renewal. HTTP connections under a server name live through the first one, which
+// only adds names. A later one has to remove them, and uWS frees the router of a
+// name with it, so the caller ends the connections that use it right before that
+// (named-connections.js).
 //
 // The SNI overlay is LAZY: nothing is registered at boot - the boot cert is
 // served by the SSLApp default context alone, exactly as with SSL_WATCH=0.
@@ -245,6 +251,10 @@ export function createTlsDegradedLedger({ health, onRecovered, armSentinel, disa
  * one, so on `changed: true` the caller MUST replay the app's routes onto the
  * returned hosts (route-registry.js mirrorRoutes) before the next request.
  *
+ * uWS frees the old router at once, also under a connection that still uses it.
+ * `ready` is called after the validation and right before the app is touched: it
+ * ends those connections, or puts the change off by returning false.
+ *
  * @param {{ addServerName: (host: string, options: object) => void, removeServerName: (host: string) => void }} app
  * @param {{ certPath: string, keyPath: string, hosts?: string[], hostsSetting?: string, cipherPolicy?: string }} source
  *   `hosts` overrides SAN auto-discovery when provided (SSL_SNI_HOSTS).
@@ -252,9 +262,10 @@ export function createTlsDegradedLedger({ health, onRecovered, armSentinel, disa
  *   the hosts currently registered and the fingerprint of the cert they serve
  *   (boot state: `hosts: []` + the boot cert's fingerprint - nothing registered,
  *   default context serving).
- * @returns {{ hosts: string[], fingerprint: string, changed: boolean }}
+ * @param {() => boolean} [ready]
+ * @returns {{ hosts: string[], fingerprint: string | null, changed: boolean, waiting?: boolean }}
  */
-export function applyServerNames(app, source, prev) {
+export function applyServerNames(app, source, prev, ready) {
 	const prevHosts = (prev && prev.hosts) || [];
 	const prevFingerprint = (prev && prev.fingerprint) || null;
 	const certPem = readRenewedPem(source.certPath);
@@ -277,6 +288,7 @@ export function applyServerNames(app, source, prev) {
 	const options = tlsOptions(source.certPath, source.keyPath, source.cipherPolicy);
 	const prevSet = new Set(prevHosts);
 	const next = new Set(hosts);
+	if (ready && !ready()) return { hosts: prevHosts, fingerprint: prevFingerprint, changed: false, waiting: true };
 	// Everything below mutates the app. A throw from here on leaves it PARTIALLY
 	// swapped (some hosts on the new cert, possibly with a fresh unmirrored
 	// domain router), which the caller must treat differently from the
