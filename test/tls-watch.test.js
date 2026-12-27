@@ -37,7 +37,7 @@ import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { once } from 'node:events';
 import { connect as tlsConnect } from 'node:tls';
-import { request as httpsRequest } from 'node:https';
+import { Agent, request as httpsRequest } from 'node:https';
 import path from 'node:path';
 import { join } from 'node:path';
 import { WebSocket } from 'ws';
@@ -452,6 +452,106 @@ describeMaybe('TLS hot-reload (SSL_WATCH default): real server, real handshakes'
 			renameSync(join(root, 'live/new'), join(root, 'live', name));
 		}
 		await expectServed(server, certs.B);
+	}, 120000);
+
+	/** A client that asks twice a second and stays on its connection as long as the server lets it. */
+	async function steadyClient(port, sni) {
+		const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+		const sockets = new Set();
+		const get = (pathName) => new Promise((resolve, reject) => {
+			const req = httpsRequest({ host: '127.0.0.1', port, path: pathName, agent, rejectUnauthorized: false, servername: sni ? 'localhost' : '' }, (res) => {
+				res.resume();
+				res.on('end', () => resolve(res.statusCode));
+				res.on('error', reject);
+			});
+			req.on('socket', (socket) => sockets.add(socket));
+			req.on('error', reject);
+			req.end();
+		});
+		expect(await get('/healthz')).toBe(200);
+		const timer = setInterval(() => get('/healthz').catch(() => {}), 500);
+		const [first] = sockets;
+		return { get, ended: () => first.destroyed, stop() { clearInterval(timer); agent.destroy(); } };
+	}
+
+	it.each([1, 2])('ends the HTTP connections of a server name before a later renewal removes it, and no others (%i workers)', async (workers) => {
+		const root = mkdtempSync(join(dir, 'again-'));
+		const paths = { crt: join(root, 'site.pem'), key: join(root, 'site.key') };
+		const renew = (cert) => {
+			for (const half of ['key', 'crt']) {
+				copyFileSync(cert[half], join(root, 'new'));
+				renameSync(join(root, 'new'), paths[half]);
+			}
+		};
+		renew(certs.A);
+		const server = await boot({ SSL_CERT: paths.crt, SSL_KEY: paths.key }, workers);
+		const clients = [];
+		const some = async (sni) => {
+			const added = await Promise.all(Array.from({ length: 6 }, () => steadyClient(server.port, sni)));
+			clients.push(...added);
+			return added;
+		};
+		const ended = (list) => list.map((client) => client.ended());
+		const all = (value) => Array(6).fill(value);
+		const holding = (client, ms) => {
+			const begun = server.count('[slow-hold] holding');
+			const answer = client.get('/slow-hold?ms=' + ms);
+			answer.catch(() => {});
+			return expect.poll(() => server.count('[slow-hold] holding'), { timeout: 5000 }).toBeGreaterThan(begun).then(() => ({ answer }));
+		};
+		const ws = new WebSocket(`wss://127.0.0.1:${server.port}/ws`, { servername: 'localhost', rejectUnauthorized: false });
+		let later = null;
+		try {
+			// The first renewal removes nothing, so nobody notices it.
+			await once(ws, 'open');
+			const old = await some(true);
+			const waiting = await steadyClient(server.port, true);
+			clients.push(waiting);
+			const download = await holding(waiting, 3000);
+			renew(certs.B);
+			await expectServed(server, certs.B);
+			expect(await download.answer).toBe(200);
+
+			later = new WebSocket(`wss://127.0.0.1:${server.port}/ws`, { servername: 'localhost', rejectUnauthorized: false });
+			await once(later, 'open');
+			const talks = async (socket, topic) => {
+				const reply = once(socket, 'message');
+				socket.send(JSON.stringify({ type: 'subscribe', topic, ref: 1 }));
+				expect(String((await reply)[0])).toContain('subscribed');
+			};
+			const named = await some(true);
+			const plain = await some(false);
+			// Names are not removed in the first 16 seconds after the first renewal.
+			await sleep(17000);
+			expect(ended([...named, ...plain, ...old])).toEqual([...all(false), ...all(false), ...all(false)]);
+
+			// One that ends soon is waited for.
+			const page = await holding(named[0], 2000);
+			renew(certs.A);
+			expect(await page.answer).toBe(200);
+			await expectServed(server, certs.A);
+			await expect.poll(() => ended(named), { timeout: 5000 }).toEqual(all(true));
+
+			const next = await some(true);
+			// One that lasts longer than 10 seconds is not.
+			const endless = await holding(next[0], 40000);
+			const started = Date.now();
+			renew(certs.B);
+			await expect(endless.answer).rejects.toThrow();
+			expect(Date.now() - started).toBeGreaterThan(9000);
+			await expectServed(server, certs.B);
+			await expect.poll(() => ended(next), { timeout: 5000 }).toEqual(all(true));
+
+			expect(ended([...plain, ...old])).toEqual([...all(false), ...all(false)]);
+			await talks(ws, 'first');
+			await talks(later, 'second');
+			expect(await httpsGet(server.port, '/', true).then((r) => r.status)).toBe(200);
+			expect([child?.exitCode, child?.signalCode], server.output()).toEqual([null, null]);
+		} finally {
+			for (const client of clients) client.stop();
+			ws.terminate();
+			later?.terminate();
+		}
 	}, 120000);
 
 	it('acceptor cluster mode: the broadcast reload swaps the cert on the worker contexts that terminate TLS', async () => {

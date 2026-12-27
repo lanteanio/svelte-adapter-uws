@@ -17,6 +17,8 @@
 // behavior (SSR, WS upgrade, health, admin) is identical whichever router a
 // connection resolves to.
 
+import { guardRoute } from '../utils/named-connections.js';
+
 /** @type {WeakMap<object, Array<{ method: string, args: any[] }>>} */
 const recordedByApp = new WeakMap();
 
@@ -174,13 +176,16 @@ export function registerRoute(app, method, ...args) {
  *
  * @param {any} app  the uWS app
  * @param {string[]} hosts  the SNI hosts whose domain routers need the routes
+ * @param {(res: any) => boolean} [admit]  asked ahead of each request that such a router gets
  */
-export function mirrorRoutes(app, hosts) {
+export function mirrorRoutes(app, hosts, admit) {
 	const recorded = recordedByApp.get(app);
 	if (!recorded || recorded.length === 0 || hosts.length === 0) return;
+	const routes = admit === undefined ? recorded : recorded.map(({ method, args }) =>
+		({ method, args: [...args.slice(0, -1), guardRoute(args[args.length - 1], admit)] }));
 	for (const host of hosts) {
 		app.domain(host);
-		for (const { method, args } of recorded) app[method](...args);
+		for (const { method, args } of routes) app[method](...args);
 	}
 	app.domain('');
 }
