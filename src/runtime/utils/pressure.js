@@ -88,13 +88,22 @@ export function applyCapacityReason(reason, protection) {
 }
 
 /**
- * Count a refusal at the gate that made the decision. Siege sheds before
- * checking any gate, so its refusals contribute only to the reason metric.
+ * Count a refusal at the gate that made the decision. Two refusals are recorded
+ * for the reason metric but do NOT feed the over-capacity signal that escalates
+ * the posture:
+ *   - `siege` sheds before checking any gate, so it carries no fresh capacity
+ *     information.
+ *   - `cursor_lane` means the deprioritised cursor sub-budget is full, not that
+ *     main-WebSocket capacity is exhausted: the main ceiling can be wide open.
+ *     The cursor lane is documented to never starve main admission, so a flood
+ *     of cursor upgrades must not escalate the posture into siege and shed the
+ *     main lane. Genuine main saturation still surfaces through the main lane's
+ *     own `over_capacity` / `connection_capacity` rejects, which do count.
  * @param {{ recordCapacityReject(): void } | null} posture
  * @param {'siege' | 'over_capacity' | 'cursor_lane' | 'connection_capacity' | 'deferred_overflow'} reason
  */
 export function recordAdmissionRefusal(posture, reason) {
-	if (reason !== 'siege') posture?.recordCapacityReject();
+	if (reason !== 'siege' && reason !== 'cursor_lane') posture?.recordCapacityReject();
 	return reason;
 }
 
