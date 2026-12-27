@@ -563,6 +563,7 @@ function applyInParts(transaction, bytes, cuts) {
  * @param {Y.Doc} doc
  * @param {Uint8Array} bytes
  * @param {{ cuts?: Map<number, number[]> | null, manyDeletes?: boolean }} [analysis] of an update that can be large
+ * @returns {boolean | 'deleted'} whether the document changed, with deletions marked for the next encoding
  */
 function applyAndDetectChange(doc, bytes, analysis = undefined) {
 	let changed = false;
@@ -584,7 +585,8 @@ function applyAndDetectChange(doc, bytes, analysis = undefined) {
 		}
 		return transaction;
 	}, REMOTE_ORIGIN);
-	if (changed || tx.deleteSet.clients.size > 0) return true;
+	if (tx.deleteSet.clients.size > 0) return 'deleted';
+	if (changed) return true;
 	for (const [client, clock] of tx.afterState) {
 		if (tx.beforeState.get(client) !== clock) return true;
 	}
@@ -4363,6 +4365,7 @@ export function createCrdtAuthority(options = {}) {
 	 *   historyBytes: number,
 	 *   waitingBytes: number,
 	 *   changes: number,
+	 *   mergeDeletes: boolean, items were deleted since the last encoding
 	 *   order: { vector: Uint8Array | null, structs: number, changes: number, at: number, took: number } | null,
 	 *   v2FromBytes: number,
 	 *   knownRootTypes: Set<string>,
@@ -4453,7 +4456,12 @@ export function createCrdtAuthority(options = {}) {
 
 	/** Encode a document and note its exact size. @param {TopicRecord} rec */
 	function refreshExactBytes(rec) {
-		if (!rec.docBytesExact) mergeDeleted(rec.doc, rec.doc.store.clients.keys());
+		// Inserting text or adding a key leaves no deleted items to merge.
+		// A pass over the whole document for those edits would slow every save.
+		if (rec.mergeDeletes) {
+			mergeDeleted(rec.doc, rec.doc.store.clients.keys());
+			rec.mergeDeletes = false;
+		}
 		const measured = measureDocument(rec.doc);
 		noteBytes(rec, measured);
 		return measured;
@@ -4865,6 +4873,7 @@ export function createCrdtAuthority(options = {}) {
 			historyBytes: EMPTY_DOC_ENCODED_BYTES,
 			waitingBytes: 0,
 			changes: 0,
+			mergeDeletes: false,
 			order: null,
 			v2FromBytes: 0,
 			knownRootTypes: new Set(),
@@ -5527,6 +5536,7 @@ export function createCrdtAuthority(options = {}) {
 		rec.historyBytes += growth;
 		rec.waitingBytes = analysis.touchesPending ? waitingBytesOf(store) : waiting;
 		rec.docBytesExact = false;
+		if (changed === 'deleted') rec.mergeDeletes = true;
 		recordAdmission(topic, rec, null, analysis.newRoots);
 		if (whole) noteOrder(rec, false, started);
 		return { ok: true, applied: true, bytes: u8, code: null, documentBytes: boundOf(rec) };

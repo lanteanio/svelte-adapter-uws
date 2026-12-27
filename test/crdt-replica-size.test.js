@@ -364,7 +364,35 @@ describe('the size of a document after an update, told before it is applied', ()
 		});
 	});
 
-	it('holds a document no longer than the bytes it is stored in, whatever was replaced in it', async () => {
+	it.each(['save', 'full answer', 'one missing edit'])('does not visit every item again to merge deletions (%s)', async (action) => {
+		const editor = editorOf(7, state);
+		const vector = Y.encodeStateVector(editor);
+		let saved;
+		const authority = createCrdtAuthority({ persist: { load: () => state, store: (_, bytes) => { saved = bytes; } } });
+		await authority.acquire('t');
+		const update = sent(editor, () => editor.getText('t').insert(7, 'x'));
+		expect(authority.admitUpdate('t', update).applied).toBe(true);
+		// Count reads by the real Yjs encoder. A pass to merge deletions
+		// would ask every item once more whether it was deleted.
+		const reads = vi.spyOn(Y.Item.prototype, 'deleted', 'get');
+		try {
+			const whole = Y.encodeStateAsUpdate(editor);
+			const bytes = action === 'one missing edit' ? Y.encodeStateAsUpdate(editor, vector) : whole;
+			const needed = reads.mock.calls.length;
+			expect(needed).toBeGreaterThan(cards);
+			reads.mockClear();
+			if (action === 'save') await authority.persistNow('t');
+			else if (action === 'full answer') saved = authority.diff('t');
+			else saved = authority.diff('t', vector);
+			expect(reads.mock.calls.length).toBeLessThanOrEqual(needed);
+			expect(saved).toEqual(bytes);
+		} finally {
+			reads.mockRestore();
+			authority.destroy();
+		}
+	});
+
+	it.each([false, true])('holds a document no longer than the bytes it is stored in after replacements (saved: %s)', async (save) => {
 		const start = editorOf(1000);
 		start.transact(() => {
 			for (let i = 0; i < 12; i++) start.getMap('cards').set('c' + i, new Y.Map([['x', i]]));
@@ -385,10 +413,20 @@ describe('the size of a document after an update, told before it is applied', ()
 		const reopened = Y.encodeStateAsUpdate(editorOf(1, Y.encodeStateAsUpdate(editor)));
 		const paste = sent(editor, () => editor.getText('t').insert(10, 'p'.repeat(3000)));
 		const maxDocumentBytes = reopened.length + 3000 + 120;
-		const authority = await open(stored, { maxDocumentBytes });
+		let saved;
+		const authority = createCrdtAuthority({
+			maxDocumentBytes, snapshotEvery: updates.length + 1,
+			persist: { load: () => stored, store: (_, bytes) => { saved = bytes; } }
+		});
+		await authority.acquire('t');
 		for (const update of updates) expect(authority.admitUpdate('t', update).applied).toBe(true);
-		expect(authority.documentBytes('t')).toBe(reopened.length);
+		if (save) {
+			expect((await authority.persistNow('t')).ok).toBe(true);
+			expect(saved.length).toBe(reopened.length);
+			expect(Y.encodeStateAsUpdate(editorOf(1, saved))).toEqual(reopened);
+		} else expect(authority.documentBytes('t')).toBe(reopened.length);
 		expect(authority.admitUpdate('t', paste)).toMatchObject({ applied: true });
+		expect(authority.documentBytes('t')).toBeLessThanOrEqual(maxDocumentBytes);
 		authority.destroy();
 	});
 
