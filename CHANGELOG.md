@@ -837,6 +837,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as data. After a short interruption of Redis a flag turned into an object and a list
   got a foreign row, until the page was loaded again. A client of your own that sends a
   `hello` now has to list `relay.resync:1` in it to get these notices.
+- `crud()` no longer fills empty slots in the starting list when an `updated`
+  event has no key.
 - `crud()` no longer loses rows when its starting data has an empty slot, `null` or
   `undefined` in it.
 - A cursor tracker with `viewport` or `backpressure` that is no longer used leaves nothing
