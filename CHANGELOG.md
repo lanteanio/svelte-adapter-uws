@@ -687,8 +687,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When an entity leaves a Smooth group, the client releases its cached
   field list along with its position history.
 - The Smooth client can use the fast group decoder even when an entity
-  enters, leaves, returns or sends a plain position. It reuses the row
-  cache between groups and releases field lists when entities leave.
+  enters, leaves, returns or sends a plain position. When the same
+  entities update the same fields, it reuses their field lists.
 - An installed `setOperationalEventSink` now receives startup, readiness,
   TLS renewal, cluster and shutdown messages as structured `info` events.
   Without a sink the runtime keeps its existing console output.

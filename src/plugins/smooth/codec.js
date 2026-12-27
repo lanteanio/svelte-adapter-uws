@@ -1748,8 +1748,17 @@ function readKnownBatch(r, dict, count) {
 		const ref = r.varint();
 		let order = rows[i];
 		let key;
-		if (order?.ref === ref) key = order.key;
-		else {
+		if (order?.ref === ref) {
+			key = order.key;
+			// A repeated row from the last complete group already has
+			// its field list and streams. A changed head clears the row.
+			if (sub === OP_STATE_DELTA_SAME) {
+				if (order.seen === seen) return;
+				order.seen = seen;
+				updates[i] = { key, data: { ...dict.baseline.get(key) } };
+				continue;
+			}
+		} else {
 			order = undefined;
 			if (ref === 0) {
 				// A leading zero assigns an id. It is read again with its key.

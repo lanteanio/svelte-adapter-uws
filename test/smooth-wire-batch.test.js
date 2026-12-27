@@ -126,6 +126,48 @@ describe('repeat-set field delta (OP_STATE_DELTA_SAME)', () => {
 });
 
 describe('batched update frame (OP_UPDATE_BATCH)', () => {
+	it('reuses field lists only for the same rows of a complete group', () => {
+		const enc = new SmoothEncodeDict(fixedTime(1000));
+		const other = new SmoothEncodeDict(fixedTime(1000));
+		const dec = new SmoothDecodeDict();
+		const states = (n, hp = n) => ['a', 'b'].map((key, i) => ({
+			key, data: { x: n + i, y: n * 2, hp }
+		}));
+		const frame = (updates, dict) => encodeSmooth('update-batch', { updates }, dict);
+		for (let n = 1; n <= 3; n++) {
+			const updates = states(n);
+			frame(updates, other);
+			expect(decodeSmooth(frame(updates, enc), dec).data.updates).toEqual(updates);
+		}
+
+		const orders = dec.lastNum;
+		let reads = 0;
+		Object.defineProperty(dec, 'lastNum', { get() { reads++; return orders; } });
+		const updates = states(4);
+		const repeated = frame(updates, enc);
+		expect(repeated[3]).toBe(OP_STATE_DELTA_SAME); // opcode, zero time delta, count, first row
+		expect(decodeSmooth(repeated, dec).data.updates).toEqual(updates);
+		expect(reads).toBe(0);
+		expect(frame(updates, other)).toEqual(repeated);
+
+		// This head changes hp from a number to a literal. Its trailing
+		// byte invalidates the frame after the field lists were resolved.
+		const changed = frame(states(5, 'resting'), other);
+		expect(changed[3]).toBe(OP_STATE_DELTA);
+		expect(decodeSmooth(Uint8Array.of(...changed, 0), dec)).toBeNull();
+		const next = states(5);
+		expect(decodeSmooth(frame(next, enc), dec).data.updates).toEqual(next);
+
+		// If the first row removes b, the cached second row cannot reuse it.
+		const last = [{ key: 'a', remove: true }, states(6)[1]];
+		const valid = frame(last, enc);
+		expect([...valid.subarray(0, 7)]).toEqual([OP_UPDATE_BATCH, 0, 2, 4, 2, OP_STATE_DELTA_SAME, 3]);
+		const duplicate = valid.slice();
+		duplicate[4] = valid[6];
+		expect(decodeSmooth(duplicate, dec)).toBeNull();
+		expect(decodeSmooth(valid, dec).data.updates).toEqual(last);
+	});
+
 	it('releases the field order after removal even while the old streams are held', () => {
 		const codec = new URL('../src/plugins/smooth/codec.js', import.meta.url).href;
 		const script = `

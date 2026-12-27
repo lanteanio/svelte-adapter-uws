@@ -1782,10 +1782,10 @@ A Smooth group can include new entities, removals and plain positions
 alongside field changes. The client applies the group only after reading
 the complete frame. A truncated value, a nonfinite coordinate, extra bytes
 or nonzero padding leave the previous state and field dictionaries unchanged.
-The decoder can reuse the field order for a known entity. A removal drops
-that cached order only after the group passes these checks.
-Removing an entity clears the field order cached for its number streams.
-When it returns, its first update supplies a fresh set of fields.
+The decoder reuses the field order when a known entity sends the same
+fields in the same row of consecutive groups. A removal clears the cached
+order only after the group passes these checks. When the entity returns,
+its first update supplies a fresh set of fields.
 
 CellSnap decodes each record independently. For repeated layouts with
 16 to 96 fields, the decoder can reuse a blank object template. It checks
