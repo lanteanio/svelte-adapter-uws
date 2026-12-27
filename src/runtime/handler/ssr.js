@@ -20,7 +20,7 @@ import { server } from '../_init.js';
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { resolveRequestId, writeChunkWithBackpressure } from '../utils.js';
 import { randomUuid, setTimer, clearTimer, setImmediateTimer, clearImmediateTimer } from '../runtime.js';
-import { onHttpAborted, PayloadTooLargeError, send400, send413, send500, endBodyless, bodylessCanClose, assertResponseStatus, declaresBody, refuseHeaders, drainLimit, DRAIN_ALLOWANCE } from './http-helpers.js';
+import { onHttpAborted, PayloadTooLargeError, send400, send413, send500, endBodyless, bodylessCanClose, assertResponseStatus, declaresBody, refuseHeaders, drainLimit, DRAIN_ALLOWANCE, closeBodyLoopHold } from './http-helpers.js';
 import { WRITABLE_LIMIT_MS, drainUnnoticed, onWritable, silenceGuard } from '../utils/writable-wait.js';
 import { untrustedHop } from '../utils/trusted-proxies.js';
 import { canonicalizeAddress } from '../utils/address.js';
@@ -329,9 +329,24 @@ class RequestBody {
 		this.state.body = this;
 		// Install synchronously: native chunks arriving while the route is
 		// awaiting authentication must never be lost before the first pull.
-		this.res.onData(is_tls
-			? (chunk, isLast) => this.afterRead(chunk, isLast)
-			: (chunk, isLast) => this.onData(chunk, isLast));
+		this.res.onData((chunk, isLast) => {
+			if (this.holdsLoop(chunk.byteLength)) return;
+			if (is_tls) this.afterRead(chunk, isLast);
+			else this.onData(chunk, isLast);
+		});
+	}
+
+	// Closes the connection when small pieces of the body, or those past what is
+	// read of it, keep the event loop from everybody else.
+	holdsLoop(length) {
+		if (!this.live && this.refusal !== 1 && this.refusal !== 2) return false;
+		const held = this.held;
+		// Not for the app any more once the connection closes: to hand thousands of
+		// held pieces over would keep the event loop as long again.
+		this.held = null;
+		if (closeBodyLoopHold(this.res, length, this.refusal === 2 || this.size > this.drainEnd)) return true;
+		this.held = held;
+		return false;
 	}
 
 	// uWS hands out a large TLS read in parts, and a write on any connection in

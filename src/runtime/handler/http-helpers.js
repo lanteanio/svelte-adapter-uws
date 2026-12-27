@@ -1,7 +1,9 @@
 import { WEBSOCKET_VERSION } from '../utils/ws-handshake.js';
 import { setImmediateTimer } from '../runtime.js';
-import { diagnosticError } from '../diagnostic.js';
+import { diagnosticError, emitOperationalEvent } from '../diagnostic.js';
+import { ADAPTER_ERROR_IDS } from '../error-registry.js';
 import { assert } from '../utils/assertions.js';
+import { createRequestHold, REQUEST_COST, REQUEST_HOLD_MS } from '../utils/loop-hold.js';
 import { framingRefusal } from '../utils/request-headers.js';
 import { onWritable, stopWaiting } from '../utils/writable-wait.js';
 
@@ -10,6 +12,54 @@ import { onWritable, stopWaiting } from '../utils/writable-wait.js';
 // also needs the HTTP connection close policy.
 const pendingHttp = Symbol('pendingHttp');
 
+// One for the thread, as there is one event loop.
+const requestHold = createRequestHold();
+
+/** Say so in the log and close the connection. Apart from closeLoopHold, which every request goes through. */
+function refuseLoopHold(res) {
+	emitOperationalEvent({
+		source: 'svelte-adapter-uws',
+		component: 'runtime.http',
+		event: 'http.loop-held',
+		severity: 'warn',
+		dataClass: 'operational',
+		message: 'A connection sent HTTP requests faster than they could be handled, kept everything else waiting and was closed.',
+		attributes: { errorId: ADAPTER_ERROR_IDS.HTTP_LOOP_HELD, limitMs: REQUEST_HOLD_MS }
+	});
+	res.close();
+	return true;
+}
+
+/**
+ * Count a request, or work of that size, and close its connection when that one
+ * keeps the event loop from everybody else (see createRequestHold). The response
+ * must not have ended.
+ *
+ * @param {import('uWebSockets.js').HttpResponse} res
+ * @param {number} [cost]
+ * @returns {boolean} whether the connection is closed
+ */
+export function closeLoopHold(res, cost = REQUEST_COST) {
+	return requestHold(res, cost) && refuseLoopHold(res);
+}
+
+/** A piece of a body from this size on costs less than its bytes take on the wire. */
+const SMALL_CHUNK_BYTES = 1024;
+
+/**
+ * `closeLoopHold` for a piece of a request body. A chunked body can come in
+ * pieces of one byte, each of them a call, and the limits of a body act only once
+ * the loop turns. Larger pieces are not counted, so that no upload is too fast,
+ * except when the body is `past` its limit and nobody wants the rest.
+ *
+ * @param {import('uWebSockets.js').HttpResponse} res
+ * @param {number} length
+ * @param {boolean} [past]
+ */
+export function closeBodyLoopHold(res, length, past = false) {
+	return (past || length < SMALL_CHUNK_BYTES) && closeLoopHold(res, past ? REQUEST_COST : 1);
+}
+
 /**
  * @param {{ inflightRequests: number, closeHttp?: boolean }} counters
  * @param {(res: any, req: any) => void} handler
@@ -17,6 +67,7 @@ const pendingHttp = Symbol('pendingHttp');
  */
 export function trackHttp(counters, handler, onPending = null) {
 	return (res, req) => {
+		if (closeLoopHold(res)) return;
 		counters.inflightRequests++;
 		let returned = false;
 		try {
@@ -464,13 +515,18 @@ function refuseUnread(res, chunked, length, budget, write) {
 	let read = 0;
 	onHttpAborted(res, () => { gone = true; });
 	res.onData((chunk, isLast) => {
-		if (!reading) return;
+		// uWS still hands over chunks behind an answer that has gone out.
+		if (gone || closeBodyLoopHold(res, chunk.byteLength, !reading) || !reading) return;
 		if (isLast) {
 			reading = false;
 			write(false);
 		} else if ((read += chunk.byteLength) > limit) {
 			reading = false;
-			setImmediateTimer(() => { if (!gone) write(true); });
+			setImmediateTimer(() => {
+				if (gone) return;
+				gone = true;
+				write(true);
+			});
 		}
 	});
 }

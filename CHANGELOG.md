@@ -32,6 +32,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   by. If your app sends imports of that size at once to a slow `message` hook, send them in
   parts and wait for an answer to each. The log names such a connection with
   [`ADAPTER-ERR-LOOP-HELD`](./docs/errors.md#adapter-err-loop-held).
+- An HTTP connection that sends requests without waiting for the answers, or a body in
+  thousands of tiny chunks, so that nobody else gets an answer, is closed after 25 ms.
+  Browsers and proxies wait for each answer and never get there. A script or load test
+  with HTTP pipelining can: let it wait for its answers. The log says so with
+  [`ADAPTER-ERR-HTTP-LOOP-HELD`](./docs/errors.md#adapter-err-http-loop-held).
 - `websocket.authPathRequireOrigin: false` lets in clients that send no `Origin`, as
   documented, and no longer pages of any other site. A request to the auth path that names
   an `Origin` has to pass `allowedOrigins`. If a webview or a page on another site uses the

@@ -58,6 +58,7 @@ generate and ship their own runtime-owned references on the same release channel
 | [ADAPTER-ERR-SUBSCRIPTION-SINK-DISPLACED](#adapter-err-subscription-sink-displaced) | `runtime.subscription-accounting.sink-displaced` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.subscription-accounting event=runtime.subscription-accounting.sink-displaced severity=warn] A second adapter runtime in this worker took over the subscription accounting sink. One subscription total is now frozen and the other is charged releases it never matched.` |
 | [ADAPTER-ERR-CONTROL-EGRESS-EXHAUSTED](#adapter-err-control-egress-exhausted) | `control-egress.exhausted` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.control-egress event=control-egress.exhausted severity=warn] A connection exhausted its control-frame egress budget and was closed.` |
 | [ADAPTER-ERR-LOOP-HELD](#adapter-err-loop-held) | `ws.loop-held` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket event=ws.loop-held severity=warn] A connection sent faster than its frames could be handled, kept everything else waiting and was closed.` |
+| [ADAPTER-ERR-HTTP-LOOP-HELD](#adapter-err-http-loop-held) | `http.loop-held` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.http event=http.loop-held severity=warn] A connection sent HTTP requests faster than they could be handled, kept everything else waiting and was closed.` |
 | [ADAPTER-ERR-DESCRIPTORS-LOW](#adapter-err-descriptors-low) | `runtime.connection.descriptors-low` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.connection event=runtime.connection.descriptors-low severity=warn] New connections are closed because the process has nearly no file descriptors left.` |
 | [ADAPTER-ERR-SUBSCRIBE-OPEN](#adapter-err-subscribe-open) | `runtime.subscription.open` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.subscription event=runtime.subscription.open severity=warn] Any client can subscribe to any topic. Check access in subscribeBatch if present, or in subscribe. To require a server grant for each topic, set websocket.authorizeWireSubscribe to "strict". Set it to false to declare public access.` |
 | [ADAPTER-ERR-SUBSCRIBE-UNGRANTED](#adapter-err-subscribe-ungranted) | `runtime.subscription.ungranted` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.subscription event=runtime.subscription.ungranted severity=warn] A client subscription was refused because the handler exports upgrade and nothing granted the topic. Grant it with platform.subscribe(ws, topic), or check access in subscribeBatch if present or in subscribe. Only if every topic is public, set websocket.authorizeWireSubscribe to false.` |
@@ -178,6 +179,7 @@ Indexed events:
 - `runtime.subscription-accounting.sink-displaced` - [ADAPTER-ERR-SUBSCRIPTION-SINK-DISPLACED](#adapter-err-subscription-sink-displaced)
 - `control-egress.exhausted` - [ADAPTER-ERR-CONTROL-EGRESS-EXHAUSTED](#adapter-err-control-egress-exhausted)
 - `ws.loop-held` - [ADAPTER-ERR-LOOP-HELD](#adapter-err-loop-held)
+- `http.loop-held` - [ADAPTER-ERR-HTTP-LOOP-HELD](#adapter-err-http-loop-held)
 - `runtime.connection.descriptors-low` - [ADAPTER-ERR-DESCRIPTORS-LOW](#adapter-err-descriptors-low)
 - `runtime.subscription.open` - [ADAPTER-ERR-SUBSCRIBE-OPEN](#adapter-err-subscribe-open)
 - `runtime.subscription.ungranted` - [ADAPTER-ERR-SUBSCRIBE-UNGRANTED](#adapter-err-subscribe-ungranted)
@@ -779,6 +781,18 @@ searchable log prefix is:
 - **Next action:** Find the client by requestId. For an import of your own, send a part, wait for an answer and send the next, or make the message hook faster. Limits on ordinary traffic belong into websocket.messageAdmission.
 - **Runtime help:** `docs/errors.md#adapter-err-loop-held`
 - **Runtime sources:** [src/runtime/handler.js](../src/runtime/handler.js)
+
+<a id="adapter-err-http-loop-held"></a>
+## `ADAPTER-ERR-HTTP-LOOP-HELD`
+
+- **Code/event:** `http.loop-held`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.http event=http.loop-held severity=warn] A connection sent HTTP requests faster than they could be handled, kept everything else waiting and was closed.`
+- **Cause:** uWebSockets.js reads one connection again and again while more data waits than fits into one read (512 KiB), and nobody else on this worker has a turn meanwhile. For more than 25 ms and 64 requests in a row, this connection was the only one served. Only a client that sends requests without waiting for the answers does that, or one that sends a request body in thousands of tiny chunks. Browsers and proxies do not.
+- **Consequence:** That connection was closed without a further answer. Every other connection goes on.
+- **Automatic recovery:** None is needed. A client that connects again and sends the same way is closed again.
+- **Next action:** If the client is your own script or load test, let it wait for the answers before it sends more, and send bodies in chunks of 1 KiB or more. If it is a stranger who keeps coming back, limit the connections of an address in the firewall or put a proxy in front.
+- **Runtime help:** `docs/errors.md#adapter-err-http-loop-held`
+- **Runtime sources:** [src/runtime/handler/http-helpers.js](../src/runtime/handler/http-helpers.js)
 
 <a id="adapter-err-descriptors-low"></a>
 ## `ADAPTER-ERR-DESCRIPTORS-LOW`
