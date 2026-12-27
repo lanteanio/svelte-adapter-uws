@@ -194,6 +194,55 @@ describe('the size of a document after an update, told before it is applied', ()
 		expect(won.after).toBeGreaterThan(won.before + 300 + 100 * 3);
 	});
 
+	it.each([true, false])('reads a replacement of one map value once, checking its size and deletion (gc: %s)', async (gc) => {
+		const writer = editorOf(7);
+		writer.getMap('m').set('revision', 0);
+		const stored = Y.encodeStateAsUpdate(writer);
+		const authority = await open(stored, { gc, maxDocumentBytes: 512 });
+		try {
+			const second = editorOf(10, stored);
+			for (const [i, value] of [1, { n: 2, tags: ['a', false] }, 'three'].entries()) {
+				const update = sent(second, () => second.getMap('m').set('revision', value));
+				const prior = authority.diff('t');
+				// Neither a missing deletion length nor trailing data is a full update.
+				for (const broken of [update.slice(0, -1), Uint8Array.of(...update, 0)]) {
+					expect(authority.admitUpdate('t', broken)).toMatchObject({ ok: false, code: 'MALFORMED_UPDATE' });
+					expect(authority.diff('t')).toEqual(prior);
+				}
+				const reads = vi.spyOn(Y.UpdateDecoderV1.prototype, 'readInfo');
+				try {
+					const result = authority.admitUpdate('t', update, { source: i === 1 ? 'cluster' : 'client' });
+					expect(result.applied).toBe(true);
+					expect(reads).toHaveBeenCalledTimes(1);
+					expect(result.documentBytes).toBeGreaterThanOrEqual(authority.documentBytes('t'));
+				} finally {
+					reads.mockRestore();
+				}
+				expect(editorOf(1, authority.diff('t')).getMap('m').get('revision')).toEqual(value);
+				expect(authority.admitUpdate('t', update).code).toBe('DUPLICATE');
+			}
+			const large = sent(second, () => second.getMap('m').set('revision', 'x'.repeat(600)));
+			expect(authority.admitUpdate('t', large).code).toBe('DOCUMENT_TOO_LARGE');
+			expect(editorOf(1, authority.diff('t')).getMap('m').get('revision')).toBe('three');
+		} finally {
+			authority.destroy();
+		}
+	});
+
+	it('makes room at the size limit only if the overwritten value is collected', async () => {
+		const editor = editorOf(7);
+		editor.getMap('m').set('k', 'x'.repeat(8000));
+		const stored = Y.encodeStateAsUpdate(editor);
+		const smaller = sent(editor, () => editor.getMap('m').set('k', 'y'));
+		for (const gc of [true, false]) {
+			const authority = await open(stored, { gc, maxDocumentBytes: stored.length });
+			expect(authority.admitUpdate('t', smaller)).toMatchObject({ applied: gc, code: gc ? null : 'DOCUMENT_TOO_LARGE' });
+			if (gc) expect(authority.documentBytes('t')).toBeLessThan(100);
+			else expect(authority.diff('t')).toEqual(stored);
+			authority.destroy();
+		}
+	});
+
 	it('counts the deletes that waited for what an update brings', async () => {
 		const author = editorOf(7, state);
 		const text = sent(author, () => author.getText('t').insert(5, 'ab'.repeat(200)));

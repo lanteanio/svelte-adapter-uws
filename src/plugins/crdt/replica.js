@@ -2441,7 +2441,7 @@ function tooManyCopies(copies, limit) {
 
 const EMPTY_UPDATE_ANALYSIS = Object.freeze({ valid: true, noop: true, createsPending: false, touchesPending: false });
 
-const TEXT_INSERT_ANALYSIS = Object.freeze({ valid: true, noop: false, createsPending: false, touchesPending: false });
+const SINGLE_ITEM_ANALYSIS = Object.freeze({ valid: true, noop: false, createsPending: false, touchesPending: false });
 
 /** The type with this key if the document has it. @param {ContainerKey} parentKey @returns {Y.AbstractType<any> | null} */
 function typeOf(parentKey) {
@@ -2530,18 +2530,41 @@ function readTextAnchor(u8, state, doc) {
 	return item;
 }
 
+/**
+ * A map entry overwritten by a single ContentAny value. Its only anchor
+ * and only deletion must name the same live value. A concurrent write,
+ * a container, or an edit that can release another needs the full check.
+ * @param {Uint8Array} u8
+ * @param {{ pos: number }} state
+ * @param {Y.Doc} doc
+ */
+function mapValueGrowth(u8, state, doc) {
+	if (doc.store.pendingStructs || doc.store.pendingDs) return 0;
+	const client = readStrictVarUint(u8, state);
+	const clock = readStrictVarUint(u8, state);
+	if (client < 0 || clock < 0 || u8[state.pos++] !== 1 || !skipAny(u8, state)) return 0;
+	// One client, one range, one unit. No other deletions or trailing bytes.
+	if (u8[state.pos++] !== 1 || readStrictVarUint(u8, state) !== client || u8[state.pos++] !== 1 ||
+		readStrictVarUint(u8, state) !== clock || u8[state.pos++] !== 1 || state.pos !== u8.length) return 0;
+	const value = getDocItem(doc, { client, clock });
+	if (value === null || value.length !== 1 || value.parentSub === null || value.right !== null ||
+		!(value.content instanceof Y.ContentAny) || value.deleted ||
+		!(value.parent instanceof Y.AbstractType) || value.parent._map.get(value.parentSub) !== value || isTypeOrAncestorDeleted(value.parent)) return 0;
+	return u8.length + HEADER_BYTES - (doc.gc ? freedBytes(value.content, 0, 1) : 0);
+}
+
 /** Items between the anchors of a text insert that are not worth the general scanner, never more than the smallest comparison budget. */
 const MAX_TEXT_INSERT_RIVALS = 64;
 
 /**
- * Validate the complete single-item V1 encoding of an anchored text insert.
- * The anchors must be integrated in the same list and have been neighbours
+ * Validate the complete V1 encoding of one map replacement or text insert.
+ * Text anchors must be integrated in the same list and have been neighbours
  * there, with few items or none between them by now.
  * @param {Uint8Array} u8
  * @param {Y.Doc} doc
- * @returns {number} by how many bytes the document grows at most, or 0 when the general scanner must run instead
+ * @returns {number} upper bound on the size change, or 0 to use the general scanner
  */
-function textInsertGrowth(u8, doc) {
+function singleItemGrowth(u8, doc) {
 	// Exactly one client section and one struct.
 	if (u8[0] !== 1 || u8[1] !== 1) return 0;
 	const state = { pos: 2, clock: -1 };
@@ -2549,6 +2572,8 @@ function textInsertGrowth(u8, doc) {
 	const clock = readStrictVarUint(u8, state);
 	if (client < 0 || clock < 0 || clock !== Y.getState(doc.store, client)) return 0;
 	const info = u8[state.pos++];
+	// ContentAny with a key, a left anchor and no right anchor.
+	if (info === (128 | 32 | 8) && Number.isSafeInteger(clock + 1)) return mapValueGrowth(u8, state, doc);
 	// ContentString, no keyed parent and at least one inherited anchor.
 	if ((info & 63) !== 4 || (info & 192) === 0) return 0;
 	let lItem = null;
@@ -5441,9 +5466,9 @@ export function createCrdtAuthority(options = {}) {
 			rec.doc.store.pendingStructs === null && rec.doc.store.pendingDs === null;
 		const started = whole ? monotonicNow() : 0;
 		/** By how many bytes what the document holds can grow. */
-		let growth = textInsertGrowth(u8, rec.doc);
+		let growth = singleItemGrowth(u8, rec.doc);
 		/** @type {ReturnType<typeof analyzeUpdate>} */
-		let analysis = TEXT_INSERT_ANALYSIS;
+		let analysis = SINGLE_ITEM_ANALYSIS;
 		/** @type {Y.Doc | null} */
 		let built = null;
 		if (growth === 0) {
