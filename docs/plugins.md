@@ -1770,9 +1770,10 @@ Use the same 0.6 prerelease in the server and client. Smooth and CellSnap
 use their existing schema 1 capabilities. Update all workers and browser
 assets together when moving from an earlier prerelease.
 
-Smooth applies a binary update only after reading the complete frame. A
-truncated value, a nonfinite coordinate, extra bytes or nonzero padding
-leave the previous state and field dictionaries unchanged.
+A Smooth group can include new entities, removals and plain positions
+alongside field changes. The client applies the group only after reading
+the complete frame. A truncated value, a nonfinite coordinate, extra bytes
+or nonzero padding leave the previous state and field dictionaries unchanged.
 
 CellSnap decodes each record independently. For repeated layouts with
 16 to 96 fields, the decoder can reuse a blank object template. It checks

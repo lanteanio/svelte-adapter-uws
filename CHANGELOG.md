@@ -668,8 +668,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on `createSmoothChannel` puts them into a frame callback of your own.
 - The Smooth client takes the entries of a batch without building an event for
   each. A cell batch of 32 entities takes 30% less time and a third less memory.
-- The Smooth client reads a group once when an entity enters, leaves, returns
-  or sends a plain position; it used to start over with a slower decoder.
+- The Smooth client can use the fast group decoder even when an entity
+  enters, leaves, returns or sends a plain position.
   This adds about 170 Brotli bytes to the Smooth client.
 - An installed `setOperationalEventSink` now receives startup, readiness,
   TLS renewal, cluster and shutdown messages as structured `info` events.
