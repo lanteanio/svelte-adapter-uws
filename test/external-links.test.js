@@ -168,9 +168,24 @@ describe('bounded redirect and soft-404 crawl', () => {
 		expect(loop).toMatchObject({ ok: false, kind: 'redirect-loop' });
 	});
 
-	it('names a page behind a rate limit without failing', async () => {
-		expect(await crawlUrl('https://example.com/busy', { fetchImpl: async () => new Response('', { status: 429 }) })).toMatchObject({ ok: true, kind: 'rate-limited' });
-	});
+	it('paces requests to one site and fails on a rate limit or a missing page', async () => {
+		const times = [];
+		const site = createServer((req, res) => {
+			times.push(Date.now());
+			res.writeHead(req.url === '/busy' ? 429 : req.url === '/gone' ? 404 : 200);
+			res.end();
+		});
+		await new Promise(resolve => site.listen(0, '127.0.0.1', resolve));
+		try {
+			const root = 'http://127.0.0.1:' + site.address().port;
+			const results = await crawlExternalLinks(['/busy', '/gone', '/ok'].map(path => root + path), { allowPrivate: true });
+			expect(results.map(r => [r.ok, r.kind])).toEqual([[false, 'rate-limited'], [false, 'http-error'], [true, 'ok']]);
+			expect(times).toHaveLength(3);
+			expect(times[2] - times[0]).toBeGreaterThan(1000);
+		} finally {
+			await new Promise(resolve => site.close(resolve));
+		}
+	}, 10000);
 
 	it('recognizes not-found titles/headings without matching ordinary prose', () => {
 		expect(looksLikeSoft404('<title>Page not found</title>')).toBe(true);

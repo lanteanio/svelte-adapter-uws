@@ -218,7 +218,7 @@ export async function crawlUrl(startUrl, options = {}) {
 		clearTimeout(timer);
 		// A rate limit says nothing about the page. GitHub answers it to shared addresses.
 		if (response.status === 429) {
-			return { ok: true, kind: 'rate-limited', url: startUrl, finalUrl: current, status: response.status, redirects, detail: 'HTTP 429, not checked' };
+			return { ok: false, kind: 'rate-limited', url: startUrl, finalUrl: current, status: response.status, redirects, detail: 'HTTP 429, not checked' };
 		}
 		if (response.status >= 400) {
 			return { ok: false, kind: 'http-error', url: startUrl, finalUrl: current, status: response.status, redirects, detail: `HTTP ${response.status}` };
@@ -239,11 +239,20 @@ export async function crawlExternalLinks(urls, options = {}) {
 	const list = [...urls];
 	const results = new Array(list.length);
 	let cursor = 0;
+	// Space requests to one site while checking other sites in parallel.
+	const next = new Map();
 	const concurrency = Math.max(1, Math.min(options.concurrency ?? 4, 16));
 	async function worker() {
 		for (;;) {
 			const index = cursor++;
 			if (index >= list.length) return;
+			const origin = URL.canParse(list[index]) ? new URL(list[index]).origin : null;
+			if (origin) {
+				const now = Date.now();
+				const start = Math.max(now, next.get(origin) ?? 0);
+				next.set(origin, start + 1000);
+				if (start > now) await new Promise(resolve => setTimeout(resolve, start - now));
+			}
 			results[index] = await crawlUrl(list[index], options);
 		}
 	}
@@ -272,9 +281,6 @@ async function main() {
 		maxRedirects: numberFlag('max-redirects', DEFAULT_MAX_REDIRECTS)
 	});
 	const failed = results.filter((result) => !result.ok);
-	for (const result of results) {
-		if (result.ok && result.kind !== 'ok') console.warn(`  ? ${result.url} - ${result.detail}`);
-	}
 	console.log(`check-external-links: ${documents.length} documents, ${urls.size} unique HTTP(S) targets`);
 	for (const entry of invalid) console.error(`  x ${entry.relative}:${entry.line} ${entry.target} - ${entry.failure}`);
 	for (const result of failed) {

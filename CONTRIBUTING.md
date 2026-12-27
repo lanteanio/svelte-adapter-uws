@@ -130,6 +130,7 @@ normally. You cannot verify a runtime behaviour claim without the addon.
 | `npm run check:publish` | Packs the package through `publint` and `attw --profile esm-only` so export-map and type-resolution failures are caught before release. The hosted suite runs this command. |
 | `npm run check` | Dependency-free static and generated-parity gates, described below. Seconds, no network, no fixture. |
 | `npm run check:links` | Every `](#anchor)` in the shipped docs names a heading that exists, and every relative file link names a file that exists. External links are not fetched. |
+| `node scripts/check-external-links.js` | The scheduled check spaces requests to the same site one second apart. An HTTP 429 leaves the target unchecked and fails the run. |
 | `npm test` | `pretest` runs `npm run check`, then `vitest run` over `test/**/*.test.js`. Excludes `test/e2e/**` and `test/fixture/**`. |
 | `npm run verify:fast` | `npm run check`, named as a lane. |
 | `npm run verify:suite` | The doctor with `--require-uws`, packed publishing checks, then `npm test` (static gates via `pretest` plus the full suite under `REQUIRE_UWS=1`, including `test/smoke-command.test.js`). What the suite job runs, verbatim. |
