@@ -13,7 +13,7 @@ import * as Y from 'yjs';
  * delete over a list built in small pieces costs the square of its items:
  * seconds for a hundred thousand.
  */
-export const WIDE_DELETE_ITEMS = 1024;
+const WIDE_DELETE_ITEMS = 1024;
 
 /** Yjs copies the values on both sides of a merge, so a long row of them would cost its square. */
 const VALUES_AT_ONCE = 256;

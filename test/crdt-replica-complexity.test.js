@@ -3,6 +3,7 @@ import { runInNewContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 import * as enc from 'lib0/encoding';
 import { installFakeRuntimeClock, releaseRuntimeClock } from './_helpers.js';
+import { movesDuring } from './helpers/struct-moves.js';
 
 const counters = vi.hoisted(() => ({
 	shareSteps: 0,
@@ -1326,5 +1327,38 @@ describe('one wide delete over a list built in pairs is applied in one pass', ()
 		const pairs = await shiftsToBringAndDelete(true, TOTAL);
 		console.log(`brought-and-deleted struct-array shifts: row=${row} pairs=${pairs}`);
 		expect(pairs).toBeLessThan(50 * TOTAL);
+	}, 30_000);
+
+	it.each(['full', 'emptied before'])('merges a list in one pass when its container is deleted, %s', async (how) => {
+		// The delete names one item, the container. An item of another list after
+		// each pair keeps the pairs apart, and an emptied list comes along in the
+		// items that Yjs wants to look at once more.
+		const PAIRS = 2000;
+		const auth = createCrdtAuthority();
+		await auth.acquire('t');
+		const doc = new Y.Doc();
+		doc.clientID = C;
+		doc.on('update', (update) => expect(auth.admitUpdate('t', update).applied).toBe(true));
+		const list = new Y.Array();
+		doc.getArray('l').insert(0, [list]);
+		doc.transact(() => {
+			for (let i = 0; i < PAIRS; i++) {
+				list.insert(0, [Uint8Array.of(1), i]);
+				if (how === 'full') doc.getArray('other').insert(0, [i]);
+			}
+		});
+		if (how !== 'full') list.delete(0, 2 * PAIRS);
+		const o = new Out();
+		o.u(0); o.u(1); o.u(C); o.u(1); o.u(0); o.u(1);
+		let result;
+		const moves = movesDuring(() => { result = auth.admitUpdate('t', o.done()); });
+		expect(result.applied).toBe(true);
+		// Yjs alone moves about PAIRS * PAIRS entries.
+		expect(moves).toBeLessThan(20 * PAIRS);
+		const copy = new Y.Doc();
+		Y.applyUpdate(copy, auth.diff('t'));
+		expect(copy.getArray('l').length).toBe(0);
+		expect(copy.getArray('other').length).toBe(how === 'full' ? PAIRS : 0);
+		auth.destroy();
 	}, 30_000);
 });

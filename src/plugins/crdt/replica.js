@@ -63,7 +63,7 @@ import * as Y from 'yjs';
 import { now, monotonicNow, randomFloat, randomU32, setTimer, clearTimer } from '../../runtime/runtime.js';
 import { detachName } from '../../runtime/utils/topic.js';
 import { deletionsId } from './decode.js';
-import { isValues, mergeDeletedOf, WIDE_DELETE_ITEMS } from './merge.js';
+import { isValues, mergeDeletedOf, MergingDoc } from './merge.js';
 import { orderedPieces, relayRoom } from './order.js';
 
 import { readPluginOptions, assertBooleanOption, assertTimerCeiling } from '../_shared/options.js';
@@ -2643,10 +2643,6 @@ function readDeletes(dsClients, doc, afterClockOf, placed, brought, size, goes) 
 	let createsPending = false;
 	let pendingRanges = 0;
 	let deletes = false;
-	// Live items the ranges actually delete, counted on the walk this function
-	// already makes. A single wide range over many of them is what Yjs merges in
-	// quadratic time, so the count decides the one-pass path (WIDE_DELETE_ITEMS).
-	let reached = 0;
 	/** @type {DeleteRange[] | null} see `DeleteRange` */
 	let extraDeletes = null;
 	/** @type {Set<string> | null} */
@@ -2684,7 +2680,6 @@ function readDeletes(dsClients, doc, afterClockOf, placed, brought, size, goes) 
 				for (; index < existing.length && existing[index].id.clock < end; index++) {
 					const item = existing[index];
 					if (item.deleted) continue;
-					reached++;
 					changes = true;
 					const { id, length, content, rightOrigin } = /** @type {Y.Item} */ (item);
 					const from = Math.max(clock - id.clock, 0);
@@ -2700,10 +2695,6 @@ function readDeletes(dsClients, doc, afterClockOf, placed, brought, size, goes) 
 				for (let i = entryEndingAfter(own, clock); i < own.length && own[i].clock < end; i++) {
 					const entry = own[i];
 					if (!entry.isItem || entry.isDeletedContent) continue;
-					// A frame that brings structs and deletes them in the same update
-					// reaches them here, not through the store, so count them too or a
-					// brought list built in pairs would stall the same way.
-					reached++;
 					for (const at of [clock, end]) if (at > entry.clock && at < entry.end) size.adds += cutBytes({ client, clock: at }, entry.rightOrigin, entry.end - entry.clock);
 					if (entry.isContentType) goes.set(entry, size);
 					const { content, contentClock } = /** @type {NormalizedStruct} */ (entry.struct);
@@ -2714,7 +2705,7 @@ function readDeletes(dsClients, doc, afterClockOf, placed, brought, size, goes) 
 			else size.known += varUintLen(clock) + varUintLen(len);
 		}
 	}
-	return { createsPending, pendingRanges, deletes, extraDeletes, reached };
+	return { createsPending, pendingRanges, deletes, extraDeletes };
 }
 
 /** Index of the first of these entries, in clock order, that ends after `clock`. @param {StructEntry[]} entries @param {number} clock */
@@ -2846,7 +2837,7 @@ function analyzeDeleteOnly(u8, doc, maxCopies) {
 		pendingRanges: dels.pendingRanges,
 		touchesPending: false,
 		size: dels.deletes ? size : null,
-		manyDeletes: numDeleteRanges > FEW_PLACES || dels.reached > WIDE_DELETE_ITEMS,
+		manyDeletes: numDeleteRanges > FEW_PLACES,
 		newRoots: null,
 		extraDeletes: dels.extraDeletes,
 		deleteBytes
@@ -4051,7 +4042,7 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 		missing,
 		size: virtualAdded.size > 0 || dels.deletes ? size : null,
 		compared: built,
-		manyDeletes: numDeleteRanges > FEW_PLACES || dels.reached > WIDE_DELETE_ITEMS,
+		manyDeletes: numDeleteRanges > FEW_PLACES,
 		newRoots: scan.newRoots ?? null,
 		covered: scan.covered,
 		runs: runs.size > FEW_PLACES && !shaped ? runs : null,
@@ -4900,7 +4891,7 @@ export function createCrdtAuthority(options = {}) {
 			if (rec.loaded) return Promise.resolve(rec);
 			return rec.loading.then(() => rec);
 		}
-		const doc = new Y.Doc({ gc });
+		const doc = new MergingDoc({ gc });
 		// Route the replica's actor id through the injectable RNG so a
 		// deterministic harness reproduces identical struct ids run to run.
 		doc.clientID = randomU32();
@@ -5258,7 +5249,7 @@ export function createCrdtAuthority(options = {}) {
 		const pieces = orderedPieces(rewriteFrame(bytes, { deletes: false }));
 		if (pieces === null) return null;
 		const deletes = rewriteFrame(bytes, { keep: () => false });
-		const doc = new Y.Doc({ gc });
+		const doc = new MergingDoc({ gc });
 		doc.clientID = clientID;
 		let cap = atLeast / 2;
 		let asked = false;
