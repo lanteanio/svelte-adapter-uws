@@ -31,8 +31,13 @@ for (let n = 20; n < ${20 + TICKS}; n++) { await tick(n); peak = Math.max(peak, 
 console.log(peak / (${TICKS * movers} * 8000));
 process.exit(0);
 `;
-	// Without the second flag V8 may allocate the payloads in old space itself.
-	const output = execFileSync(process.execPath, ['--expose-gc', '--no-allocation-site-pretenuring', '--input-type=module', '--eval', script], {
+	// V8 can allocate a payload directly in old space. Incremental marking
+	// can also promote a whole tick's temporary allocations during a major
+	// collection. Neither tells us whether a flush kept the sent positions.
+	const output = execFileSync(process.execPath, [
+		'--expose-gc', '--no-allocation-site-pretenuring', '--no-incremental-marking',
+		'--input-type=module', '--eval', script
+	], {
 		encoding: 'utf8', timeout: 30000, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true
 	});
 	return Number(output.trim());
