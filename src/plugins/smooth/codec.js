@@ -1734,7 +1734,8 @@ const noStreams = { list: [], fields: [] };
  */
 function readKnownBatch(r, dict, count) {
 	const rows = knownRows.get(dict) ?? [];
-	knownRows.delete(dict);
+	// Keep the WeakMap entry, but never let a failed read reuse partial rows.
+	knownRows.set(dict, null);
 	if (rows.length !== count) rows.length = count;
 	// Not sized in advance: the app gets this list, and it should have no holes.
 	const updates = [];

@@ -1782,6 +1782,8 @@ A Smooth group can include new entities, removals and plain positions
 alongside field changes. The client applies the group only after reading
 the complete frame. A truncated value, a nonfinite coordinate, extra bytes
 or nonzero padding leave the previous state and field dictionaries unchanged.
+The decoder can reuse the field order for a known entity. A removal drops
+that cached order only after the group passes these checks.
 Removing an entity clears the field order cached for its number streams.
 When it returns, its first update supplies a fresh set of fields.
 
