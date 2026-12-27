@@ -194,6 +194,55 @@ describe('the size of a document after an update, told before it is applied', ()
 		expect(won.after).toBeGreaterThan(won.before + 300 + 100 * 3);
 	});
 
+	it.each([true, false])('reads a replacement of one map value once, checking its size and deletion (gc: %s)', async (gc) => {
+		const writer = editorOf(7);
+		writer.getMap('m').set('revision', 0);
+		const stored = Y.encodeStateAsUpdate(writer);
+		const authority = await open(stored, { gc, maxDocumentBytes: 512 });
+		try {
+			const second = editorOf(10, stored);
+			for (const [i, value] of [1, { n: 2, tags: ['a', false] }, 'three'].entries()) {
+				const update = sent(second, () => second.getMap('m').set('revision', value));
+				const prior = authority.diff('t');
+				// Neither a missing deletion length nor trailing data is a full update.
+				for (const broken of [update.slice(0, -1), Uint8Array.of(...update, 0)]) {
+					expect(authority.admitUpdate('t', broken)).toMatchObject({ ok: false, code: 'MALFORMED_UPDATE' });
+					expect(authority.diff('t')).toEqual(prior);
+				}
+				const reads = vi.spyOn(Y.UpdateDecoderV1.prototype, 'readInfo');
+				try {
+					const result = authority.admitUpdate('t', update, { source: i === 1 ? 'cluster' : 'client' });
+					expect(result.applied).toBe(true);
+					expect(reads).toHaveBeenCalledTimes(1);
+					expect(result.documentBytes).toBeGreaterThanOrEqual(authority.documentBytes('t'));
+				} finally {
+					reads.mockRestore();
+				}
+				expect(editorOf(1, authority.diff('t')).getMap('m').get('revision')).toEqual(value);
+				expect(authority.admitUpdate('t', update).code).toBe('DUPLICATE');
+			}
+			const large = sent(second, () => second.getMap('m').set('revision', 'x'.repeat(600)));
+			expect(authority.admitUpdate('t', large).code).toBe('DOCUMENT_TOO_LARGE');
+			expect(editorOf(1, authority.diff('t')).getMap('m').get('revision')).toBe('three');
+		} finally {
+			authority.destroy();
+		}
+	});
+
+	it('makes room at the size limit only if the overwritten value is collected', async () => {
+		const editor = editorOf(7);
+		editor.getMap('m').set('k', 'x'.repeat(8000));
+		const stored = Y.encodeStateAsUpdate(editor);
+		const smaller = sent(editor, () => editor.getMap('m').set('k', 'y'));
+		for (const gc of [true, false]) {
+			const authority = await open(stored, { gc, maxDocumentBytes: stored.length });
+			expect(authority.admitUpdate('t', smaller)).toMatchObject({ applied: gc, code: gc ? null : 'DOCUMENT_TOO_LARGE' });
+			if (gc) expect(authority.documentBytes('t')).toBeLessThan(100);
+			else expect(authority.diff('t')).toEqual(stored);
+			authority.destroy();
+		}
+	});
+
 	it('counts the deletes that waited for what an update brings', async () => {
 		const author = editorOf(7, state);
 		const text = sent(author, () => author.getText('t').insert(5, 'ab'.repeat(200)));
@@ -364,7 +413,35 @@ describe('the size of a document after an update, told before it is applied', ()
 		});
 	});
 
-	it('holds a document no longer than the bytes it is stored in, whatever was replaced in it', async () => {
+	it.each(['save', 'full answer', 'one missing edit'])('does not visit every item again to merge deletions (%s)', async (action) => {
+		const editor = editorOf(7, state);
+		const vector = Y.encodeStateVector(editor);
+		let saved;
+		const authority = createCrdtAuthority({ persist: { load: () => state, store: (_, bytes) => { saved = bytes; } } });
+		await authority.acquire('t');
+		const update = sent(editor, () => editor.getText('t').insert(7, 'x'));
+		expect(authority.admitUpdate('t', update).applied).toBe(true);
+		// Count reads by the real Yjs encoder. A pass to merge deletions
+		// would ask every item once more whether it was deleted.
+		const reads = vi.spyOn(Y.Item.prototype, 'deleted', 'get');
+		try {
+			const whole = Y.encodeStateAsUpdate(editor);
+			const bytes = action === 'one missing edit' ? Y.encodeStateAsUpdate(editor, vector) : whole;
+			const needed = reads.mock.calls.length;
+			expect(needed).toBeGreaterThan(cards);
+			reads.mockClear();
+			if (action === 'save') await authority.persistNow('t');
+			else if (action === 'full answer') saved = authority.diff('t');
+			else saved = authority.diff('t', vector);
+			expect(reads.mock.calls.length).toBeLessThanOrEqual(needed);
+			expect(saved).toEqual(bytes);
+		} finally {
+			reads.mockRestore();
+			authority.destroy();
+		}
+	});
+
+	it.each([false, true])('holds a document no longer than the bytes it is stored in after replacements (saved: %s)', async (save) => {
 		const start = editorOf(1000);
 		start.transact(() => {
 			for (let i = 0; i < 12; i++) start.getMap('cards').set('c' + i, new Y.Map([['x', i]]));
@@ -385,11 +462,39 @@ describe('the size of a document after an update, told before it is applied', ()
 		const reopened = Y.encodeStateAsUpdate(editorOf(1, Y.encodeStateAsUpdate(editor)));
 		const paste = sent(editor, () => editor.getText('t').insert(10, 'p'.repeat(3000)));
 		const maxDocumentBytes = reopened.length + 3000 + 120;
-		const authority = await open(stored, { maxDocumentBytes });
+		let saved;
+		const authority = createCrdtAuthority({
+			maxDocumentBytes, snapshotEvery: updates.length + 1,
+			persist: { load: () => stored, store: (_, bytes) => { saved = bytes; } }
+		});
+		await authority.acquire('t');
 		for (const update of updates) expect(authority.admitUpdate('t', update).applied).toBe(true);
-		expect(authority.documentBytes('t')).toBe(reopened.length);
+		if (save) {
+			expect((await authority.persistNow('t')).ok).toBe(true);
+			expect(saved.length).toBe(reopened.length);
+			expect(Y.encodeStateAsUpdate(editorOf(1, saved))).toEqual(reopened);
+		} else expect(authority.documentBytes('t')).toBe(reopened.length);
 		expect(authority.admitUpdate('t', paste)).toMatchObject({ applied: true });
+		expect(authority.documentBytes('t')).toBeLessThanOrEqual(maxDocumentBytes);
 		authority.destroy();
+	});
+
+	it.each([false, true])('encodes a full sync reply only once in the same format (reads v2: %s)', async (readsV2) => {
+		const editor = editorOf(7);
+		const authority = await open(Uint8Array.of(0, 0));
+		const letter = sent(editor, () => editor.getText('t').insert(0, 'x'));
+		expect(authority.admitUpdate('t', letter).applied).toBe(true);
+		// With just one item, v1 is shorter even for a reader that accepts v2.
+		const written = vi.spyOn(Y.UpdateEncoderV1.prototype, 'writeInfo');
+		try {
+			const answer = authority.answerSync('t', Uint8Array.of(0), readsV2);
+			expect(answer.format).toBe(1);
+			expect(answer.diff).toEqual(letter);
+			expect(written).toHaveBeenCalledTimes(1);
+		} finally {
+			written.mockRestore();
+			authority.destroy();
+		}
 	});
 
 	it('can delete containers whose replaced values it merged', async () => {

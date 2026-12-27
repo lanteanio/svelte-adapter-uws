@@ -2106,6 +2106,24 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 			auth.destroy();
 		}, 60_000);
 
+		it('reuses the document encoded to choose the order of a first sync', async () => {
+			const auth = createCrdtAuthority();
+			await auth.acquire('t');
+			for (const update of [first, fan(1500), chain(3000)]) expect(auth.admitUpdate('t', update).applied).toBe(true);
+			const whole = auth.diff('t');
+			const encoded = vi.spyOn(Y.UpdateEncoderV1.prototype, 'toUint8Array');
+			try {
+				const answer = auth.answerSync('t', [0], true);
+				expect(answer.pieces).toBeInstanceOf(Uint8Array);
+				expect(Buffer.compare(answer.diff, whole)).toBe(0);
+				// Ordering also encodes the pieces. Only count the full document.
+				expect(encoded.mock.results.filter(({ value }) => Buffer.compare(value, whole) === 0)).toHaveLength(1);
+			} finally {
+				encoded.mockRestore();
+				auth.destroy();
+			}
+		});
+
 		it('keeps what it told a joiner while little arrives, and no longer than a while', async () => {
 			// The clock of the process, which the test can put forward.
 			let ahead = 1_000_000;

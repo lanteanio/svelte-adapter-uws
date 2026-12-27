@@ -563,6 +563,7 @@ function applyInParts(transaction, bytes, cuts) {
  * @param {Y.Doc} doc
  * @param {Uint8Array} bytes
  * @param {{ cuts?: Map<number, number[]> | null, manyDeletes?: boolean }} [analysis] of an update that can be large
+ * @returns {boolean | 'deleted'} whether the document changed, with deletions marked for the next encoding
  */
 function applyAndDetectChange(doc, bytes, analysis = undefined) {
 	let changed = false;
@@ -584,7 +585,8 @@ function applyAndDetectChange(doc, bytes, analysis = undefined) {
 		}
 		return transaction;
 	}, REMOTE_ORIGIN);
-	if (changed || tx.deleteSet.clients.size > 0) return true;
+	if (tx.deleteSet.clients.size > 0) return 'deleted';
+	if (changed) return true;
 	for (const [client, clock] of tx.afterState) {
 		if (tx.beforeState.get(client) !== clock) return true;
 	}
@@ -2439,7 +2441,7 @@ function tooManyCopies(copies, limit) {
 
 const EMPTY_UPDATE_ANALYSIS = Object.freeze({ valid: true, noop: true, createsPending: false, touchesPending: false });
 
-const TEXT_INSERT_ANALYSIS = Object.freeze({ valid: true, noop: false, createsPending: false, touchesPending: false });
+const SINGLE_ITEM_ANALYSIS = Object.freeze({ valid: true, noop: false, createsPending: false, touchesPending: false });
 
 /** The type with this key if the document has it. @param {ContainerKey} parentKey @returns {Y.AbstractType<any> | null} */
 function typeOf(parentKey) {
@@ -2528,18 +2530,41 @@ function readTextAnchor(u8, state, doc) {
 	return item;
 }
 
+/**
+ * A map entry overwritten by a single ContentAny value. Its only anchor
+ * and only deletion must name the same live value. A concurrent write,
+ * a container, or an edit that can release another needs the full check.
+ * @param {Uint8Array} u8
+ * @param {{ pos: number }} state
+ * @param {Y.Doc} doc
+ */
+function mapValueGrowth(u8, state, doc) {
+	if (doc.store.pendingStructs || doc.store.pendingDs) return 0;
+	const client = readStrictVarUint(u8, state);
+	const clock = readStrictVarUint(u8, state);
+	if (client < 0 || clock < 0 || u8[state.pos++] !== 1 || !skipAny(u8, state)) return 0;
+	// One client, one range, one unit. No other deletions or trailing bytes.
+	if (u8[state.pos++] !== 1 || readStrictVarUint(u8, state) !== client || u8[state.pos++] !== 1 ||
+		readStrictVarUint(u8, state) !== clock || u8[state.pos++] !== 1 || state.pos !== u8.length) return 0;
+	const value = getDocItem(doc, { client, clock });
+	if (value === null || value.length !== 1 || value.parentSub === null || value.right !== null ||
+		!(value.content instanceof Y.ContentAny) || value.deleted ||
+		!(value.parent instanceof Y.AbstractType) || value.parent._map.get(value.parentSub) !== value || isTypeOrAncestorDeleted(value.parent)) return 0;
+	return u8.length + HEADER_BYTES - (doc.gc ? freedBytes(value.content, 0, 1) : 0);
+}
+
 /** Items between the anchors of a text insert that are not worth the general scanner, never more than the smallest comparison budget. */
 const MAX_TEXT_INSERT_RIVALS = 64;
 
 /**
- * Validate the complete single-item V1 encoding of an anchored text insert.
- * The anchors must be integrated in the same list and have been neighbours
+ * Validate the complete V1 encoding of one map replacement or text insert.
+ * Text anchors must be integrated in the same list and have been neighbours
  * there, with few items or none between them by now.
  * @param {Uint8Array} u8
  * @param {Y.Doc} doc
- * @returns {number} by how many bytes the document grows at most, or 0 when the general scanner must run instead
+ * @returns {number} upper bound on the size change, or 0 to use the general scanner
  */
-function textInsertGrowth(u8, doc) {
+function singleItemGrowth(u8, doc) {
 	// Exactly one client section and one struct.
 	if (u8[0] !== 1 || u8[1] !== 1) return 0;
 	const state = { pos: 2, clock: -1 };
@@ -2547,6 +2572,8 @@ function textInsertGrowth(u8, doc) {
 	const clock = readStrictVarUint(u8, state);
 	if (client < 0 || clock < 0 || clock !== Y.getState(doc.store, client)) return 0;
 	const info = u8[state.pos++];
+	// ContentAny with a key, a left anchor and no right anchor.
+	if (info === (128 | 32 | 8) && Number.isSafeInteger(clock + 1)) return mapValueGrowth(u8, state, doc);
 	// ContentString, no keyed parent and at least one inherited anchor.
 	if ((info & 63) !== 4 || (info & 192) === 0) return 0;
 	let lItem = null;
@@ -4363,6 +4390,7 @@ export function createCrdtAuthority(options = {}) {
 	 *   historyBytes: number,
 	 *   waitingBytes: number,
 	 *   changes: number,
+	 *   mergeDeletes: boolean, items were deleted since the last encoding
 	 *   order: { vector: Uint8Array | null, structs: number, changes: number, at: number, took: number } | null,
 	 *   v2FromBytes: number,
 	 *   knownRootTypes: Set<string>,
@@ -4453,7 +4481,12 @@ export function createCrdtAuthority(options = {}) {
 
 	/** Encode a document and note its exact size. @param {TopicRecord} rec */
 	function refreshExactBytes(rec) {
-		if (!rec.docBytesExact) mergeDeleted(rec.doc, rec.doc.store.clients.keys());
+		// Inserting text or adding a key leaves no deleted items to merge.
+		// A pass over the whole document for those edits would slow every save.
+		if (rec.mergeDeletes) {
+			mergeDeleted(rec.doc, rec.doc.store.clients.keys());
+			rec.mergeDeletes = false;
+		}
 		const measured = measureDocument(rec.doc);
 		noteBytes(rec, measured);
 		return measured;
@@ -4865,6 +4898,7 @@ export function createCrdtAuthority(options = {}) {
 			historyBytes: EMPTY_DOC_ENCODED_BYTES,
 			waitingBytes: 0,
 			changes: 0,
+			mergeDeletes: false,
 			order: null,
 			v2FromBytes: 0,
 			knownRootTypes: new Set(),
@@ -5320,19 +5354,21 @@ export function createCrdtAuthority(options = {}) {
 	 * long, and need no count. The answer holds for the document as it is, and
 	 * while little arrives for `SYNC_REST` times the time it took.
 	 * @param {TopicRecord} rec a loaded topic in which nothing waits
-	 * @returns {Uint8Array | null} a state vector, or null to build the document from one update
+	 * @returns {{ vector: Uint8Array | null, full?: Uint8Array } | null} the order and any bytes already written to choose it
 	 */
 	function syncBase(rec) {
 		const structs = countStructs(rec.doc);
 		if (structs ** 2 * 3 <= ORDERED_BUILD_AT) return null;
 		const kept = rec.order;
 		if (kept !== null && (kept.changes === rec.changes ||
-			(structs - kept.structs <= SYNC_SUFFIX_STRUCTS && monotonicNow() - kept.at < kept.took * SYNC_REST))) return kept.vector;
+			(structs - kept.structs <= SYNC_SUFFIX_STRUCTS && monotonicNow() - kept.at < kept.took * SYNC_REST))) return kept;
 		const started = monotonicNow();
 		const least = Math.min(orderedBuildAt(structs), maxBuildComparisons);
 		let built = null;
+		let full;
 		if (buildBound(rec.doc) > least) {
 			const bytes = refreshExactBytes(rec).encoded;
+			full = bytes;
 			const blank = new Y.Doc({ gc });
 			/** @param {number} limit */
 			const asOne = (limit) => countAsOne(bytes, blank, limit).compared ?? Infinity;
@@ -5340,7 +5376,7 @@ export function createCrdtAuthority(options = {}) {
 			blank.destroy();
 			built?.destroy();
 		}
-		return noteOrder(rec, built !== null, started);
+		return { vector: noteOrder(rec, built !== null, started), full };
 	}
 
 	/**
@@ -5430,9 +5466,9 @@ export function createCrdtAuthority(options = {}) {
 			rec.doc.store.pendingStructs === null && rec.doc.store.pendingDs === null;
 		const started = whole ? monotonicNow() : 0;
 		/** By how many bytes what the document holds can grow. */
-		let growth = textInsertGrowth(u8, rec.doc);
+		let growth = singleItemGrowth(u8, rec.doc);
 		/** @type {ReturnType<typeof analyzeUpdate>} */
-		let analysis = TEXT_INSERT_ANALYSIS;
+		let analysis = SINGLE_ITEM_ANALYSIS;
 		/** @type {Y.Doc | null} */
 		let built = null;
 		if (growth === 0) {
@@ -5527,6 +5563,7 @@ export function createCrdtAuthority(options = {}) {
 		rec.historyBytes += growth;
 		rec.waitingBytes = analysis.touchesPending ? waitingBytesOf(store) : waiting;
 		rec.docBytesExact = false;
+		if (changed === 'deleted') rec.mergeDeletes = true;
 		recordAdmission(topic, rec, null, analysis.newRoots);
 		if (whole) noteOrder(rec, false, started);
 		return { ok: true, applied: true, bytes: u8, code: null, documentBytes: boundOf(rec) };
@@ -5628,7 +5665,9 @@ export function createCrdtAuthority(options = {}) {
 				const withheld = rec.doc.store.pendingStructs?.count > MAX_SENT_WAITING_STRUCTS;
 				const svLimit = Math.max(maxUpdateBytes, maxDocumentBytes);
 				const norm = normalizeBoundedBytes(stateVector, svLimit);
-				if (norm.ok && norm.bytes.length > 0 && scanStateVector(norm.bytes)) {
+				// A vector with no clients asks for the whole document. Encoding
+				// a delta first would write the same bytes twice after an edit.
+				if (norm.ok && norm.bytes.length > 0 && norm.bytes[0] !== 0 && scanStateVector(norm.bytes)) {
 					try {
 						if (withheld) return encodeIntegrated(rec.doc, norm.bytes, true);
 						const delta = encodeState(rec.doc, norm.bytes);
@@ -5679,10 +5718,12 @@ export function createCrdtAuthority(options = {}) {
 			const empty = stateVector?.length === 1 && stateVector[0] === 0;
 			const whole = (empty || stateVector === null || stateVector === undefined) && rec?.loaded &&
 				!rec.doc.store.pendingStructs && !rec.doc.store.pendingDs;
-			const pieces = whole ? syncBase(rec) : null;
-			if (pieces !== null) return { format: 1, diff: authority.diff(topic, stateVector), pieces };
-			if (whole && empty && readsV2) {
-				const v1Bytes = rec.docBytesExact ? rec.encodedBytes : refreshExactBytes(rec).encodedBytes;
+			const order = whole ? syncBase(rec) : null;
+			const pieces = order?.vector;
+			let full = order?.full;
+			if (!pieces && whole && empty && readsV2) {
+				if (!rec.docBytesExact) full = refreshExactBytes(rec).encoded;
+				const v1Bytes = rec.encodedBytes;
 				if (v1Bytes >= rec.v2FromBytes) {
 					const bytes = encodeWholeV2(rec.doc);
 					if (bytes !== null && bytes.byteLength < v1Bytes) return { format: 2, diff: bytes };
@@ -5690,7 +5731,8 @@ export function createCrdtAuthority(options = {}) {
 					rec.v2FromBytes = v1Bytes * 2;
 				}
 			}
-			return { format: 1, diff: authority.diff(topic, stateVector) };
+			const diff = full ? (full.byteLength <= maxDocumentBytes ? full : null) : authority.diff(topic, stateVector);
+			return pieces ? { format: 1, diff, pieces } : { format: 1, diff };
 		},
 
 		/**
