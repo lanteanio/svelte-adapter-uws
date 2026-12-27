@@ -58,12 +58,12 @@ function without(deletes, known) {
  * Whether a server lacks something of an update.
  * @param {Uint8Array} update
  * @param {Map<number, number>} clocks the server's state
- * @param {() => Deletes} known the server's deletes
+ * @param {(() => Deletes) | null} known the server's deletes, null when nothing tells them: then only structs count
  */
 export function lacks(update, clocks, known) {
 	const { structs, ds } = Y.decodeUpdate(update);
 	return structs.some(({ id, length }) => id.clock + length > (clocks.get(id.client) ?? 0)) ||
-		(ds.clients.size > 0 && without(ds.clients, known()).size > 0);
+		(known !== null && ds.clients.size > 0 && without(ds.clients, known()).size > 0);
 }
 
 /**

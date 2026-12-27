@@ -24,6 +24,10 @@ export interface CrdtChannelTransport {
 	sync: (stateVector: number[], mountId: number) => Promise<{
 		topic?: string;
 		access?: Partial<CrdtAccess> | null;
+		/**
+		 * What this replica lacks. Without it the channel sees from `sv` which
+		 * inserts the server is missing, but not which deletes.
+		 */
 		diff?: number[] | Uint8Array | null;
 		/** The Yjs update format of `diff`, both from `authority.answerSync`. Left out it is 1. */
 		format?: 1 | 2;
