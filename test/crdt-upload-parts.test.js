@@ -10,24 +10,30 @@ import { CRDT_TOPIC_PREFIX } from '../src/plugins/crdt/server.js';
 import { cut, pack } from '../src/plugins/crdt/parts.js';
 
 const cleanups = [];
-afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
+/** What a handler of the server has thrown. The server only closes the connection for it, and the client comes back. */
+const faults = [];
+afterEach(async () => {
+	for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+	expect(faults.splice(0)).toEqual([]);
+});
 
-/** What a document holds, read from a replica of its own. */
-function read(bytes) {
+/** What a document holds, read from a replica of its own. Nothing in it waits for an edit, unless `waits` says that it may. */
+function read(bytes, waits = false) {
 	const doc = new Y.Doc();
 	Y.applyUpdate(doc, bytes);
 	const { pendingStructs, pendingDs } = doc.store;
 	const view = { cards: doc.getMap('cards').toJSON(), order: doc.getArray('order').toArray(), text: doc.getText('text').toString() };
 	doc.destroy();
-	expect(pendingStructs ?? pendingDs).toBeNull();
+	if (!waits) expect(pendingStructs ?? pendingDs).toBeNull();
 	return view;
 }
 
 /**
  * A server with one document, and a client that has it open.
- * @param {{ limits?: { maxUpdateBytes?: number, maxFrameBytes?: number, maxDocumentBytes?: number }, maxPayloadLength?: number, stored?: Uint8Array }} [options]
+ * `waits`: the document may hold edits that wait for another. `omits`: the answer to a sync leaves out an empty diff.
+ * @param {{ limits?: { maxUpdateBytes?: number, maxFrameBytes?: number, maxDocumentBytes?: number }, maxPayloadLength?: number, stored?: Uint8Array, waits?: boolean, omits?: boolean }} [options]
  */
-async function open({ limits = {}, maxPayloadLength, stored } = {}) {
+async function open({ limits = {}, maxPayloadLength, stored, waits, omits } = {}) {
 	const { createTestServer } = await import('../src/testing.js');
 	const create = async (bytes) => {
 		const authority = createCrdtAuthority({
@@ -47,7 +53,7 @@ async function open({ limits = {}, maxPayloadLength, stored } = {}) {
 		/** Decides whether an update that arrived is looked at. */
 		take: (_bytes) => true,
 		onSync: () => {},
-		get view() { return read(test.authority.diff('doc')); },
+		get view() { return read(test.authority.diff('doc'), waits); },
 		get updates() { return test.arrived.filter((entry) => entry !== 'sync'); },
 		async restart(bytes = null) { test.authority.destroy(); test.authority = await create(bytes); },
 		drop() { for (const ws of sockets) ws.close(); },
@@ -60,27 +66,31 @@ async function open({ limits = {}, maxPayloadLength, stored } = {}) {
 		}
 	};
 	const sockets = new Set();
+	const receive = (ws, { data, platform }) => {
+		const { call, id, sv, bytes } = JSON.parse(Buffer.from(data).toString());
+		if (call === 'update') {
+			test.arrived.push(bytes.length);
+			if (!test.take(bytes)) return;
+			const result = test.authority.admitUpdate('doc', bytes);
+			if (result.applied) test.states.push(JSON.stringify(test.view));
+			else if (!result.ok) test.refused.push(result.code);
+		} else if (call === 'sync') {
+			test.arrived.push('sync');
+			test.onSync(ws);
+			const diff = test.authority.diff('doc', sv);
+			platform.send(ws, 'answer', 'reply', {
+				id, topic: 'doc', access: { read: true, write: true }, ...limits,
+				diff: omits && diff.every((byte) => byte === 0) ? undefined : [...diff], sv: [...test.authority.stateVector('doc')]
+			});
+		}
+	};
 	const server = await createTestServer({
 		maxPayloadLength: maxPayloadLength ?? 2 ** 23,
 		handler: {
 			open(ws) { sockets.add(ws); },
 			close(ws) { sockets.delete(ws); },
-			async message(ws, { data, platform }) {
-				const { call, id, sv, bytes } = JSON.parse(Buffer.from(data).toString());
-				if (call === 'update') {
-					test.arrived.push(bytes.length);
-					if (!test.take(bytes)) return;
-					const result = test.authority.admitUpdate('doc', bytes);
-					if (result.applied) test.states.push(JSON.stringify(test.view));
-					else if (!result.ok) test.refused.push(result.code);
-				} else if (call === 'sync') {
-					test.arrived.push('sync');
-					test.onSync(ws);
-					platform.send(ws, 'answer', 'reply', {
-						id, topic: 'doc', access: { read: true, write: true }, ...limits,
-						diff: [...test.authority.diff('doc', sv)], sv: [...test.authority.stateVector('doc')]
-					});
-				}
+			message(ws, message) {
+				try { receive(ws, message); } catch (error) { faults.push(error); }
 			}
 		}
 	});
@@ -439,30 +449,26 @@ function editBoard({ channel, cards, order, text, mine }, steps, seed = 7) {
 
 	it.each([['before the upload', 0], ['between two parts', 3]])('goes on when an edit waits for one that got lost %s', async (_name, at) => {
 		const [lost, ...rest] = typist('[lost ', 'and ', 'found]');
-		const test = await open({ limits: { maxUpdateBytes: 4096 } });
+		const test = await open({ limits: { maxUpdateBytes: 4096 }, waits: true });
 		let syncs = 0;
 		const arrive = () => { for (const update of rest) test.authority.admitUpdate('doc', update); };
 		test.onSync = () => { if (syncs++ === at) arrive(); };
 		for (let i = 0; i < 20; i++) test.cards.set('c' + i, String(i % 10).repeat(1500));
-		const onServer = () => {
-			const doc = new Y.Doc();
-			Y.applyUpdate(doc, test.authority.diff('doc'));
-			return { cards: doc.getMap('cards').toJSON(), text: doc.getText('text').toString() };
-		};
-		await vi.waitFor(() => expect(onServer().cards).toEqual(test.cards.toJSON()), 4000);
+		await vi.waitFor(() => expect(test.view.cards).toEqual(test.cards.toJSON()), 4000);
 		await vi.waitFor(() => expect(test.channel.synced && !test.channel.degraded).toBe(true));
 		expect(test.refused).toEqual([]);
 		// None of the parts went up twice, and typing goes on.
 		expect(new Set(test.sent.map(String)).size).toBe(test.sent.length);
 		test.text.insert(0, 'typed later');
-		await vi.waitFor(() => expect(onServer().text).toBe('typed later'));
+		await vi.waitFor(() => expect(test.view.text).toBe('typed later'));
 		test.authority.admitUpdate('doc', lost);
-		expect(test.view.text).toContain('[lost and found]');
+		// Nothing waits any more.
+		expect(read(test.authority.diff('doc')).text).toContain('[lost and found]');
 	});
 
 	it('gives a server that has lost it also what waits here for an edit', async () => {
 		const [lost, ...rest] = typist('[', ...'abc'.split('').map((letter) => letter.repeat(3000)), ']');
-		const test = await open({ limits: { maxUpdateBytes: 4096 } });
+		const test = await open({ limits: { maxUpdateBytes: 4096 }, waits: true });
 		for (const update of rest) test.authority.admitUpdate('doc', update);
 		await vi.waitFor(() => expect(test.channel.synced).toBe(true));
 		await test.restart();
@@ -472,7 +478,7 @@ function editBoard({ channel, cards, order, text, mine }, steps, seed = 7) {
 		expect(Math.max(...test.updates)).toBeLessThanOrEqual(4096);
 		test.authority.admitUpdate('doc', lost);
 		await vi.waitFor(() => expect(test.view.text).toBe('[' + 'a'.repeat(3000) + 'b'.repeat(3000) + 'c'.repeat(3000) + ']'));
-		expect(test.view.cards).toEqual(test.cards.toJSON());
+		expect(read(test.authority.diff('doc')).cards).toEqual(test.cards.toJSON());
 	});
 
 	it('gives a value back that is larger than a part, when one frame can carry it', async () => {
@@ -560,8 +566,11 @@ function editBoard({ channel, cards, order, text, mine }, steps, seed = 7) {
 		expect(test.view.text).toContain('[theirs]');
 	}, 20_000);
 
-	it('says that it is not in sync when the server never takes the last update', async () => {
-		const test = await open({ limits: { maxUpdateBytes: 4096 } });
+	it.each([
+		['', false],
+		[', also with a transport that leaves out an empty diff', true]
+	])('says that it is not in sync when the server never takes the last update%s', async (_name, omits) => {
+		const test = await open({ limits: { maxUpdateBytes: 4096 }, omits });
 		await test.done();
 		test.take = () => false;
 		test.text.insert(0, 'typed');
@@ -574,6 +583,30 @@ function editBoard({ channel, cards, order, text, mine }, steps, seed = 7) {
 		test.take = () => true;
 		await test.done(8000);
 	}, 15_000);
+
+	it.each([
+		['deletes', 0],
+		['deletes with a text after them', 2000]
+	])('goes up over a transport that leaves out an empty diff: %s', async (_name, typed) => {
+		const test = await open({ limits: { maxUpdateBytes: 500 }, omits: true });
+		test.text.insert(0, 'ab'.repeat(400));
+		await test.done();
+		await test.offline(() => {
+			for (let i = 400; i > 0; i--) test.text.delete(i * 2 - 1, 1);
+			if (typed > 0) test.text.insert(test.text.length, 'c'.repeat(typed));
+		});
+		await test.done();
+		expect(test.view.text).toBe('a'.repeat(400) + 'c'.repeat(typed));
+		expect(test.refused).toEqual([]);
+		// The next exchange is no reason for doubt either.
+		const states = [], { length } = test.arrived;
+		test.channel.onState(({ synced, degraded }) => states.push(synced && !degraded));
+		test.channel.resync();
+		await vi.waitFor(() => expect(test.arrived.length).toBeGreaterThan(length + 1));
+		await test.done();
+		expect(states).not.toContain(false);
+		expect(test.arrived.slice(length).filter((entry) => entry === 'sync')).toHaveLength(1);
+	});
 
 	it('arrives when it is more than the channel keeps of its edits', async () => {
 		const test = await open({ limits: { maxUpdateBytes: 2 ** 20, maxDocumentBytes: 2 ** 24 }, maxPayloadLength: 2 ** 23 });

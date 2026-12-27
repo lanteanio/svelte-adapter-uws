@@ -8,6 +8,8 @@
 // connection's mocked socket, the same harness shape as smooth-channel.test.js.
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import * as Y from 'yjs';
 
 class MockWebSocket {
@@ -385,6 +387,38 @@ describe('sync lifecycle', () => {
 		expect(ch.map().get('server')).toBe(1);
 		expect(s.doc.getMap('root').get('local')).toBe(2);
 		expect(s.uploads.length).toBe(1); // exactly the one merged exchange blob
+		ch.destroy();
+	});
+
+	it.each([
+		['when an answer confirms it', async (s, ch) => {
+			ch.resync();
+			await vi.waitFor(() => expect(s.syncs).toHaveLength(2));
+		}],
+		['when the document is replaced', async (s, ch) => {
+			s.access = { read: true, write: false, comment: false };
+			ch.resync();
+			await vi.waitFor(() => expect(ch.readOnly && ch.synced).toBe(true));
+		}],
+		['when the connection is gone', () => MockWebSocket._last.close()]
+	])('lets go of the bytes of an upload %s', async (_name, settle) => {
+		setFlagsFromString('--expose-gc');
+		const gc = runInNewContext('gc');
+		const buffers = async () => {
+			await flush();
+			gc();
+			gc();
+			return process.memoryUsage().arrayBuffers;
+		};
+		const s = makeServer();
+		const before = await buffers();
+		const ch = createCrdtChannel({ transport: s.transport, reconcileIntervalMs: 0 });
+		ch.text('t').insert(0, 'x'.repeat(2_000_000));
+		await vi.waitFor(() => expect(s.uploads).toHaveLength(1));
+		// Until then it is there to compare with the next answer.
+		expect(await buffers() - before).toBeGreaterThan(1_900_000);
+		await settle(s, ch);
+		expect(await buffers() - before).toBeLessThan(500_000);
 		ch.destroy();
 	});
 
