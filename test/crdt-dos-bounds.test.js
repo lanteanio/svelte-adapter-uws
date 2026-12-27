@@ -1447,6 +1447,73 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 				auth.destroy();
 			}
 		});
+
+		it('bounds the deletes that may wait for a client\'s not-yet-created clocks', async () => {
+			// A peer deletes every second one of client 5's future clocks before they
+			// exist. Unbounded, those waiting deletes would charge client 5's own later
+			// run past the copy limit on every sync and strand it. The authority caps how
+			// many may wait (client source), so the run still integrates.
+			const auth = createCrdtAuthority();
+			try {
+				await auth.acquire('t');
+				// Flood speculative deletes in chunks of 1,000; past the cap they are refused.
+				let retained = 0;
+				let refused = false;
+				for (let chunk = 0; chunk < 20; chunk++) {
+					const clocks = Array.from({ length: 1000 }, (_, i) => 1 + 2 * (chunk * 1000 + i));
+					const r = auth.admitUpdate('t', deletesAt(clocks));
+					if (r.code === 'UPDATE_TOO_COMPLEX') { refused = true; break; }
+					expect(r).toMatchObject({ applied: true });
+					retained += 1000;
+				}
+				expect(refused).toBe(true);
+				expect(retained).toBeLessThanOrEqual(1024);
+				// Client 5's run now integrates instead of being charged for 20,000 cuts.
+				const result = auth.admitUpdate('t', runOf(40000));
+				expect(result.code).not.toBe('UPDATE_TOO_COMPLEX');
+				expect(result.applied).toBe(true);
+				const viewer = new Y.Doc();
+				Y.applyUpdate(viewer, auth.diff('t'));
+				expect(viewer.getArray('a').length).toBeGreaterThan(0);
+				viewer.destroy();
+			} finally {
+				auth.destroy();
+			}
+		});
+
+		it('bounds waiting deletes even on a frame that needs repair', async () => {
+			// A struct whose anchors are out of order routes the frame through the repair
+			// path, which re-analyses it. The waiting-delete bound must hold there too, or a
+			// peer slips an unbounded speculative delete set past it by attaching one struct.
+			const seed = new Y.Doc();
+			seed.clientID = 5;
+			seed.getArray('a').insert(0, [10, 20]); // client 5, clocks 0 and 1
+			// One client-7 item names origin (5,1) with right origin (5,0): its right sits
+			// left of its left, so the authority repairs it. `dels` single-unit deletes for a
+			// client that does not exist yet ride along.
+			const frame = (dels) => {
+				const b = [];
+				const vu = (n) => { for (; n > 127; n = Math.floor(n / 128)) b.push(128 | (n % 128)); b.push(n); };
+				vu(1); vu(1); vu(7); vu(0);
+				b.push(195); vu(5); vu(1); vu(5); vu(0); vu(1); b.push(0);
+				if (dels > 0) { vu(1); vu(9); vu(dels); for (let i = 0; i < dels; i++) { vu(1 + 2 * i); vu(1); } } else vu(0);
+				return Uint8Array.from(b);
+			};
+			// The inverted-anchor struct on its own repairs and applies.
+			const ok = createCrdtAuthority();
+			try {
+				await ok.acquire('t');
+				ok.admitUpdate('t', Y.encodeStateAsUpdate(seed));
+				expect(ok.admitUpdate('t', frame(0)).applied).toBe(true);
+			} finally { ok.destroy(); }
+			// The same struct cannot smuggle a speculative delete flood past the bound.
+			const guarded = createCrdtAuthority();
+			try {
+				await guarded.acquire('t');
+				guarded.admitUpdate('t', Y.encodeStateAsUpdate(seed));
+				expect(guarded.admitUpdate('t', frame(1100))).toMatchObject({ ok: false, code: 'UPDATE_TOO_COMPLEX', limit: 1024 });
+			} finally { guarded.destroy(); }
+		});
 	});
 
 	describe('structs that wait for others', () => {
