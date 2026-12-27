@@ -208,7 +208,9 @@ Traefik. They fit the settings of this page. For the four copies of Compose take
 [Several servers](./proxies.md#several-servers) and name the ports 3000, 3001, 3002 and 3003 in it.
 
 The app refuses request bodies of more than 512 KB, whatever the proxy lets through. If visitors
-send larger files, add `BODY_SIZE_LIMIT=20M` to the settings of the app.
+send larger files, add `BODY_SIZE_LIMIT=20M` to the settings of the app. On Windows, each upload
+that the app does not read yet can then take that much memory, when a proxy or program on the same
+machine sends it in pieces of 1 MB or more.
 
 If you have no proxy yet, Caddy is the shortest way, because it gets the certificate itself. The
 domain has to point to the server, and ports 80 and 443 have to be open.

@@ -1362,6 +1362,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   did not fit into the socket, although the visitor had read everything. It could
   happen when the application paused, or wrote only a little, after that chunk. A
   response with a `Content-Length` could keep up to 16 KB back until the next chunk.
+  Nor is it when the visitor stops reading at that point for a while.
 - A streamed response fails when the application detaches the buffer of a chunk
   before it was sent. Without a declared length the chunk was left out silently.
 - `staticHeaders` reserves `transfer-encoding` so static response framing

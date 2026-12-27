@@ -21,7 +21,7 @@ import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { resolveRequestId, writeChunkWithBackpressure } from '../utils.js';
 import { randomUuid, setTimer, clearTimer, setImmediateTimer, clearImmediateTimer } from '../runtime.js';
 import { onHttpAborted, PayloadTooLargeError, send400, send413, send500, endBodyless, bodylessCanClose, assertResponseStatus, declaresBody, refuseHeaders, drainLimit, DRAIN_ALLOWANCE } from './http-helpers.js';
-import { WRITABLE_LIMIT_MS, drainUnnoticed, onWritable } from '../utils/writable-wait.js';
+import { WRITABLE_LIMIT_MS, drainUnnoticed, onWritable, silenceGuard } from '../utils/writable-wait.js';
 import { untrustedHop } from '../utils/trusted-proxies.js';
 import { canonicalizeAddress } from '../utils/address.js';
 import { is_tls, origin, address_header, bodyLimitFor, get_origin, isTrustedProxyPeer, WS_COMPRESSION_ON, trusted_proxies, resolveClientIp } from './config.js';
@@ -1928,18 +1928,24 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 		// chunk goes out in the head's cork either way.
 		/** @type {true | false | Promise<boolean>} */
 		let result = true;
+		let written = firstBytes.byteLength;
 		res.cork(() => {
 			const declared = framedLength(response.status, writeHeaders(res, response));
 			if (declared !== null) framed = new FramedBody(res, declared, state, target, requestId);
 			result = write(firstBytes, true);
 			const next = result === true && !state.aborted ? inHand() : null;
-			if (next !== null) result = write(next, true);
+			if (next !== null) {
+				written += next.byteLength;
+				result = write(next, true);
+			}
 		});
 		if (state.aborted) return;
 		if (result === true) drainUnnoticed(res);
+		const stayOpen = silenceGuard(res);
 		for (;;) {
 			if (result === false) break;
 			if (result !== true && (!(await result) || state.aborted)) break;
+			stayOpen(written);
 			let bytes = inHand();
 			if (bytes === null) {
 				const next = pending || reader.read();
@@ -1950,6 +1956,7 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 				bytes = responseChunkBytes(value);
 			}
 			if (bytes.byteLength === 0 && bytes.buffer.detached) throw detachedChunk();
+			written = bytes.byteLength;
 			result = write(bytes);
 		}
 	} finally {
