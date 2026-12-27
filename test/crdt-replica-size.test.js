@@ -430,6 +430,24 @@ describe('the size of a document after an update, told before it is applied', ()
 		authority.destroy();
 	});
 
+	it.each([false, true])('encodes a full sync reply only once in the same format (reads v2: %s)', async (readsV2) => {
+		const editor = editorOf(7);
+		const authority = await open(Uint8Array.of(0, 0));
+		const letter = sent(editor, () => editor.getText('t').insert(0, 'x'));
+		expect(authority.admitUpdate('t', letter).applied).toBe(true);
+		// With just one item, v1 is shorter even for a reader that accepts v2.
+		const written = vi.spyOn(Y.UpdateEncoderV1.prototype, 'writeInfo');
+		try {
+			const answer = authority.answerSync('t', Uint8Array.of(0), readsV2);
+			expect(answer.format).toBe(1);
+			expect(answer.diff).toEqual(letter);
+			expect(written).toHaveBeenCalledTimes(1);
+		} finally {
+			written.mockRestore();
+			authority.destroy();
+		}
+	});
+
 	it('can delete containers whose replaced values it merged', async () => {
 		const editor = editorOf(1);
 		const boxes = editor.getArray('boxes');

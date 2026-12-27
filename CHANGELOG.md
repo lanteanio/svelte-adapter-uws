@@ -428,6 +428,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [the default changes](./docs/migrations/0.5-to-0.6.md#default-changes).
 - Saving a CRDT document or answering a sync after typing takes less time. The
   server no longer visits every item to merge deletions before writing the bytes.
+- On a first sync after an edit, the CRDT authority no longer encodes the whole
+  document twice in the same format to answer a client with an empty state vector.
 - A client update that would take a CRDT document within a few hundred bytes of
   `maxDocumentBytes` can be refused with `DOCUMENT_TOO_LARGE`. These bytes are left to
   what another instance accepted at the same moment. `documentBytes` in a result of

@@ -5329,19 +5329,21 @@ export function createCrdtAuthority(options = {}) {
 	 * long, and need no count. The answer holds for the document as it is, and
 	 * while little arrives for `SYNC_REST` times the time it took.
 	 * @param {TopicRecord} rec a loaded topic in which nothing waits
-	 * @returns {Uint8Array | null} a state vector, or null to build the document from one update
+	 * @returns {{ vector: Uint8Array | null, full?: Uint8Array } | null} the order and any bytes already written to choose it
 	 */
 	function syncBase(rec) {
 		const structs = countStructs(rec.doc);
 		if (structs ** 2 * 3 <= ORDERED_BUILD_AT) return null;
 		const kept = rec.order;
 		if (kept !== null && (kept.changes === rec.changes ||
-			(structs - kept.structs <= SYNC_SUFFIX_STRUCTS && monotonicNow() - kept.at < kept.took * SYNC_REST))) return kept.vector;
+			(structs - kept.structs <= SYNC_SUFFIX_STRUCTS && monotonicNow() - kept.at < kept.took * SYNC_REST))) return kept;
 		const started = monotonicNow();
 		const least = Math.min(orderedBuildAt(structs), maxBuildComparisons);
 		let built = null;
+		let full;
 		if (buildBound(rec.doc) > least) {
 			const bytes = refreshExactBytes(rec).encoded;
+			full = bytes;
 			const blank = new Y.Doc({ gc });
 			/** @param {number} limit */
 			const asOne = (limit) => countAsOne(bytes, blank, limit).compared ?? Infinity;
@@ -5349,7 +5351,7 @@ export function createCrdtAuthority(options = {}) {
 			blank.destroy();
 			built?.destroy();
 		}
-		return noteOrder(rec, built !== null, started);
+		return { vector: noteOrder(rec, built !== null, started), full };
 	}
 
 	/**
@@ -5638,7 +5640,9 @@ export function createCrdtAuthority(options = {}) {
 				const withheld = rec.doc.store.pendingStructs?.count > MAX_SENT_WAITING_STRUCTS;
 				const svLimit = Math.max(maxUpdateBytes, maxDocumentBytes);
 				const norm = normalizeBoundedBytes(stateVector, svLimit);
-				if (norm.ok && norm.bytes.length > 0 && scanStateVector(norm.bytes)) {
+				// A vector with no clients asks for the whole document. Encoding
+				// a delta first would write the same bytes twice after an edit.
+				if (norm.ok && norm.bytes.length > 0 && norm.bytes[0] !== 0 && scanStateVector(norm.bytes)) {
 					try {
 						if (withheld) return encodeIntegrated(rec.doc, norm.bytes, true);
 						const delta = encodeState(rec.doc, norm.bytes);
@@ -5689,10 +5693,12 @@ export function createCrdtAuthority(options = {}) {
 			const empty = stateVector?.length === 1 && stateVector[0] === 0;
 			const whole = (empty || stateVector === null || stateVector === undefined) && rec?.loaded &&
 				!rec.doc.store.pendingStructs && !rec.doc.store.pendingDs;
-			const pieces = whole ? syncBase(rec) : null;
-			if (pieces !== null) return { format: 1, diff: authority.diff(topic, stateVector), pieces };
-			if (whole && empty && readsV2) {
-				const v1Bytes = rec.docBytesExact ? rec.encodedBytes : refreshExactBytes(rec).encodedBytes;
+			const order = whole ? syncBase(rec) : null;
+			const pieces = order?.vector;
+			let full = order?.full;
+			if (!pieces && whole && empty && readsV2) {
+				if (!rec.docBytesExact) full = refreshExactBytes(rec).encoded;
+				const v1Bytes = rec.encodedBytes;
 				if (v1Bytes >= rec.v2FromBytes) {
 					const bytes = encodeWholeV2(rec.doc);
 					if (bytes !== null && bytes.byteLength < v1Bytes) return { format: 2, diff: bytes };
@@ -5700,7 +5706,8 @@ export function createCrdtAuthority(options = {}) {
 					rec.v2FromBytes = v1Bytes * 2;
 				}
 			}
-			return { format: 1, diff: authority.diff(topic, stateVector) };
+			const diff = full ? (full.byteLength <= maxDocumentBytes ? full : null) : authority.diff(topic, stateVector);
+			return pieces ? { format: 1, diff, pieces } : { format: 1, diff };
 		},
 
 		/**
