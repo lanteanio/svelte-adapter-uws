@@ -58,12 +58,34 @@ function without(deletes, known) {
  * Whether a server lacks something of an update.
  * @param {Uint8Array} update
  * @param {Map<number, number>} clocks the server's state
- * @param {() => Deletes} known the server's deletes
+ * @param {(() => Deletes) | null} known the server's deletes, null when nothing tells them: then only structs count
  */
 export function lacks(update, clocks, known) {
 	const { structs, ds } = Y.decodeUpdate(update);
 	return structs.some(({ id, length }) => id.clock + length > (clocks.get(id.client) ?? 0)) ||
-		(ds.clients.size > 0 && without(ds.clients, known()).size > 0);
+		(known !== null && ds.clients.size > 0 && without(ds.clients, known()).size > 0);
+}
+
+/**
+ * What a server still lacks of an update when it has taken these edits.
+ * @param {Uint8Array} update
+ * @param {Uint8Array[]} edits
+ * @param {Deletes} known the server's deletes
+ */
+export function beyond(update, edits, known) {
+	const { from: reach, to } = Y.parseUpdateMeta(update), sets = [{ clients: known }];
+	for (const edit of edits) {
+		const { structs, ds } = Y.decodeUpdate(edit);
+		for (const { id: { client, clock }, length, constructor } of structs) {
+			const end = /** @type {number} */ (reach.get(client));
+			if (constructor !== Y.Skip && clock <= end) reach.set(client, Math.max(end, clock + length));
+		}
+		sets.push(ds);
+	}
+	return {
+		structs: [...to].some(([client, end]) => /** @type {number} */ (reach.get(client)) < end),
+		deletes: without(Y.decodeUpdate(update).ds.clients, Y.mergeDeleteSets(/** @type {any} */ (sets)).clients)
+	};
 }
 
 /** @param {Struct} struct */
@@ -94,6 +116,44 @@ export function contentBytes({ content }) {
 const endOf = (row) => row[row.length - 1].id.clock + row[row.length - 1].length;
 
 /**
+ * What a document has beyond a server's state, without what waits in it for an
+ * edit that it lacks.
+ * @param {Y.Doc} doc
+ * @param {Uint8Array} vector
+ */
+export function settled(doc, vector) {
+	const { store } = doc, { pendingStructs, pendingDs } = store;
+	store.pendingStructs = store.pendingDs = null;
+	try {
+		return Y.encodeStateAsUpdate(doc, vector);
+	} finally {
+		store.pendingStructs = pendingStructs;
+		store.pendingDs = pendingDs;
+	}
+}
+
+/**
+ * What waits in a document for an edit that it lacks, in updates of at most
+ * `limit` bytes. A value that is too large by itself goes alone, if it can.
+ * @param {Y.Doc} doc
+ * @param {number} limit
+ * @param {(update: Uint8Array) => boolean} fits
+ */
+export function waiting({ store: { pendingStructs, pendingDs } }, limit, fits) {
+	/** @type {Struct[][]} */
+	const rows = [];
+	for (const struct of pendingStructs ? Y.decodeUpdateV2(pendingStructs.update).structs : []) {
+		if (struct instanceof Y.Skip) continue;
+		const row = rows.at(-1);
+		if (row?.[0].id.client === struct.id.client && endOf(row) === struct.id.clock) row.push(struct);
+		else rows.push([struct]);
+	}
+	const updates = rows.map((row) => writeUpdate(row, new Map()));
+	if (pendingDs) updates.push(Y.convertUpdateFormatV2ToV1(pendingDs));
+	return pack(updates.flatMap((update) => cut(update, limit, undefined, fits).parts), limit);
+}
+
+/**
  * Cut a long text or a row of values in two.
  * @param {Struct} struct
  * @param {number} room the bytes that the first of them may take
@@ -101,32 +161,40 @@ const endOf = (row) => row[row.length - 1].id.clock + row[row.length - 1].length
  */
 function halve(struct, room) {
 	if (!(struct instanceof Y.Item)) return null;
-	const { id: { client, clock }, origin, rightOrigin, parent, parentSub } = struct;
-	const item = (/** @type {number} */ at, /** @type {Y.ID | null} */ left, /** @type {any} */ content) =>
-		new Y.Item(Y.createID(client, clock + at), null, left, null, rightOrigin, parent, parentSub, content);
 	for (let n = struct.length, size = sizeOf(struct); ;) {
 		n = Math.min(n - 1, Math.floor(n * room / size));
 		// Yjs would replace a character of two units that is cut in the middle.
 		const unit = /** @type {any} */ (struct.content).str?.charCodeAt(n - 1);
 		if (unit >= 0xd800 && unit < 0xdc00) n--;
 		if (!(n > 0)) return null;
-		const content = struct.content.copy(), rest = content.splice(n), first = item(0, origin, content);
-		size = sizeOf(first);
-		if (size <= room) return [first, item(n, Y.createID(client, clock + n - 1), rest)];
+		const halves = splitAt(struct, n);
+		size = sizeOf(halves[0]);
+		if (size <= room) return halves;
 	}
+}
+
+/** @param {Y.Item} item @param {number} n @returns {[Y.Item, Y.Item]} */
+function splitAt({ id: { client, clock }, origin, rightOrigin, parent, parentSub, content }, n) {
+	const item = (/** @type {number} */ at, /** @type {Y.ID | null} */ left, /** @type {any} */ values) =>
+		new Y.Item(Y.createID(client, clock + at), null, left, null, rightOrigin, parent, parentSub, values);
+	const first = content.copy(), rest = first.splice(n);
+	return [item(0, origin, first), item(n, Y.createID(client, clock + n - 1), rest)];
 }
 
 /**
  * Cut an update into several that go in one after the other: the structs in
  * the order of `inOrder`, then the deletes, so that nothing is gone before what
  * replaces it is there. Only a struct that is too large for a part is cut
- * itself, between two characters or two values.
+ * itself, between two characters or two values. One value that is too large
+ * goes alone, if `fits` says that an update can carry it. If not, it stays out
+ * with all that needs it.
  * @param {Uint8Array} update a v1 update
  * @param {number} limit the bytes of a part
  * @param {Deletes} [known] deletes to leave out
- * @returns {Uint8Array[] | null} null when it cannot be cut into parts of this size
+ * @param {(update: Uint8Array) => boolean} [fits]
+ * @returns {{ parts: Uint8Array[], left: Uint8Array | null }} `left`: the first value that stays out
  */
-export function cut(update, limit, known = new Map()) {
+export function cut(update, limit, known = new Map(), fits = () => false) {
 	const { structs, ds } = Y.decodeUpdate(update);
 	/** @type {Map<number, Struct[]>} */
 	const byClient = new Map();
@@ -138,9 +206,14 @@ export function cut(update, limit, known = new Map()) {
 		else row.push(struct);
 	}
 	const order = inOrder(byClient);
-	if (order === null) return null;
+	if (order === null) return { parts: [], left: update };
 
+	/** @type {Uint8Array[]} */
 	const parts = [];
+	let left = null;
+	/** From where on nothing of a client goes. @type {Map<number, number>} */
+	const stays = new Map();
+	const needs = (/** @type {any} */ id) => id instanceof Y.ID && id.clock >= (stays.get(id.client) ?? Infinity);
 	/** @type {Struct[]} */
 	let part = [];
 	/** @type {Deletes} */
@@ -164,33 +237,45 @@ export function cut(update, limit, known = new Map()) {
 		size += RANGE_BYTES + (ranges === undefined ? CLIENT_BYTES : 0);
 	};
 	for (const each of order) {
-		/** @type {Struct | null} */
-		let struct = each;
-		while (struct !== null) {
-			const { client } = struct.id, header = clients.has(client) ? 0 : CLIENT_BYTES;
-			let bytes = sizeOf(struct), rest = null;
-			if (size + header + bytes > limit) {
-				// What fits into a part of its own stays whole.
-				const halves = START_BYTES + CLIENT_BYTES + bytes <= limit ? null : halve(struct, limit - size - header);
-				if (halves === null) {
-					if (size === START_BYTES) return null;
-					close();
-					continue;
-				}
-				[struct, rest] = halves;
-				bytes = sizeOf(struct);
+		/** What is left of it, the first piece at the end. @type {Struct[]} */
+		const pieces = [each];
+		while (pieces.length > 0) {
+			const struct = /** @type {Struct} */ (pieces.pop());
+			const { client, clock } = struct.id, header = clients.has(client) ? 0 : CLIENT_BYTES;
+			const { origin, rightOrigin, parent } = /** @type {any} */ (struct);
+			if (clock >= (stays.get(client) ?? Infinity) || needs(origin) || needs(rightOrigin) || needs(parent)) {
+				if (!stays.has(client)) stays.set(client, clock);
+				break;
 			}
-			size += header + bytes;
-			clients.add(client);
-			part.push(struct);
-			struct = rest;
+			const bytes = sizeOf(struct);
+			if (size + header + bytes <= limit) {
+				size += header + bytes;
+				clients.add(client);
+				part.push(struct);
+				continue;
+			}
+			// What fits into a part of its own stays whole.
+			const halves = START_BYTES + CLIENT_BYTES + bytes <= limit ? null : halve(struct, limit - size - header);
+			if (halves !== null) pieces.push(halves[1], halves[0]);
+			else if (size > START_BYTES) {
+				close();
+				pieces.push(struct);
+			} else {
+				const alone = writeUpdate([struct], new Map());
+				if (fits(alone)) parts.push(alone);
+				else if (struct.length > 1 && Array.isArray(/** @type {any} */ (struct).content?.arr)) pieces.push(...splitAt(/** @type {Y.Item} */ (struct), 1).reverse());
+				else {
+					left ??= alone;
+					stays.set(client, clock);
+				}
+			}
 		}
 	}
 	for (const [client, ranges] of without(ds.clients, known)) {
 		const row = byClient.get(client);
-		const after = row ? endOf(row) : Infinity;
+		const after = stays.get(client) ?? (row ? endOf(row) : Infinity);
 		for (const { clock, len } of ranges) addDelete(client, clock, Math.min(clock + len, after) - clock);
 	}
 	close();
-	return parts;
+	return { parts, left };
 }

@@ -10,24 +10,30 @@ import { CRDT_TOPIC_PREFIX } from '../src/plugins/crdt/server.js';
 import { cut, pack } from '../src/plugins/crdt/parts.js';
 
 const cleanups = [];
-afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
+/** What a handler of the server has thrown. The server only closes the connection for it, and the client comes back. */
+const faults = [];
+afterEach(async () => {
+	for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+	expect(faults.splice(0)).toEqual([]);
+});
 
-/** What a document holds, read from a replica of its own. */
-function read(bytes) {
+/** What a document holds, read from a replica of its own. Nothing in it waits for an edit, unless `waits` says that it may. */
+function read(bytes, waits = false) {
 	const doc = new Y.Doc();
 	Y.applyUpdate(doc, bytes);
 	const { pendingStructs, pendingDs } = doc.store;
 	const view = { cards: doc.getMap('cards').toJSON(), order: doc.getArray('order').toArray(), text: doc.getText('text').toString() };
 	doc.destroy();
-	expect(pendingStructs ?? pendingDs).toBeNull();
+	if (!waits) expect(pendingStructs ?? pendingDs).toBeNull();
 	return view;
 }
 
 /**
  * A server with one document, and a client that has it open.
- * @param {{ limits?: { maxUpdateBytes?: number, maxFrameBytes?: number, maxDocumentBytes?: number }, maxPayloadLength?: number, stored?: Uint8Array }} [options]
+ * `waits`: the document may hold edits that wait for another. `omits`: the answer to a sync leaves out an empty diff.
+ * @param {{ limits?: { maxUpdateBytes?: number, maxFrameBytes?: number, maxDocumentBytes?: number }, maxPayloadLength?: number, stored?: Uint8Array, waits?: boolean, omits?: boolean }} [options]
  */
-async function open({ limits = {}, maxPayloadLength, stored } = {}) {
+async function open({ limits = {}, maxPayloadLength, stored, waits, omits } = {}) {
 	const { createTestServer } = await import('../src/testing.js');
 	const create = async (bytes) => {
 		const authority = createCrdtAuthority({
@@ -47,39 +53,44 @@ async function open({ limits = {}, maxPayloadLength, stored } = {}) {
 		/** Decides whether an update that arrived is looked at. */
 		take: (_bytes) => true,
 		onSync: () => {},
-		get view() { return read(test.authority.diff('doc')); },
+		get view() { return read(test.authority.diff('doc'), waits); },
 		get updates() { return test.arrived.filter((entry) => entry !== 'sync'); },
-		async restart() { test.authority.destroy(); test.authority = await create(null); },
+		async restart(bytes = null) { test.authority.destroy(); test.authority = await create(bytes); },
 		drop() { for (const ws of sockets) ws.close(); },
 		/** Close the connection and edit while it is gone. */
 		async offline(edit) {
-			const gone = new Promise((resolve) => { test.channel.onState(({ synced }) => { if (!synced) resolve(edit()); }); });
+			const gone = new Promise((resolve) => { test.channel.onState(({ synced }) => { if (!synced) resolve(undefined); }); });
 			test.drop();
 			await gone;
+			edit();
 		}
 	};
 	const sockets = new Set();
+	const receive = (ws, { data, platform }) => {
+		const { call, id, sv, bytes } = JSON.parse(Buffer.from(data).toString());
+		if (call === 'update') {
+			test.arrived.push(bytes.length);
+			if (!test.take(bytes)) return;
+			const result = test.authority.admitUpdate('doc', bytes);
+			if (result.applied) test.states.push(JSON.stringify(test.view));
+			else if (!result.ok) test.refused.push(result.code);
+		} else if (call === 'sync') {
+			test.arrived.push('sync');
+			test.onSync(ws);
+			const diff = test.authority.diff('doc', sv);
+			platform.send(ws, 'answer', 'reply', {
+				id, topic: 'doc', access: { read: true, write: true }, ...limits,
+				diff: omits && diff.every((byte) => byte === 0) ? undefined : [...diff], sv: [...test.authority.stateVector('doc')]
+			});
+		}
+	};
 	const server = await createTestServer({
 		maxPayloadLength: maxPayloadLength ?? 2 ** 23,
 		handler: {
 			open(ws) { sockets.add(ws); },
 			close(ws) { sockets.delete(ws); },
-			async message(ws, { data, platform }) {
-				const { call, id, sv, bytes } = JSON.parse(Buffer.from(data).toString());
-				if (call === 'update') {
-					test.arrived.push(bytes.length);
-					if (!test.take(bytes)) return;
-					const result = test.authority.admitUpdate('doc', bytes);
-					if (result.applied) test.states.push(JSON.stringify(test.view));
-					else if (!result.ok) test.refused.push(result.code);
-				} else if (call === 'sync') {
-					test.arrived.push('sync');
-					test.onSync(ws);
-					platform.send(ws, 'answer', 'reply', {
-						id, topic: 'doc', access: { read: true, write: true }, ...limits,
-						diff: [...test.authority.diff('doc', sv)], sv: [...test.authority.stateVector('doc')]
-					});
-				}
+			message(ws, message) {
+				try { receive(ws, message); } catch (error) { faults.push(error); }
 			}
 		}
 	});
@@ -372,11 +383,12 @@ function editBoard({ channel, cards, order, text, mine }, steps, seed = 7) {
 		for (let i = 0; i < 6; i++) test.text.insert(0, 'o'.repeat(3000));
 		await test.done();
 		// The first edit does not fit beside the 18,000 characters it deletes,
-		// although the document is small again after the others.
+		// although the document is small again after the second. The third does
+		// not fit beside them either.
 		await test.offline(() => {
 			test.channel.transact(() => { test.text.delete(0, 18_000); first(test); });
 			test.channel.transact(() => second(test));
-			test.channel.transact(() => test.order.insert(0, ...Array(6).fill('e'.repeat(1000))));
+			test.channel.transact(() => test.order.insert(0, ...Array(12).fill('e'.repeat(1000))));
 		});
 		await vi.waitFor(() => expect(test.refused.length).toBeGreaterThan(0), 4000);
 		expect(test.refused).toEqual(['UPDATE_TOO_LARGE']);
@@ -425,6 +437,175 @@ function editBoard({ channel, cards, order, text, mine }, steps, seed = 7) {
 		expect(test.refused).toEqual([]);
 		expect(Math.max(...test.updates)).toBeLessThanOrEqual(4096);
 		expect(test.view.text.startsWith('offline')).toBe(true);
+	});
+
+	/** An editor whose first edit gets lost: the updates of what he types, each at the end of the text. */
+	function typist(...typed) {
+		const doc = new Y.Doc(), updates = [];
+		doc.on('update', (update) => updates.push(update));
+		for (const words of typed) doc.getText('text').insert(doc.getText('text').length, words);
+		return updates;
+	}
+
+	it.each([['before the upload', 0], ['between two parts', 3]])('goes on when an edit waits for one that got lost %s', async (_name, at) => {
+		const [lost, ...rest] = typist('[lost ', 'and ', 'found]');
+		const test = await open({ limits: { maxUpdateBytes: 4096 }, waits: true });
+		let syncs = 0;
+		const arrive = () => { for (const update of rest) test.authority.admitUpdate('doc', update); };
+		test.onSync = () => { if (syncs++ === at) arrive(); };
+		for (let i = 0; i < 20; i++) test.cards.set('c' + i, String(i % 10).repeat(1500));
+		await vi.waitFor(() => expect(test.view.cards).toEqual(test.cards.toJSON()), 4000);
+		await vi.waitFor(() => expect(test.channel.synced && !test.channel.degraded).toBe(true));
+		expect(test.refused).toEqual([]);
+		// None of the parts went up twice, and typing goes on.
+		expect(new Set(test.sent.map(String)).size).toBe(test.sent.length);
+		test.text.insert(0, 'typed later');
+		await vi.waitFor(() => expect(test.view.text).toBe('typed later'));
+		test.authority.admitUpdate('doc', lost);
+		// Nothing waits any more.
+		expect(read(test.authority.diff('doc')).text).toContain('[lost and found]');
+	});
+
+	it('gives a server that has lost it also what waits here for an edit', async () => {
+		const [lost, ...rest] = typist('[', ...'abc'.split('').map((letter) => letter.repeat(3000)), ']');
+		const test = await open({ limits: { maxUpdateBytes: 4096 }, waits: true });
+		for (const update of rest) test.authority.admitUpdate('doc', update);
+		await vi.waitFor(() => expect(test.channel.synced).toBe(true));
+		await test.restart();
+		await test.offline(() => { for (let i = 0; i < 10; i++) test.cards.set('c' + i, String(i).repeat(1500)); });
+		await vi.waitFor(() => expect(test.channel.synced).toBe(true), 4000);
+		expect(test.refused).toEqual([]);
+		expect(Math.max(...test.updates)).toBeLessThanOrEqual(4096);
+		test.authority.admitUpdate('doc', lost);
+		await vi.waitFor(() => expect(test.view.text).toBe('[' + 'a'.repeat(3000) + 'b'.repeat(3000) + 'c'.repeat(3000) + ']'));
+		expect(read(test.authority.diff('doc')).cards).toEqual(test.cards.toJSON());
+	});
+
+	it('gives a value back that is larger than a part, when one frame can carry it', async () => {
+		// A frame has room for 5,000 of these bytes, but a part may hold bytes that take four characters.
+		const test = await open({ limits: { maxUpdateBytes: 8000, maxFrameBytes: 16_384 }, maxPayloadLength: 16_384 });
+		const fill = () => {
+			for (let i = 0; i < 6; i++) test.text.insert(test.text.length, String(i).repeat(3000));
+			test.order.push(1, '2'.repeat(4900), '3'.repeat(4900), 4);
+			test.cards.set('picture', '2'.repeat(5000));
+			for (let i = 0; i < 6; i++) test.text.insert(test.text.length, String(i).repeat(3000));
+		};
+		fill();
+		await test.done();
+		await test.restart();
+		await test.offline(() => test.text.insert(0, 'offline'));
+		await test.done(8000);
+		expect(test.refused).toEqual([]);
+	}, 15_000);
+
+	it('keeps back only what needs a value that no update can carry, and says so until it is gone', async () => {
+		const old = new Y.Doc();
+		old.clientID = 1;
+		old.getText('text').insert(0, 'first '.repeat(1000));
+		old.clientID = 2;
+		old.getMap('cards').set('before', 1);
+		old.getMap('cards').set('picture', 'p'.repeat(5000));
+		old.getMap('cards').set('after', 1);
+		old.clientID = 3;
+		old.getArray('order').push(Array.from({ length: 1000 }, (_, i) => 'value ' + i));
+		const test = await open({ limits: { maxUpdateBytes: 4000 }, stored: Y.encodeStateAsUpdate(old) });
+		await vi.waitFor(() => expect(test.channel.synced).toBe(true), 4000);
+		await test.restart();
+		await test.offline(() => test.text.insert(0, 'offline '));
+		await vi.waitFor(() => expect(test.refused).toEqual(['UPDATE_TOO_LARGE']), 4000);
+		expect(test.view).toEqual({ ...test.mine(), cards: { before: 1 } });
+		expect(test.channel).toMatchObject({ synced: false, degraded: true });
+		test.text.insert(0, 'typed later ');
+		test.cards.delete('picture');
+		await test.done(8000);
+		expect(test.refused).toEqual(['UPDATE_TOO_LARGE']);
+	}, 15_000);
+
+	it('goes on when what could not go up is taken back', async () => {
+		const test = await open({ limits: { maxUpdateBytes: 4000, maxDocumentBytes: 30_000 } });
+		test.text.insert(0, 'x'.repeat(10_000));
+		test.text.insert(0, 'p'.repeat(25_000));
+		await vi.waitFor(() => expect(test.refused).toEqual(['UPDATE_TOO_LARGE']), 4000);
+		expect(test.channel).toMatchObject({ synced: false, degraded: true });
+		expect(test.view.text).toBe('x'.repeat(10_000));
+		test.text.delete(0, 24_000);
+		await test.done(8000);
+		expect(test.refused).toEqual(['UPDATE_TOO_LARGE']);
+	}, 15_000);
+
+	it('brings back a delete and an edit of somebody else that the server has lost', async () => {
+		const test = await open({ limits: { maxUpdateBytes: 1000 } });
+		test.text.insert(0, 'secret '.repeat(20));
+		await test.done();
+		const save = test.authority.diff('doc');
+		test.text.delete(0, 140);
+		await test.done();
+		test.channel.resync();
+		await vi.waitFor(() => expect(test.arrived.at(-1)).toBe('sync'));
+		await test.restart(save);
+		// The last part has no room for the delete.
+		await test.offline(() => { for (let i = 0; i < 6; i++) test.text.insert(test.text.length, String(i).repeat(975)); });
+		await vi.waitFor(() => expect(test.channel.synced && !test.channel.degraded).toBe(true), 4000);
+		expect(test.view).toEqual(test.mine());
+
+		// While the page gives a lost document back, somebody goes on in it, and it gets lost once more.
+		const other = new Y.Doc();
+		Y.applyUpdate(other, test.authority.diff('doc'));
+		await test.restart();
+		let syncs = 0;
+		test.onSync = () => {
+			if (++syncs !== 3) return;
+			other.getText('text').insert(other.getText('text').length, '[theirs]');
+			test.authority.admitUpdate('doc', Y.encodeStateAsUpdate(other), { source: 'cluster' });
+		};
+		await test.offline(() => {});
+		await vi.waitFor(() => expect(test.text.toString()).toContain('[theirs]'), 4000);
+		await test.restart();
+		test.drop();
+		await test.done(8000);
+		expect(test.view.text).toContain('[theirs]');
+	}, 20_000);
+
+	it.each([
+		['', false],
+		[', also with a transport that leaves out an empty diff', true]
+	])('says that it is not in sync when the server never takes the last update%s', async (_name, omits) => {
+		const test = await open({ limits: { maxUpdateBytes: 4096 }, omits });
+		await test.done();
+		test.take = () => false;
+		test.text.insert(0, 'typed');
+		await vi.waitFor(() => expect(test.updates).toHaveLength(1));
+		// It was sent before this question, so the answer shows that it is missing.
+		test.channel.resync();
+		await vi.waitFor(() => expect(test.channel.degraded).toBe(true));
+		await vi.waitFor(() => expect(test.updates.length).toBeGreaterThan(2), 4000);
+		expect(test.channel.degraded).toBe(true);
+		test.take = () => true;
+		await test.done(8000);
+	}, 15_000);
+
+	it.each([
+		['deletes', 0],
+		['deletes with a text after them', 2000]
+	])('goes up over a transport that leaves out an empty diff: %s', async (_name, typed) => {
+		const test = await open({ limits: { maxUpdateBytes: 500 }, omits: true });
+		test.text.insert(0, 'ab'.repeat(400));
+		await test.done();
+		await test.offline(() => {
+			for (let i = 400; i > 0; i--) test.text.delete(i * 2 - 1, 1);
+			if (typed > 0) test.text.insert(test.text.length, 'c'.repeat(typed));
+		});
+		await test.done();
+		expect(test.view.text).toBe('a'.repeat(400) + 'c'.repeat(typed));
+		expect(test.refused).toEqual([]);
+		// The next exchange is no reason for doubt either.
+		const states = [], { length } = test.arrived;
+		test.channel.onState(({ synced, degraded }) => states.push(synced && !degraded));
+		test.channel.resync();
+		await vi.waitFor(() => expect(test.arrived.length).toBeGreaterThan(length + 1));
+		await test.done();
+		expect(states).not.toContain(false);
+		expect(test.arrived.slice(length).filter((entry) => entry === 'sync')).toHaveLength(1);
 	});
 
 	it('arrives when it is more than the channel keeps of its edits', async () => {
@@ -481,19 +662,19 @@ describe('cutting an update', () => {
 			if (seed % 2) Y.applyUpdate(copy, Y.encodeStateAsUpdate(randomDocument(seed, 30)));
 			const limit = 60 + seed * 3;
 			const missing = Y.encodeStateAsUpdate(source, Y.encodeStateVector(copy));
-			const parts = cut(missing, limit, Y.createDeleteSetFromStructStore(copy.store).clients);
-			if (parts === null) {
-				// A struct that is not a text or a row of values stays whole.
-				expect(limit).toBeLessThan(200);
-				whole++;
-				continue;
-			}
+			const { parts, left } = cut(missing, limit, Y.createDeleteSetFromStructStore(copy.store).clients);
 			for (const part of parts) {
 				expect(part.length).toBeLessThanOrEqual(limit);
 				Y.applyUpdate(copy, part);
 				expect(copy.store.pendingStructs ?? copy.store.pendingDs).toBeNull();
 			}
 			count += parts.length;
+			if (left !== null) {
+				// A struct that is not a text or a row of values stays whole. The others went.
+				expect(limit).toBeLessThan(200);
+				whole++;
+				continue;
+			}
 			// Which neighbours Yjs has merged into one item is the only difference.
 			const [mine, theirs] = [copy, source].map((doc) => {
 				const fresh = new Y.Doc();

@@ -57,8 +57,8 @@
 
 import * as Y from 'yjs';
 import { restoreSnapshot, detachTypeTree } from './rollback.js';
-import { relayRoom } from './order.js';
-import { contentBytes, cut, lacks, pack } from './parts.js';
+import { relayRoom, writeUpdate } from './order.js';
+import { beyond, contentBytes, cut, lacks, pack, settled, waiting } from './parts.js';
 import { applySyncAnswer } from './sync.js';
 import { on, status, bindIngress, registerWireCodec } from '../../client.js';
 import { formatDiagnostic } from '../../client-diagnostic.js';
@@ -245,10 +245,11 @@ export function createCrdtChannel(options) {
 	let partBytes = Infinity;
 	/** An upload in parts is under way. Local edits wait in `edits` meanwhile. */
 	let uploading = false;
-	/** Where the part begins that the next sync asks about. */
-	let sentPart = '';
-	/** Where the part begins that went up last, and how long it waits when the server does not take it. */
-	let lastPart = '', partRetryMs = SYNC_RETRY_MS;
+	/** Whether the next sync asks about a part that was just sent. */
+	let askPart = false;
+	/** What went up last, and how long it waits when the server does not take it. @type {Uint8Array | null} */
+	let sent = null;
+	let partRetryMs = SYNC_RETRY_MS;
 	// Edits were rejected: only a complete snapshot removes them, whatever the
 	// access is by the time it arrives.
 	let rejected = false;
@@ -362,7 +363,8 @@ export function createCrdtChannel(options) {
 			return;
 		}
 		localWrites = true;
-		if (!everSynced || partBytes < Infinity) {
+		// The first answer that counts names the limits and the topic.
+		if (wireTopic === null || partBytes < Infinity) {
 			edits.push(update);
 			editBytes += update.length;
 			if (editBytes > KEPT_BYTES) keep([]);
@@ -531,23 +533,28 @@ export function createCrdtChannel(options) {
 		try { transport.close(mountId); } catch { /* never throw out of destroy or sync settle */ }
 	}
 
-	/** Make parts of the edits: small ones become one, one that is too large several. */
+	/**
+	 * Make parts of the edits: small ones become one, one that is too large several.
+	 * @returns {number} the size of the document without the edits, if one was too large
+	 */
 	function divideEdits() {
+		let size = 0;
 		if (!edits.every(fits)) {
 			// The size of the document with an edit, but without those after it.
-			let size = Y.encodeStateAsUpdate(doc).length;
+			size = Y.encodeStateAsUpdate(doc).length;
 			const parts = [];
 			for (let i = edits.length - 1; i >= 0; i--) {
 				const edit = edits[i], [deleted, gone] = deletedBy.get(edit) ?? [0, 0];
 				// Nothing of an edit goes up that the document has no room for beside what it deletes.
-				const own = fits(edit) || size + deleted > maxDocumentBytes - relayRoom(maxDocumentBytes) ? null : cut(edit, partBytes);
-				parts.push(...(own?.reverse() ?? [edit]));
+				const own = fits(edit) || size + deleted > maxDocumentBytes - relayRoom(maxDocumentBytes) ? null : cut(edit, partBytes, undefined, fits);
+				parts.push(...(own?.left === null ? own.parts.reverse() : [edit]));
 				size += gone - edit.length;
 			}
 			edits = parts.reverse();
 		}
 		packEdits();
 		keep(pack(edits, partBytes));
+		return size;
 	}
 
 	/**
@@ -556,48 +563,86 @@ export function createCrdtChannel(options) {
 	 * @param {Uint8Array} mine all that this replica has beyond the server's state
 	 * @param {Uint8Array} vector the server's state
 	 * @param {() => Map<number, Array<{ clock: number, len: number }>>} known the server's deletes
-	 * @param {string} asked where the part begins that this answer is about
+	 * @param {boolean} asked whether this answer is about the part that was sent last
+	 * @param {number} confirmed up to which of its own clocks the server must have everything
+	 * @param {boolean} told whether the answer names the server's deletes
 	 * @returns {boolean} whether nothing is left to send
 	 */
-	function upload(mine, vector, known, asked) {
+	function upload(mine, vector, known, asked, confirmed, told) {
 		const clocks = Y.decodeStateVector(vector);
-		keep(edits.filter((edit) => lacks(edit, clocks, known)));
-		if (fits(mine)) {
-			sendUpstream(mine);
+		// Without the server's deletes, its clocks still show which inserts it lacks.
+		const missing = (/** @type {Uint8Array} */ update) => lacks(update, clocks, told ? known : null);
+		// The server has not taken what was sent before it was asked.
+		const refused = sent !== null && missing(sent);
+		const again = refused || (clocks.get(doc.clientID) ?? 0) < confirmed;
+		if (!refused) partRetryMs = SYNC_RETRY_MS;
+		// Those after it stay as well: a server that is restarted later can lack
+		// any of them, and a hole between two edits would never close.
+		const first = edits.findIndex(missing);
+		keep(first < 0 ? [] : edits.slice(first));
+		// What waits here for a lost edit can wait on the server too, for ever,
+		// and its state does not tell. So it goes up last, and nothing waits for it.
+		const apart = doc.store.pendingStructs || doc.store.pendingDs;
+		const own = apart ? settled(doc, vector) : mine;
+		const last = (/** @type {Uint8Array[]} */ ...rest) => {
+			const updates = fits(mine) ? [mine] : [...rest, ...(apart ? waiting(doc, partBytes, fits) : [])];
+			for (const each of updates) if (!destroyed && each[1] !== 0) sendUpstream(each);
 			return true;
+		};
+		/** From the document as it is now, without regard to what was one edit. */
+		const fromDocument = () => cut(own, partBytes, known(), fits);
+		let next = own, more = false;
+		if (!fits(own)) {
+			if (!told && own[0] === 0) {
+				// Only deletes are left, and asking would not show which of them arrived.
+				sent = null;
+				return last(...cut(own, partBytes).parts);
+			}
+			// A server that was restarted can lack more than the last edits.
+			const lost = beyond(own, edits, known());
+			let left = null;
+			if (lost.structs) {
+				const { parts, left: value } = fromDocument();
+				keep(parts);
+				left = value;
+			} else if (told && lost.deletes.size > 0) keep([...cut(writeUpdate([], lost.deletes), partBytes).parts, ...edits]);
+			const before = divideEdits();
+			if (edits.length > 0 && !fits(edits[0]) && before + own.length <= maxDocumentBytes - relayRoom(maxDocumentBytes)) {
+				// What was too large in it can be gone from the document by now.
+				const now = fromDocument();
+				if (now.left === null) keep(now.parts);
+			}
+			next = edits[0] ?? left ?? EMPTY_UPDATE;
+			more = edits.length > 1 || (edits.length === 1 && left !== null) || (!told && lost.deletes.size > 0);
 		}
-		/** Where the edits begin for each client. @type {Map<number, number>} */
-		const kept = new Map();
-		for (const edit of edits) for (const [client, clock] of Y.parseUpdateMeta(edit).from) if (!kept.has(client)) kept.set(client, clock);
-		// A server that was restarted can lack more than the last edits.
-		if (edits.length === 0 || ![...Y.parseUpdateMeta(mine).from].every(([client, clock]) => clock >= /** @type {number} */ (kept.get(client)))) {
-			keep(cut(mine, partBytes, known()) ?? [mine]);
-			if (edits.length === 0) return true;
-		}
-		divideEdits();
-		const [next] = edits;
-		// The transport refuses what cannot be cut. Everything before it has arrived.
-		if (edits.length === 1 || !fits(next)) {
-			sendUpstream(next);
-			return true;
-		}
-		const { from } = Y.parseUpdateMeta(next);
-		const begin = from.size > 0 ? JSON.stringify([...from]) : 'deletes ' + deletionsId(next);
-		if (begin === asked) {
-			// The server has not taken it. Not at once again, and later each time:
-			// a check in front of the document can refuse it for good.
+		/** The server does not have it, and asking again at once would change nothing. */
+		const wait = () => {
+			sent = next;
+			uploading = true;
+			setDegraded(true);
+			// Later each time: a check in front of the document can refuse it for good.
 			scheduleRetry(partRetryMs);
 			partRetryMs = Math.min(partRetryMs * 2, HEALTHY_RECONCILE_MS);
 			return false;
+		};
+		if (!fits(next)) {
+			// Everything before it has arrived. The transport refuses it, once for a
+			// connection. The binary way gets a second to open if that would do.
+			const early = ingressHandle !== null && !ingressHandle.live() && next.length <= maxUpdateBytes && next.length + 16 <= maxFrameBytes;
+			if (early) ingressHandle.reannounce();
+			if (partRetryMs === (early ? 2 : 1) * SYNC_RETRY_MS) last(next);
+			return destroyed || wait();
 		}
-		if (begin !== lastPart) partRetryMs = SYNC_RETRY_MS;
-		lastPart = begin;
+		if (refused && asked) return wait();
+		sent = next;
+		// One that was refused before is asked about, any other is taken to arrive.
+		if (!more && !again) return last(next);
 		sendUpstream(next);
 		if (destroyed) return true;
 		uploading = true;
 		if (synced) setDegraded(true);
 		if (ingressHandle !== null && !ingressHandle.live()) ingressHandle.reannounce();
-		sentPart = begin;
+		askPart = true;
 		resync();
 		return false;
 	}
@@ -613,8 +658,10 @@ export function createCrdtChannel(options) {
 		if (syncInFlightGen === syncGen) return;
 		const gen = syncGen;
 		syncInFlightGen = gen;
-		const askedPart = sentPart;
-		sentPart = '';
+		const askedPart = askPart;
+		askPart = false;
+		// All that was typed by now has been sent, and arrives before the question.
+		const confirmed = synced && !uploading ? Y.getState(doc.store, doc.clientID) : 0;
 		const snapshot = wireTopic === null || replacing();
 		let sv, deletions = 0;
 		/** The deletes of this replica as an update. @type {Uint8Array | null} */
@@ -635,20 +682,20 @@ export function createCrdtChannel(options) {
 			sv = [];
 		}
 		const asked = gaps();
-		let sent = false;
+		let dispatched = false;
 		Promise.resolve()
 			.then(() => {
 				// Re-check before the request leaves: a destroy (or an epoch
 				// flip) in the same task must not send a sync the server would
 				// pair with a reference no close will ever release.
 				if (destroyed || gen !== syncGen) return SYNC_DISCARDED;
-				sent = true;
+				dispatched = true;
 				inFlightSyncs++;
 				return transport.sync(sv, mountId);
 			})
 			.then((reply) => {
-				if (sent) {
-					sent = false;
+				if (dispatched) {
+					dispatched = false;
 					inFlightSyncs--;
 				}
 				if (syncInFlightGen === gen) syncInFlightGen = -1;
@@ -742,6 +789,7 @@ export function createCrdtChannel(options) {
 						return;
 					}
 					localWrites = rejected = uploading = false;
+					sent = null;
 					keep([]);
 					restoring = true;
 					for (const emit of notify) {
@@ -802,13 +850,16 @@ export function createCrdtChannel(options) {
 					// doubt it does: applying it again changes nothing.
 					if (mine !== null && mine[1] !== 0 && (localWrites || !empty)
 						&& !(diff?.length === 0 ? deletions === deletionsId(mine) : sameBytes(mine, diff))) {
-						const done = upload(mine, vector, known, askedPart);
+						const done = upload(mine, vector, known, askedPart, confirmed, diff !== null);
 						if (destroyed) return;
 						if (!done) {
 							if (accessChanged) notifyState();
 							return;
 						}
-					} else if (mine !== null) keep([]);
+					} else if (mine !== null) {
+						sent = null;
+						keep([]);
+					}
 					if (partBytes === Infinity) keep([]);
 				}
 				if (lastStatus !== 'open' && !(lastStatus === 'suspended' && (synced || uploading))) {
@@ -831,8 +882,8 @@ export function createCrdtChannel(options) {
 				// redundant state callback every cadence tick.
 			})
 			.catch(() => {
-				if (sent) {
-					sent = false;
+				if (dispatched) {
+					dispatched = false;
 					inFlightSyncs--;
 				}
 				if (syncInFlightGen === gen) syncInFlightGen = -1;
@@ -866,12 +917,10 @@ export function createCrdtChannel(options) {
 			}
 			return;
 		}
+		// A part that was not taken goes up again with the next connection, not at the end of its wait.
+		sent = null;
 		if (s === 'open') {
-			if (uploading) {
-				// A part that was not taken goes up again now, not at the end of its wait.
-				lastPart = '';
-				clearRetry();
-			}
+			if (uploading) clearRetry();
 			if (prev === 'suspended' && synced) {
 				if (degraded || isNewGap(gaps())) {
 					syncGen++;
@@ -1131,7 +1180,7 @@ export function createCrdtChannel(options) {
 			return synced;
 		},
 
-		/** True while the last sync attempt failed and recovery is pending. */
+		/** True while the last sync attempt failed, an upload goes on in parts, or the server does not take an edit. */
 		get degraded() {
 			return degraded;
 		},

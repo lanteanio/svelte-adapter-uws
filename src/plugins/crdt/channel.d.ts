@@ -8,7 +8,7 @@ export interface CrdtChannelTransport {
 	 * disconnected the channel does not call it (the next sync's state-vector
 	 * exchange uploads everything the server lacks). With limits in the sync
 	 * reply it gets an update past them only when that cannot go up in parts,
-	 * so that the transport can refuse it.
+	 * once for a connection, so that the transport can refuse it.
 	 */
 	sendUpdate: (bytes: number[]) => void;
 	/**
@@ -24,6 +24,10 @@ export interface CrdtChannelTransport {
 	sync: (stateVector: number[], mountId: number) => Promise<{
 		topic?: string;
 		access?: Partial<CrdtAccess> | null;
+		/**
+		 * What this replica lacks. Without it the channel sees from `sv` which
+		 * inserts the server is missing, but not which deletes.
+		 */
 		diff?: number[] | Uint8Array | null;
 		/** The Yjs update format of `diff`, both from `authority.answerSync`. Left out it is 1. */
 		format?: 1 | 2;
@@ -159,7 +163,10 @@ export interface CrdtChannel {
 	readonly readOnly: boolean;
 	/** True after a successful sync on the current connection, with all parts of a large upload sent. */
 	readonly synced: boolean;
-	/** True while the last sync attempt failed and recovery is pending, or while later edits go up in parts. */
+	/**
+	 * True while the last sync attempt failed and recovery is pending, while
+	 * later edits go up in parts, and while the server does not take an edit.
+	 */
 	readonly degraded: boolean;
 	/** The resolved wire topic (`__crdt:` + name), or null before the first sync reply. */
 	readonly topic: string | null;
