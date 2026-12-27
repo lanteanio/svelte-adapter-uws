@@ -1208,3 +1208,123 @@ describe('CRDT authority clockless O(1) root lookup and O(frame) cap refusal', (
 		}
 	}, 30_000);
 });
+
+describe('one wide delete over a list built in pairs is applied in one pass', () => {
+	// A list where each pair (a letter and a value behind it) is put in front of
+	// the one before. Yjs merges such a delete from right to left and moves every
+	// struct behind each merged one, once per pair, so deleting it with a single
+	// range costs the square of its items. The contiguous row of the same length
+	// merges with one splice and is the control. Raw v1 frames, like a client
+	// sends; `pairs=false` builds the row. The clock of every struct is its index.
+	const C = 5;
+	class Out {
+		constructor() { this.b = new Uint8Array(1 << 20); this.n = 0; }
+		u(v) { while (v > 127) { this.b[this.n++] = 128 | (v % 128); v = Math.floor(v / 128); } this.b[this.n++] = v; }
+		done() { return this.b.slice(0, this.n); }
+	}
+	/** @param {number} from @param {number} to @param {boolean} pairs */
+	function frame(from, to, pairs) {
+		const o = new Out();
+		o.u(1); o.u(to - from); o.u(C); o.u(from);
+		for (let i = from; i < to; i++) {
+			const letter = i % 2 === 0;
+			const before = pairs ? (i >> 1) - 1 : -1;
+			const origin = pairs ? (letter ? null : i - 1) : i === 0 ? null : i - 1;
+			const right = before < 0 ? null : before * 2;
+			o.b[o.n++] = (letter ? 4 : 8) | (origin !== null ? 128 : 0) | (right !== null ? 64 : 0);
+			if (origin !== null) { o.u(C); o.u(origin); }
+			if (right !== null) { o.u(C); o.u(right); }
+			if (origin === null && right === null) { o.u(1); o.u(1); o.b[o.n++] = 108; }
+			if (letter) { o.u(1); o.b[o.n++] = 97; } else { o.u(1); o.b[o.n++] = 120; }
+		}
+		o.u(0);
+		return o.done();
+	}
+	/**
+	 * Elements shifted in a struct array while the one delete is applied. Yjs
+	 * merges the delete with array splices that move every struct behind each
+	 * merged one - quadratic for the pairs shape. The one-pass path rebuilds the
+	 * array instead, so it shifts almost nothing. The count is deterministic
+	 * where wall time is not (the same delete has been seen at 0.2 s and at 7 s).
+	 * @param {boolean} pairs @param {number} total
+	 */
+	async function shiftsToDelete(pairs, total) {
+		const auth = createCrdtAuthority();
+		await auth.acquire('t');
+		for (let i = 0; i < total; i += 2600) {
+			const res = auth.admitUpdate('t', frame(i, Math.min(i + 2600, total), pairs));
+			expect(res.applied, 'building the list is admitted').toBe(true);
+		}
+		const o = new Out();
+		o.u(0); o.u(1); o.u(C); o.u(1); o.u(0); o.u(total); // no structs, one delete range over all of it
+		const del = o.done();
+		const realSplice = Array.prototype.splice;
+		let shifts = 0;
+		let counting = true;
+		// Scoped to the one call, restored at once; small arrays are ignored as noise.
+		Array.prototype.splice = function (start) {
+			if (counting && typeof start === 'number' && this.length > 64) shifts += Math.max(0, this.length - start);
+			return realSplice.apply(this, arguments);
+		};
+		let res;
+		try { res = auth.admitUpdate('t', del); } finally { counting = false; Array.prototype.splice = realSplice; }
+		expect(res.applied, 'the delete is admitted and applied').toBe(true);
+		auth.destroy();
+		return shifts;
+	}
+
+	it('merges it with a one-pass rebuild, not a splice per pair', async () => {
+		const TOTAL = 6000; // comfortably past WIDE_DELETE_ITEMS (1024)
+		const row = await shiftsToDelete(false, TOTAL);
+		const pairs = await shiftsToDelete(true, TOTAL);
+		console.log(`wide-delete struct-array shifts: row=${row} pairs=${pairs}`);
+		// The one-pass rebuild shifts O(total) for either shape. A splice per pair
+		// shifts about total*total/2 (millions here) for the pairs case.
+		expect(pairs).toBeLessThan(50 * TOTAL);
+	}, 30_000);
+
+	/** One update that brings the whole list AND deletes it, so the delete reaches
+	 * brought structs (clock >= baseClock), not ones already in the document. */
+	function frameWithDelete(total, pairs) {
+		const o = new Out();
+		o.u(1); o.u(total); o.u(C); o.u(0);
+		for (let i = 0; i < total; i++) {
+			const letter = i % 2 === 0;
+			const before = pairs ? (i >> 1) - 1 : -1;
+			const origin = pairs ? (letter ? null : i - 1) : i === 0 ? null : i - 1;
+			const right = before < 0 ? null : before * 2;
+			o.b[o.n++] = (letter ? 4 : 8) | (origin !== null ? 128 : 0) | (right !== null ? 64 : 0);
+			if (origin !== null) { o.u(C); o.u(origin); }
+			if (right !== null) { o.u(C); o.u(right); }
+			if (origin === null && right === null) { o.u(1); o.u(1); o.b[o.n++] = 108; }
+			if (letter) { o.u(1); o.b[o.n++] = 97; } else { o.u(1); o.b[o.n++] = 120; }
+		}
+		o.u(1); o.u(C); o.u(1); o.u(0); o.u(total); // delete set: client C, one range over all of it
+		return o.done();
+	}
+	async function shiftsToBringAndDelete(pairs, total) {
+		const auth = createCrdtAuthority();
+		await auth.acquire('t');
+		const u = frameWithDelete(total, pairs);
+		const realSplice = Array.prototype.splice;
+		let shifts = 0;
+		let counting = true;
+		Array.prototype.splice = function (start) {
+			if (counting && typeof start === 'number' && this.length > 64) shifts += Math.max(0, this.length - start);
+			return realSplice.apply(this, arguments);
+		};
+		let res;
+		try { res = auth.admitUpdate('t', u); } finally { counting = false; Array.prototype.splice = realSplice; }
+		expect(res.applied, 'the brought-and-deleted update is admitted and applied').toBe(true);
+		auth.destroy();
+		return shifts;
+	}
+
+	it('merges a brought-and-deleted list in one pass too', async () => {
+		const TOTAL = 6000;
+		const row = await shiftsToBringAndDelete(false, TOTAL);
+		const pairs = await shiftsToBringAndDelete(true, TOTAL);
+		console.log(`brought-and-deleted struct-array shifts: row=${row} pairs=${pairs}`);
+		expect(pairs).toBeLessThan(50 * TOTAL);
+	}, 30_000);
+});

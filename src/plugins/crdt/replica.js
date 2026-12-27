@@ -96,6 +96,15 @@ const HELD_COPY = 4;
 /** Places in runs of values, in one update, that are not worth a saving or a count. */
 const FEW_PLACES = 16;
 /**
+ * Items one delete frame may reach before it is applied in parts instead of by
+ * Yjs directly. Yjs merges a delete from right to left and moves everything
+ * behind each merged struct once per struct, so a single wide range over a list
+ * built in small pieces costs the square of its items - seconds for a hundred
+ * thousand. Above this many reached items the one-pass path is taken even when
+ * the frame has only a few ranges.
+ */
+const WIDE_DELETE_ITEMS = 1024;
+/**
  * Structs that may wait in a document for others before one more from a client
  * is refused. Yjs walks a row of them that wait for each other in the square of
  * their number, again whenever the client at its end sends something.
@@ -2655,6 +2664,10 @@ function singleItemGrowth(u8, doc) {
 function readDeletes(dsClients, doc, afterClockOf, placed, brought, size, goes) {
 	let createsPending = false;
 	let deletes = false;
+	// Live items the ranges actually delete, counted on the walk this function
+	// already makes. A single wide range over many of them is what Yjs merges in
+	// quadratic time, so the count decides the one-pass path (WIDE_DELETE_ITEMS).
+	let reached = 0;
 	/** @type {DeleteRange[] | null} see `DeleteRange` */
 	let extraDeletes = null;
 	/** @type {Set<string> | null} */
@@ -2692,6 +2705,7 @@ function readDeletes(dsClients, doc, afterClockOf, placed, brought, size, goes) 
 				for (; index < existing.length && existing[index].id.clock < end; index++) {
 					const item = existing[index];
 					if (item.deleted) continue;
+					reached++;
 					changes = true;
 					const { id, length, content, rightOrigin } = /** @type {Y.Item} */ (item);
 					const from = Math.max(clock - id.clock, 0);
@@ -2707,6 +2721,10 @@ function readDeletes(dsClients, doc, afterClockOf, placed, brought, size, goes) 
 				for (let i = entryEndingAfter(own, clock); i < own.length && own[i].clock < end; i++) {
 					const entry = own[i];
 					if (!entry.isItem || entry.isDeletedContent) continue;
+					// A frame that brings structs and deletes them in the same update
+					// reaches them here, not through the store, so count them too or a
+					// brought list built in pairs would stall the same way.
+					reached++;
 					for (const at of [clock, end]) if (at > entry.clock && at < entry.end) size.adds += cutBytes({ client, clock: at }, entry.rightOrigin, entry.end - entry.clock);
 					if (entry.isContentType) goes.set(entry, size);
 					const { content, contentClock } = /** @type {NormalizedStruct} */ (entry.struct);
@@ -2717,7 +2735,7 @@ function readDeletes(dsClients, doc, afterClockOf, placed, brought, size, goes) 
 			else size.known += varUintLen(clock) + varUintLen(len);
 		}
 	}
-	return { createsPending, deletes, extraDeletes };
+	return { createsPending, deletes, extraDeletes, reached };
 }
 
 /** Index of the first of these entries, in clock order, that ends after `clock`. @param {StructEntry[]} entries @param {number} clock */
@@ -2848,7 +2866,7 @@ function analyzeDeleteOnly(u8, doc, maxCopies) {
 		createsPending: dels.createsPending,
 		touchesPending: false,
 		size: dels.deletes ? size : null,
-		manyDeletes: numDeleteRanges > FEW_PLACES,
+		manyDeletes: numDeleteRanges > FEW_PLACES || dels.reached > WIDE_DELETE_ITEMS,
 		newRoots: null,
 		extraDeletes: dels.extraDeletes,
 		deleteBytes
@@ -4039,7 +4057,7 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 		missing,
 		size: virtualAdded.size > 0 || dels.deletes ? size : null,
 		compared: built,
-		manyDeletes: numDeleteRanges > FEW_PLACES,
+		manyDeletes: numDeleteRanges > FEW_PLACES || dels.reached > WIDE_DELETE_ITEMS,
 		newRoots: scan.newRoots ?? null,
 		covered: scan.covered,
 		runs: runs.size > FEW_PLACES && !shaped ? runs : null,
