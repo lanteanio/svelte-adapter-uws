@@ -1,6 +1,7 @@
 // How large a binary game frame of a client may be, on the built production
 // server, createTestServer and Vite dev. The JSON form of the lane ends below
-// 8,192 bytes and the binary form ends at the same size.
+// 8,192 bytes and the binary form ends at the same size. Names that the shapes
+// of a small frame repeat are limited too, because the room gets them written out.
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
@@ -96,6 +97,21 @@ describe.each(serverSurfaces)('binary game frames on %s', (name, boot) => {
 		player.ws.send(frame);
 		await arrived([[1, 'in', data]]);
 		await expect.poll(denials).toEqual(Array(2).fill({ type: 'game-denied', reason: 'INVALID' }));
+	}));
+
+	it('refuses shapes that repeat more than 262,144 letters of names', () => join(async ({ player, denials, arrived }) => {
+		const rows = (count, letters) => Array.from({ length: count }, (_, i) => ({ ['n'.repeat(letters)]: i & 63 }));
+		const send = (data) => {
+			const frame = buildBinaryFrame(1, 3, 1, encodeValue(['in', data], { shapeIntern: true }));
+			expect(frame.byteLength).toBeLessThan(8192);
+			player.ws.send(frame);
+		};
+		send(rows(65, 4096));
+		send(rows(64, 4096));
+		// The most objects that fit, with names of the length that always fits.
+		send(rows(2700, 32));
+		await arrived([[1, 'in', rows(64, 4096)], [2, 'in', rows(2700, 32)]]);
+		await expect.poll(denials).toEqual([{ type: 'game-denied', reason: 'INVALID' }]);
 	}));
 
 	it('does not limit what the server publishes', () => join(async ({ topic, arrived }) => {

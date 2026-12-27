@@ -109,13 +109,15 @@ If your own client or server sends binary game frames (`game:1` to the server,
   frame that omits its sequence number after negotiation, never on `0x04`.
 - The payload is one value, `[event, data]` or `[event, data, id]`, with no
   bytes after it.
-- A frame to the server is smaller than 8,192 bytes.
+- A frame to the server is smaller than 8,192 bytes, and its shapes repeat at most
+  262,144 letters of property names.
 - A fan-out frame with a sequence number uses `0x04` and carries `seq` and
   `epoch`. `0x03` is only for fan-out without one.
 
 A frame that breaks one of these rules is dropped without an answer. The
-exceptions are a frame to the server that is too large and one with a payload
-that decodes to something other than such a tuple. The server answers them with
-`game-denied`: `INVALID` if the client may publish, `FORBIDDEN` if it may not. See
+exceptions are a frame to the server over one of these limits and one with a
+payload that decodes to something other than such a tuple. The server answers
+them with `game-denied`: `INVALID` if the client may publish, `FORBIDDEN` if it
+may not. See
 [game frames to the server](../PROTOCOL.md#66-client-driven-relay-binary-twin-the-game-lane)
 and [game fan-out](../PROTOCOL.md#67-server-driven-relay-binary-twin-the-game-lane-fan-out).

@@ -767,6 +767,7 @@ function readShapeValues(r, keys, depth) {
 	for (let i = 0; i < keys.length; i++) {
 		const key = keys[i];
 		const val = readNode(r, depth + 1);
+		r.shapeNames += key.length;
 		if (key === '__proto__') {
 			Object.defineProperty(out, key, { value: val, enumerable: true, writable: true, configurable: true });
 		} else {
@@ -858,11 +859,14 @@ export function decodeValue(bytes) {
  * Decode a single value that must consume the entire byte buffer.
  * Throws RangeError when unread trailing bytes remain.
  * @param {Uint8Array} bytes
+ * @param {number} [maxShapeNames] - letters that shapes may repeat as names. A few
+ *   bytes stand for a whole name there, which counts when the value is written again.
  * @returns {any}
  */
-export function decodeValueExact(bytes) {
+export function decodeValueExact(bytes, maxShapeNames = Infinity) {
 	const r = new ByteReader(bytes);
 	const v = readValue(r);
 	if (!r.done) throw new RangeError('wire-value: trailing bytes');
+	if (r.shapeNames > maxShapeNames) throw new CompactValueLimitError('wire-value: shape name limit exceeded');
 	return v;
 }

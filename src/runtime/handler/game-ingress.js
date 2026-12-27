@@ -101,12 +101,18 @@ export function encodeGameFanoutPayload(event, data, id) {
 	}
 }
 
+// A frame of 8 KB can give a long name to thousands of objects with a shape, and
+// every member of the room gets it written out. Names of up to 32 letters fit
+// into any frame.
+const MAX_SHAPE_NAMES = 262144;
+
 /**
  * Decode a `game:1` payload into `{ event, data, id }`. The payload is a single
  * value-codec value: `[event, data]` or `[event, data, id]` with schemaVersion
  * `1` and no trailing bytes. An unsupported schemaVersion or a truncated /
  * malformed / trailing-byte buffer drops the frame (returns `null`); a decoded
- * non-array or wrong-arity array surfaces as `event: undefined` so the route
+ * non-array, a wrong-arity array or one whose shapes repeat more than
+ * `MAX_SHAPE_NAMES` letters surfaces as `event: undefined` so the route
  * answers a granted connection `game-denied INVALID` (or `FORBIDDEN` without a
  * grant) rather than dropping it silently.
  *
@@ -117,7 +123,8 @@ export function encodeGameFanoutPayload(event, data, id) {
 export function decodeGameFrame(payload, schemaVersion = GAME_INGRESS_SCHEMA_VERSION) {
 	if (schemaVersion !== GAME_INGRESS_SCHEMA_VERSION) return null;
 	let v;
-	try { v = decodeValueExact(payload); } catch { return null; }
+	try { v = decodeValueExact(payload, MAX_SHAPE_NAMES); }
+	catch (error) { if (!(error instanceof CompactValueLimitError)) return null; }
 	if (Array.isArray(v) && (v.length === 2 || v.length === 3)) {
 		return { event: v[0], data: v[1], id: v.length === 3 ? v[2] : undefined };
 	}

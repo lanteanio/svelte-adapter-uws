@@ -961,7 +961,7 @@ has its input. Receivers can match the echoed ID to their predictions.
 | Present `id` is neither a finite number nor a string | `INVALID` before looking up the grant. The response omits `id`. |
 | Missing grant with an absent or valid `id` | `FORBIDDEN` |
 | Granted, but `event` is invalid | `INVALID` |
-| Granted, but a binary frame has 8,192 bytes or more | `INVALID`, without `id` |
+| Granted, but a binary frame has 8,192 bytes or more, or its shapes repeat more than 262,144 letters of property names | `INVALID`, without `id` |
 
 Events must be nonempty strings of up to 256 UTF-16 code units without
 quotes, backslashes, control characters or unpaired surrogates.

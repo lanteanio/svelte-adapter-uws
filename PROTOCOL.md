@@ -1302,7 +1302,8 @@ Decoder requirements and resource bounds:
   `TAG_BYTES` slice, the decoder MUST verify that `len <= 1048576` and `len`
   does not exceed the remaining frame bytes, and MUST return an owned copy so
   decoded values do not pin the incoming frame buffer. A `game:1` frame from a
-  client is bounded more tightly, by its own size (section 6.6).
+  client is bounded more tightly, by its own size and by the names its shapes
+  repeat (section 6.6).
 - **Prototype safety** - a `"__proto__"` object key MUST be defined as an own
   enumerable data property on the decoded object (matching `JSON.parse`), never
   invoking a prototype setter.
@@ -1595,6 +1596,10 @@ and no new framing:
   MUST NOT decode, number or relay any of it, so the answer has no `id`. The
   reason for the limit is a room member that takes JSON: raw bytes are about
   twelve times as long there. A fan-out frame (section 6.7) has no such limit.
+- The names that shapes (`0x70` and `0x71`) give to the objects of one frame,
+  counted once for every object, MUST NOT exceed **262,144** UTF-16 code units
+  in all. A server answers a frame above that in the same way, without a number
+  or a relay. Names of up to 32 code units can never reach the limit.
 - Decode routes to the same server primitive the JSON lane calls
   (`platform.publishGame(ws, grant, event, data, id)`), so the fan-out is
   byte-identical to the JSON lane's fan-out: the JSON lane is the conformance

@@ -183,7 +183,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refused with `game-denied` and `INVALID`. The JSON form always ended at that size. Raw
   bytes in a larger frame could keep the server busy for about 100 ms. Split larger data,
   or send it to your `message` hook and [publish it from there](./docs/migrations/0.5-to-0.6.md#client-game-frames-stay-under-8-kb).
-  What the server publishes has no such limit.
+  What the server publishes has no such limit. A frame whose shapes repeat more than
+  262,144 letters of property names is refused too.
 - **BREAKING** `deliverWebhook` sends nothing when `maxRedirects` or a value of `retry` is
   no usable number, and the error names the option. It used the default instead, so
   `maxRedirects: '0'` followed redirects and `attempts: '1'` sent three requests. Empty
