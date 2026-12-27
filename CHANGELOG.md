@@ -976,6 +976,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with the old certificate. The server now closes them first, and waits up to 10 seconds
   for open answers. WebSockets stay connected. See
   [certificate renewal](./docs/environment.md#rotate-tls-certificates).
+- The cross-repository check has two hours to run all three unit suites
+  in sequence. The previous hour could expire before the last suite finished.
 - The external link check spaces requests to each site and fails if HTTP 429 leaves a link unchecked.
 - A page still open from 0.5 no longer shows a [gap notice](./docs/source-gaps.md#pages-from-before-an-upgrade)
   as data. After a short interruption of Redis a flag turned into an object and a list

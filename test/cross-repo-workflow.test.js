@@ -591,9 +591,17 @@ describe('cross-repo heads workflow', () => {
 	it('is read-only, cancellable, bounded, and preserves evidence', () => {
 		expect(workflow).toMatch(/permissions:\s+contents: read/);
 		expect(workflow).toContain('cancel-in-progress: true');
-		const timeouts = [...workflow.matchAll(/timeout-minutes:\s*(\d+)/g)].map((m) => Number(m[1]));
-		expect(timeouts).toHaveLength(4);
-		expect(timeouts.every((minutes) => minutes > 0 && minutes <= 60)).toBe(true);
+		const { jobs } = parse(workflow);
+		const limits = Object.entries(jobs).map(([name, job]) => [name, job['timeout-minutes']]);
+		for (const job of Object.values(jobs)) {
+			for (const step of job.steps) expect(step).not.toHaveProperty('timeout-minutes');
+		}
+		expect(Object.fromEntries(limits)).toStrictEqual({
+			'packed-heads': 25,
+			'own-tree-check-unit': 120,
+			'realtime-e2e': 45,
+			'extensions-integration': 35
+		});
 		expect(workflow).toContain('Record resolved revisions');
 		expect(workflow).toContain('actions/upload-artifact@');
 		expect(workflow).toContain('retention-days: 14');

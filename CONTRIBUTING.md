@@ -341,6 +341,11 @@ on Ubuntu and Windows, with every supported Node major covered on Ubuntu.
 `sim-swarm` workflow. The inventory below describes the eight additional
 jobs in `test`.
 
+The separate `cross-repo-heads` workflow installs the packed sibling packages
+before running checks and unit tests in each source tree. Its `own-tree-check-unit`
+job allows two hours for the three suites together. The other jobs have their
+own limits.
+
 ### Lane duration and exception map
 
 These duration classes are planning guidance, not benchmark claims: dependency
