@@ -32,7 +32,7 @@ import { isReplayGenerationEpoch, readPublishEpoch, resolvePublishEpoch, resolve
 import { WS_REPLAY_AUTHORITY, createTopicEpochs, topicEpochValue as readTopicEpoch, overrideTopicEpoch, mintTopicEpoch, advertiseReplayAuthority, releaseAdvertisedReplayAuthority } from './runtime/utils/epoch.js';
 import { createSharedWireIdTable, createSharedTopicsFullReporter, sharedTopicAvailable, MAX_SHARED_TOPICS } from './runtime/handler/shared-wire-id.js';
 import { registerSharedCodecPrefixes, matchSharedTopicPrefix } from './runtime/handler/state.js';
-import { trackHttp, onHttpAborted, FORBIDDEN_METHODS, send400, send405, endText, endBodyless, sendHandshakeRefusal, assertResponseStatus, refuseRequest, scanFraming, sendFramingRefusal } from './runtime/handler/http-helpers.js';
+import { trackHttp, closeLoopHold, onHttpAborted, FORBIDDEN_METHODS, send400, send405, endText, endBodyless, sendHandshakeRefusal, assertResponseStatus, refuseRequest, scanFraming, sendFramingRefusal } from './runtime/handler/http-helpers.js';
 import { readResponseBytes, discardResponseBody } from './runtime/handler/response-body.js';
 import { upgradeRefusalResponse, readUpgradeRefusal, writeUpgradeRefusal, discardUpgradeRefusal } from './runtime/handler/upgrade-refusal.js';
 import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readUwsHandshake } from './runtime/utils/ws-handshake.js';
@@ -4185,6 +4185,7 @@ export async function createTestServer(input = {}) {
 		sendPingsAutomatically: true,
 
 		upgrade(res, req, context) {
+			if (!options.__app && closeLoopHold(res)) return;
 			const startedAt = processMonotonicNow();
 			// Ahead of every capacity answer below, as production does it: the
 			// handshake takes an options object rather than a handler, so the

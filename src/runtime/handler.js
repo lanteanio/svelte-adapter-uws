@@ -39,7 +39,7 @@ import { DIVERGENCE_TOPIC_LIMIT, summarizeTopicSequences } from './divergence-di
 import { createConsistencyAuditor } from './auditor.js';
 import { buildConnectionAuditSnapshot } from './audit-snapshot.js';
 import { structuralResourceProbes, createResourceGrowthAuditor } from './leak-probes.js';
-import { trackHttp, onHttpAborted, endBody, METHODS, send400, send413, send500, endText, endBodyless, bodylessCanClose, sendHandshakeRefusal, assertResponseStatus, declaresBody, refuseRequest, refuseHeaders, scanFraming, sendFramingRefusal, settleEscapedRequest } from './handler/http-helpers.js';
+import { trackHttp, closeLoopHold, onHttpAborted, endBody, METHODS, send400, send413, send500, endText, endBodyless, bodylessCanClose, sendHandshakeRefusal, assertResponseStatus, declaresBody, refuseRequest, refuseHeaders, scanFraming, sendFramingRefusal, settleEscapedRequest } from './handler/http-helpers.js';
 import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readUwsHandshake, readUwsUpgradeRequest } from './utils/ws-handshake.js';
 import { invalidRequestTarget } from './utils/request-target.js';
 import { acquireState, releaseState, openRequestSignal, closeRequestSignal } from './handler/state-pool.js';
@@ -2108,6 +2108,8 @@ if (WS_ENABLED) {
 	route('ws', WS_PATH, {
 		// Handle HTTP -> WebSocket upgrade with user-provided auth
 		upgrade: (res, req, context) => {
+			// A refused handshake can be followed by the next one in the same read.
+			if (closeLoopHold(res)) return;
 			const startedAt = processMonotonicNow();
 			// AHEAD of every capacity answer below. The handshake does not go
 			// through the route wrapper - uWS takes an options object here, not

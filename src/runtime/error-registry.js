@@ -73,6 +73,7 @@ export const ADAPTER_ERROR_IDS = Object.freeze({
 	SUBSCRIPTION_SINK_DISPLACED: 'ADAPTER-ERR-SUBSCRIPTION-SINK-DISPLACED',
 	CONTROL_EGRESS_EXHAUSTED: 'ADAPTER-ERR-CONTROL-EGRESS-EXHAUSTED',
 	LOOP_HELD: 'ADAPTER-ERR-LOOP-HELD',
+	HTTP_LOOP_HELD: 'ADAPTER-ERR-HTTP-LOOP-HELD',
 	DESCRIPTORS_LOW: 'ADAPTER-ERR-DESCRIPTORS-LOW',
 	SUBSCRIBE_OPEN: 'ADAPTER-ERR-SUBSCRIBE-OPEN',
 	SUBSCRIBE_UNGRANTED: 'ADAPTER-ERR-SUBSCRIBE-UNGRANTED',
@@ -863,6 +864,23 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		sources: Object.freeze(['src/runtime/handler.js']),
 		anchor: 'adapter-err-loop-held',
 		help: 'docs/errors.md#adapter-err-loop-held'
+	}),
+	Object.freeze({
+		id: ADAPTER_ERROR_IDS.HTTP_LOOP_HELD,
+		code: null,
+		event: 'http.loop-held',
+		component: 'runtime.http',
+		severity: 'warn',
+		emission: 'direct',
+		problemPrefix: 'A connection sent HTTP requests faster than they could be handled, kept everything else waiting and was closed.',
+		messagePrefix: direct('runtime.http', 'http.loop-held', 'warn', 'A connection sent HTTP requests faster than they could be handled, kept everything else waiting and was closed.'),
+		cause: 'uWebSockets.js reads one connection again and again while more data waits than fits into one read (512 KiB), and nobody else on this worker has a turn meanwhile. For more than 25 ms and 64 requests in a row, this connection was the only one served. Only a client that sends requests without waiting for the answers does that, or one that sends a request body in thousands of tiny chunks. Browsers and proxies do not.',
+		consequence: 'That connection was closed without a further answer. Every other connection goes on.',
+		automaticRecovery: 'None is needed. A client that connects again and sends the same way is closed again.',
+		nextAction: 'If the client is your own script or load test, let it wait for the answers before it sends more, and send bodies in chunks of 1 KiB or more. If it is a stranger who keeps coming back, limit the connections of an address in the firewall or put a proxy in front.',
+		sources: Object.freeze(['src/runtime/handler/http-helpers.js']),
+		anchor: 'adapter-err-http-loop-held',
+		help: 'docs/errors.md#adapter-err-http-loop-held'
 	}),
 	Object.freeze({
 		id: ADAPTER_ERROR_IDS.DESCRIPTORS_LOW,
