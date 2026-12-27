@@ -179,6 +179,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of the application made with `createPinnedLookup`. The lookup now calls back
   after it has returned, as `dns.lookup` does, so code that calls it directly
   has to wait for the callback.
+- **BREAKING** A binary game frame (`game:1`) of 8,192 bytes or more that a client sends is
+  refused with `game-denied` and `INVALID`. The JSON form always ended at that size. Raw
+  bytes in a larger frame could keep the server busy for about 100 ms. Split larger data,
+  or send it to your `message` hook and [publish it from there](./docs/migrations/0.5-to-0.6.md#client-game-frames-stay-under-8-kb).
+  What the server publishes has no such limit.
 - **BREAKING** `deliverWebhook` sends nothing when `maxRedirects` or a value of `retry` is
   no usable number, and the error names the option. It used the default instead, so
   `maxRedirects: '0'` followed redirects and `attempts: '1'` sent three requests. Empty

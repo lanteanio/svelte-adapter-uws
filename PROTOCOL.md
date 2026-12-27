@@ -1301,7 +1301,8 @@ Decoder requirements and resource bounds:
   `count` fits in the remaining per-frame node budget. Before copying a
   `TAG_BYTES` slice, the decoder MUST verify that `len <= 1048576` and `len`
   does not exceed the remaining frame bytes, and MUST return an owned copy so
-  decoded values do not pin the incoming frame buffer.
+  decoded values do not pin the incoming frame buffer. A `game:1` frame from a
+  client is bounded more tightly, by its own size (section 6.6).
 - **Prototype safety** - a `"__proto__"` object key MUST be defined as an own
   enumerable data property on the decoded object (matching `JSON.parse`), never
   invoking a prototype setter.
@@ -1588,6 +1589,12 @@ and no new framing:
   omitted via bit 7 (`0x80`) under the negotiation of section 6.5; the
   authoritative ROOM seq is the one the server stamps on fan-out, as in the
   JSON lane.
+- The whole frame, header included, MUST stay **under 8192 bytes**, the ceiling
+  of the JSON form (section 1.2). A server answers a frame that reaches it with
+  `{"type":"game-denied","reason":"INVALID"}` (`FORBIDDEN` without a grant). It
+  MUST NOT decode, number or relay any of it, so the answer has no `id`. The
+  reason for the limit is a room member that takes JSON: raw bytes are about
+  twelve times as long there. A fan-out frame (section 6.7) has no such limit.
 - Decode routes to the same server primitive the JSON lane calls
   (`platform.publishGame(ws, grant, event, data, id)`), so the fan-out is
   byte-identical to the JSON lane's fan-out: the JSON lane is the conformance
@@ -1999,9 +2006,9 @@ What the protocol does NOT promise (a client MUST NOT assume these):
   metrics labels, and JSON. Non-ASCII is off by default so that bidirectional and
   line-separator code points cannot appear in a topic name unless a deployment
   opts in and accepts the responsibility.
-- **DoS posture.** The 8192-byte control-frame ceiling (section 1.2) and the
-  configured inbound payload limit (section 1.3, default 1 MiB) bound per-frame
-  work; an oversized control frame is rejected WITHOUT being parsed. Deployments SHOULD additionally apply
+- **DoS posture.** The 8192-byte ceiling of control frames (section 1.2) and
+  binary game frames (section 6.6) and the configured inbound payload limit
+  (section 1.3, default 1 MiB) bound per-frame work; an oversized control or game frame is rejected WITHOUT being parsed. Deployments SHOULD additionally apply
   per-IP upgrade rate limiting and a per-connection subscription cap
   (`RATE_LIMITED`, section 3.2.2).
 - **Authorization is fail-closed.** An authorization gate that throws denies with

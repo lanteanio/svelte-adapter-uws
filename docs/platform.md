@@ -961,6 +961,7 @@ has its input. Receivers can match the echoed ID to their predictions.
 | Present `id` is neither a finite number nor a string | `INVALID` before looking up the grant. The response omits `id`. |
 | Missing grant with an absent or valid `id` | `FORBIDDEN` |
 | Granted, but `event` is invalid | `INVALID` |
+| Granted, but a binary frame has 8,192 bytes or more | `INVALID`, without `id` |
 
 Events must be nonempty strings of up to 256 UTF-16 code units without
 quotes, backslashes, control characters or unpaired surrogates.
@@ -969,6 +970,8 @@ No capability token is needed. See section 3.10 of [the protocol](../PROTOCOL.md
 `platform.publishGame(senderWs, topic, event, data, id?)` is the same relay from server code: it stamps the room seq and fans out excluding `senderWs` (pass `null` to include everyone - e.g. a server-authored or bot frame), returning `{ seq, delivered }`. On the `svelte-realtime` client the game lane is consumed by the smoothed-entity command channel.
 
 A client on a hot input path can run the lane over the compact `0x03` binary transport instead of JSON (ingress kind `game:1`, PROTOCOL.md section 6.6) - same semantics, opt-in, transparent.
+
+A client frame of this lane has to stay under 8,192 bytes, as JSON and as binary. Split larger data into several frames, or send it as a message of your own to the `message` hook and publish it from there: `platform.publishGame` has no such limit.
 
 The built-in game lane is deliberately **single-home** because both its room sequencer and its sender-excluding subscriber walk live on the socket-owning worker. It remains valid in a clustered process with exactly one I/O worker (the remaining workers may be compute workers).
 
