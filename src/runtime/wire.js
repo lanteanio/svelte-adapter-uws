@@ -301,6 +301,8 @@ export class ByteReader {
 		this.valueNodes = 0;
 		/** @type {string[][] | null} */
 		this._shapes = null;
+		// Letters of all names that shapes gave to their objects.
+		this.shapeNames = 0;
 	}
 
 	get remaining() {

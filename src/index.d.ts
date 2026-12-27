@@ -2391,7 +2391,9 @@ export interface GameFrame {
  *   id is omitted from the denial. A granted frame also receives this denial if
  *   its payload cannot be serialized or its event is not a valid string name
  *   (empty, over 256 UTF-16 code units, or containing a quote, backslash, code
- *   unit below U+0020 or unpaired surrogate). No room seq is consumed.
+ *   unit below U+0020 or unpaired surrogate), and without an `id` if it is a
+ *   binary frame of 8,192 bytes or more, or one whose shapes repeat more than
+ *   262,144 letters of property names. No room seq is consumed.
  */
 export type GameDenialReason = 'FORBIDDEN' | 'INVALID';
 

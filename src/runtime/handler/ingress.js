@@ -28,7 +28,7 @@
  * @module svelte-adapter-uws/src/runtime/handler/ingress
  */
 
-import { parseBinaryFrame } from '../wire.js';
+import { CONTROL_FRAME_LIMIT, parseBinaryFrame } from '../wire.js';
 import {
 	WS_INGRESS_BINDINGS,
 	WS_PLATFORM,
@@ -233,7 +233,11 @@ export function dispatchIngressFrame(ws, ud, message, platform, sendControl) {
 		// A decode/route that throws drops just this one frame; the consumer owns
 		// any logging inside its own decode/route (this module stays free of the
 		// env/config chain so it is importable + unit-testable in isolation).
-		value = binding.decode(parsed.payload, parsed.schemaVersion, parsed.seq, binding.state);
+		// A game frame may be as large as its JSON form and no larger. The route
+		// answers the empty value like any frame without a valid event name.
+		value = binding.admittedRoute && bytes.byteLength >= CONTROL_FRAME_LIMIT
+			? {}
+			: binding.decode(parsed.payload, parsed.schemaVersion, parsed.seq, binding.state);
 	} catch {
 		return;
 	}

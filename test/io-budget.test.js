@@ -2624,7 +2624,7 @@ function assertIngressCopyAuthority(source) {
 			throw new Error('dispatchIngressFrame cannot read binary input through arguments');
 		}
 		if (node.type === 'MemberExpression' && node.object?.type === 'Identifier' && binaryValues.has(node.object.name)) {
-			if (memberName(node) !== 'subarray') {
+			if (memberName(node) !== 'subarray' && memberName(node) !== 'byteLength') {
 				throw new Error('dispatchIngressFrame accesses inbound backing storage outside parseBinaryFrame');
 			}
 		}
