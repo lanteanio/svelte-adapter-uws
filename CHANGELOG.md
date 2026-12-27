@@ -22,6 +22,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the full cursor sub-budget used to raise the protection posture, which then shed the
   main lane; the cursor lane's documented isolation now holds under the automatic posture
   too. The refusal reason still reports as `cursor_lane`.
+- A client can no longer keep another's edits from ever being applied by placing many
+  deletes for clocks that client has not created yet. Those deletes used to pile up without
+  a limit and make the client's own next edit too complex to apply on every sync; at most
+  about a thousand deletes may wait now, as at most 1,024 structs already may. See
+  [out-of-order updates](./docs/plugins.md).
 - A WebSocket that sends faster than its frames are handled, so that nobody else gets
   an answer, is closed with `4429` once that has lasted 250 ms and more than 8 MiB went
   by. If your app sends imports of that size at once to a slow `message` hook, send them in

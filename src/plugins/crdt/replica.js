@@ -917,7 +917,7 @@ function scanContentDocOpts(u8, state) {
  * Per-source admission ceilings, fixed for an authority's lifetime. The size of
  * the document after the update is only counted with a `maxDepth`. `orInPieces`
  * stops the count where pieces can be shorter (see `orderedBuildAt`).
- * @typedef {{ maxRootTypes?: number, maxSubdocuments?: number, maxSamePositionInserts?: number, maxUpdateStructs?: number, maxUpdateCopies?: number, maxWaitingStructs?: number, maxDepth?: number, maxBuildComparisons?: number, orInPieces?: boolean, countAll?: boolean, piece?: boolean }} AdmissionLimits
+ * @typedef {{ maxRootTypes?: number, maxSubdocuments?: number, maxSamePositionInserts?: number, maxUpdateStructs?: number, maxUpdateCopies?: number, maxWaitingStructs?: number, maxWaitingDeletes?: number, maxDepth?: number, maxBuildComparisons?: number, orInPieces?: boolean, countAll?: boolean, piece?: boolean }} AdmissionLimits
  */
 
 /**
@@ -2663,6 +2663,7 @@ function singleItemGrowth(u8, doc) {
  */
 function readDeletes(dsClients, doc, afterClockOf, placed, brought, size, goes) {
 	let createsPending = false;
+	let pendingRanges = 0;
 	let deletes = false;
 	// Live items the ranges actually delete, counted on the walk this function
 	// already makes. A single wide range over many of them is what Yjs merges in
@@ -2679,7 +2680,7 @@ function readDeletes(dsClients, doc, afterClockOf, placed, brought, size, goes) 
 		const own = brought?.get(client);
 		for (const { clock, len } of ranges) {
 			const end = Math.min(clock + len, afterClock);
-			if (clock + len > afterClock) createsPending = true;
+			if (clock + len > afterClock) { createsPending = true; pendingRanges++; }
 			let changes = false;
 			if (clock < baseClock) {
 				let index = Y.findIndexSS(existing, clock);
@@ -2735,7 +2736,7 @@ function readDeletes(dsClients, doc, afterClockOf, placed, brought, size, goes) 
 			else size.known += varUintLen(clock) + varUintLen(len);
 		}
 	}
-	return { createsPending, deletes, extraDeletes, reached };
+	return { createsPending, pendingRanges, deletes, extraDeletes, reached };
 }
 
 /** Index of the first of these entries, in clock order, that ends after `clock`. @param {StructEntry[]} entries @param {number} clock */
@@ -2864,6 +2865,7 @@ function analyzeDeleteOnly(u8, doc, maxCopies) {
 		valid: true,
 		noop: !dels.createsPending && !dels.deletes,
 		createsPending: dels.createsPending,
+		pendingRanges: dels.pendingRanges,
 		touchesPending: false,
 		size: dels.deletes ? size : null,
 		manyDeletes: numDeleteRanges > FEW_PLACES || dels.reached > WIDE_DELETE_ITEMS,
@@ -2935,8 +2937,17 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 	const maxSamePos = limits?.maxSamePositionInserts ?? Infinity;
 	const checkSamePos = Number.isFinite(maxSamePos);
 	const maxCopies = limits?.maxUpdateCopies ?? Infinity;
+	// A client may delete clocks it has not created yet; those deletes wait in
+	// pendingDs. Unbounded, they pile up until the client's own later run is
+	// charged past the copy limit on every sync - the run is one pass here but
+	// per-cut for every browser that applies it, so the copy limit must stand.
+	// Bound the waiting deletes instead. Trusted sources (cluster, stored) omit it.
+	const maxWaitingDeletes = limits?.maxWaitingDeletes ?? Infinity;
 	const deleteOnly = analyzeDeleteOnly(u8, doc, maxCopies);
-	if (deleteOnly !== null) return deleteOnly;
+	if (deleteOnly !== null) {
+		if (deleteOnly.valid && deleteOnly.pendingRanges > maxWaitingDeletes) return { ...INVALID_UPDATE_ANALYSIS, refusalCode: 'UPDATE_TOO_COMPLEX', limit: maxWaitingDeletes, actual: deleteOnly.pendingRanges };
+		return deleteOnly;
+	}
 	const scan = scanUpdateV1(u8, limits, doc, knownRoots);
 	if (!scan.ok) {
 		if (scan.refusalCode) {
@@ -4004,6 +4015,11 @@ function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, repaired 
 		return { ...INVALID_UPDATE_ANALYSIS, repairs, runs, crowded, neighbours, released, shared, covered: scan.covered };
 	}
 	const dels = readDeletes(decoded.ds.clients, doc, vGetState, decoded.structs.length !== 0 ? placed : null, virtualAdded, size, goes);
+	if (dels.pendingRanges > 0 && maxWaitingDeletes !== Infinity) {
+		let waitingDeletes = dels.pendingRanges;
+		for (const ranges of pendingDeletes()?.values() ?? []) waitingDeletes += ranges.length;
+		if (waitingDeletes > maxWaitingDeletes) return { ...INVALID_UPDATE_ANALYSIS, refusalCode: 'UPDATE_TOO_COMPLEX', limit: maxWaitingDeletes, actual: waitingDeletes };
+	}
 	if (splitOff !== null) dels.extraDeletes = splitOff.concat(dels.extraDeletes ?? []);
 	if (sized) {
 		// Deletes that waited go now where the frame brings what they name.
@@ -4125,7 +4141,9 @@ function withDeletes(u8, ranges) {
 function analyzeAndRepair(u8, doc, limits, knownRoots, accepted) {
 	// Parked structs that travel with the update were held to its struct limit
 	// when they arrived.
-	const { maxRootTypes, maxSamePositionInserts, maxDepth } = limits;
+	// maxWaitingDeletes rides along so a repaired frame cannot carry an unbounded
+	// speculative delete set past the guard, which sits after the repair return.
+	const { maxRootTypes, maxSamePositionInserts, maxDepth, maxWaitingDeletes } = limits;
 	/** @param {Uint8Array} bytes @param {AdmissionLimits} repairedLimits @param {boolean} last */
 	const check = (bytes, repairedLimits, last) => {
 		const analysis = analyzeUpdate(bytes, doc, repairedLimits, knownRoots, true, accepted, last);
@@ -4154,11 +4172,11 @@ function analyzeAndRepair(u8, doc, limits, knownRoots, accepted) {
 			for (const parked of [false, true]) {
 				if (parked ? first.crowded === 'own' || !first.released : first.crowded !== null) continue;
 				const bytes = repairFrame(u8, doc, parked ? first.neighbours(false) : first.repairs, first);
-				const result = check(bytes, { maxRootTypes, maxSamePositionInserts, maxDepth }, false);
+				const result = check(bytes, { maxRootTypes, maxSamePositionInserts, maxDepth, maxWaitingDeletes }, false);
 				if (result.analysis.valid) return result;
 			}
 			const bytes = repairFrame(u8, doc, first.neighbours(true), first);
-			const result = check(bytes, { maxRootTypes, maxDepth }, true);
+			const result = check(bytes, { maxRootTypes, maxDepth, maxWaitingDeletes }, true);
 			if (result.analysis.valid || first.shared === null) return result;
 		}
 		// A client sent different structs under one id, and another one waits here
@@ -4436,7 +4454,7 @@ export function createCrdtAuthority(options = {}) {
 	/** @type {Map<string, TopicRecord>} */
 	const topics = new Map();
 	/** @type {AdmissionLimits} */
-	const clientLimits = Object.freeze({ maxRootTypes, maxSubdocuments, maxSamePositionInserts, maxUpdateStructs, maxUpdateCopies, maxWaitingStructs: MAX_WAITING_STRUCTS, maxDepth: MAX_ANY_DEPTH });
+	const clientLimits = Object.freeze({ maxRootTypes, maxSubdocuments, maxSamePositionInserts, maxUpdateStructs, maxUpdateCopies, maxWaitingStructs: MAX_WAITING_STRUCTS, maxWaitingDeletes: maxUpdateCopies === Infinity ? Infinity : Math.max(MAX_WAITING_STRUCTS, Math.floor(maxUpdateCopies / maxUpdateBytes)), maxDepth: MAX_ANY_DEPTH });
 	/** @type {AdmissionLimits} */
 	const clusterLimits = Object.freeze({ maxRootTypes, maxSamePositionInserts: Infinity, maxUpdateStructs: Infinity, maxUpdateCopies: Infinity, maxDepth: MAX_ANY_DEPTH });
 	// A stored document can hold deeper containers, and stays whole on its way
