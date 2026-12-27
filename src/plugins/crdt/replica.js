@@ -63,6 +63,7 @@ import * as Y from 'yjs';
 import { now, monotonicNow, randomFloat, randomU32, setTimer, clearTimer } from '../../runtime/runtime.js';
 import { detachName } from '../../runtime/utils/topic.js';
 import { deletionsId } from './decode.js';
+import { isValues, mergeDeletedOf, WIDE_DELETE_ITEMS } from './merge.js';
 import { orderedPieces, relayRoom } from './order.js';
 
 import { readPluginOptions, assertBooleanOption, assertTimerCeiling } from '../_shared/options.js';
@@ -95,15 +96,6 @@ const DEFAULT_MAX_UPDATE_COPIES = 2 ** 28;
 const HELD_COPY = 4;
 /** Places in runs of values, in one update, that are not worth a saving or a count. */
 const FEW_PLACES = 16;
-/**
- * Items one delete frame may reach before it is applied in parts instead of by
- * Yjs directly. Yjs merges a delete from right to left and moves everything
- * behind each merged struct once per struct, so a single wide range over a list
- * built in small pieces costs the square of its items - seconds for a hundred
- * thousand. Above this many reached items the one-pass path is taken even when
- * the frame has only a few ranges.
- */
-const WIDE_DELETE_ITEMS = 1024;
 /**
  * Structs that may wait in a document for others before one more from a client
  * is refused. Yjs walks a row of them that wait for each other in the square of
@@ -519,16 +511,7 @@ function mergeDeleted(doc, clients) {
 	if (doc.gc) for (const client of ids) for (const st of store.clients.get(client)) {
 		if (st instanceof Y.Item && st.deleted && !st.keep) st.gc(store, /** @type {Y.AbstractType<any>} */ (st.parent)._item?.deleted === true);
 	}
-	for (const client of ids) {
-		const out = [];
-		for (const st of store.clients.get(client)) {
-			const left = out.at(-1);
-			if (left?.deleted && st.deleted && left.constructor === st.constructor && !isValues(st.content) && left.mergeWith(st)) {
-				if (st instanceof Y.Item && st.parentSub !== null && st.parent._map.get(st.parentSub) === st) st.parent._map.set(st.parentSub, left);
-			} else out.push(st);
-		}
-		store.clients.set(client, out);
-	}
+	for (const client of ids) mergeDeletedOf(store, client, 0);
 }
 
 /**
@@ -1467,11 +1450,6 @@ function sameParent(a, b) {
 		typeof b === 'object' && b !== null &&
 		a.client === b.client && a.clock === b.clock
 	);
-}
-
-/** Whether an item holds plain array values. @param {Y.Item['content'] | undefined} content */
-function isValues(content) {
-	return content instanceof Y.ContentAny || content instanceof Y.ContentJSON;
 }
 
 /**
