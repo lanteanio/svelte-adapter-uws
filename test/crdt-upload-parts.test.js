@@ -49,13 +49,14 @@ async function open({ limits = {}, maxPayloadLength, stored } = {}) {
 		onSync: () => {},
 		get view() { return read(test.authority.diff('doc')); },
 		get updates() { return test.arrived.filter((entry) => entry !== 'sync'); },
-		async restart() { test.authority.destroy(); test.authority = await create(null); },
+		async restart(bytes = null) { test.authority.destroy(); test.authority = await create(bytes); },
 		drop() { for (const ws of sockets) ws.close(); },
 		/** Close the connection and edit while it is gone. */
 		async offline(edit) {
-			const gone = new Promise((resolve) => { test.channel.onState(({ synced }) => { if (!synced) resolve(edit()); }); });
+			const gone = new Promise((resolve) => { test.channel.onState(({ synced }) => { if (!synced) resolve(undefined); }); });
 			test.drop();
 			await gone;
+			edit();
 		}
 	};
 	const sockets = new Set();
@@ -372,11 +373,12 @@ function editBoard({ channel, cards, order, text, mine }, steps, seed = 7) {
 		for (let i = 0; i < 6; i++) test.text.insert(0, 'o'.repeat(3000));
 		await test.done();
 		// The first edit does not fit beside the 18,000 characters it deletes,
-		// although the document is small again after the others.
+		// although the document is small again after the second. The third does
+		// not fit beside them either.
 		await test.offline(() => {
 			test.channel.transact(() => { test.text.delete(0, 18_000); first(test); });
 			test.channel.transact(() => second(test));
-			test.channel.transact(() => test.order.insert(0, ...Array(6).fill('e'.repeat(1000))));
+			test.channel.transact(() => test.order.insert(0, ...Array(12).fill('e'.repeat(1000))));
 		});
 		await vi.waitFor(() => expect(test.refused.length).toBeGreaterThan(0), 4000);
 		expect(test.refused).toEqual(['UPDATE_TOO_LARGE']);
@@ -473,6 +475,106 @@ function editBoard({ channel, cards, order, text, mine }, steps, seed = 7) {
 		expect(test.view.cards).toEqual(test.cards.toJSON());
 	});
 
+	it('gives a value back that is larger than a part, when one frame can carry it', async () => {
+		// A frame has room for 5,000 of these bytes, but a part may hold bytes that take four characters.
+		const test = await open({ limits: { maxUpdateBytes: 8000, maxFrameBytes: 16_384 }, maxPayloadLength: 16_384 });
+		const fill = () => {
+			for (let i = 0; i < 6; i++) test.text.insert(test.text.length, String(i).repeat(3000));
+			test.order.push(1, '2'.repeat(4900), '3'.repeat(4900), 4);
+			test.cards.set('picture', '2'.repeat(5000));
+			for (let i = 0; i < 6; i++) test.text.insert(test.text.length, String(i).repeat(3000));
+		};
+		fill();
+		await test.done();
+		await test.restart();
+		await test.offline(() => test.text.insert(0, 'offline'));
+		await test.done(8000);
+		expect(test.refused).toEqual([]);
+	}, 15_000);
+
+	it('keeps back only what needs a value that no update can carry, and says so until it is gone', async () => {
+		const old = new Y.Doc();
+		old.clientID = 1;
+		old.getText('text').insert(0, 'first '.repeat(1000));
+		old.clientID = 2;
+		old.getMap('cards').set('before', 1);
+		old.getMap('cards').set('picture', 'p'.repeat(5000));
+		old.getMap('cards').set('after', 1);
+		old.clientID = 3;
+		old.getArray('order').push(Array.from({ length: 1000 }, (_, i) => 'value ' + i));
+		const test = await open({ limits: { maxUpdateBytes: 4000 }, stored: Y.encodeStateAsUpdate(old) });
+		await vi.waitFor(() => expect(test.channel.synced).toBe(true), 4000);
+		await test.restart();
+		await test.offline(() => test.text.insert(0, 'offline '));
+		await vi.waitFor(() => expect(test.refused).toEqual(['UPDATE_TOO_LARGE']), 4000);
+		expect(test.view).toEqual({ ...test.mine(), cards: { before: 1 } });
+		expect(test.channel).toMatchObject({ synced: false, degraded: true });
+		test.text.insert(0, 'typed later ');
+		test.cards.delete('picture');
+		await test.done(8000);
+		expect(test.refused).toEqual(['UPDATE_TOO_LARGE']);
+	}, 15_000);
+
+	it('goes on when what could not go up is taken back', async () => {
+		const test = await open({ limits: { maxUpdateBytes: 4000, maxDocumentBytes: 30_000 } });
+		test.text.insert(0, 'x'.repeat(10_000));
+		test.text.insert(0, 'p'.repeat(25_000));
+		await vi.waitFor(() => expect(test.refused).toEqual(['UPDATE_TOO_LARGE']), 4000);
+		expect(test.channel).toMatchObject({ synced: false, degraded: true });
+		expect(test.view.text).toBe('x'.repeat(10_000));
+		test.text.delete(0, 24_000);
+		await test.done(8000);
+		expect(test.refused).toEqual(['UPDATE_TOO_LARGE']);
+	}, 15_000);
+
+	it('brings back a delete and an edit of somebody else that the server has lost', async () => {
+		const test = await open({ limits: { maxUpdateBytes: 1000 } });
+		test.text.insert(0, 'secret '.repeat(20));
+		await test.done();
+		const save = test.authority.diff('doc');
+		test.text.delete(0, 140);
+		await test.done();
+		test.channel.resync();
+		await vi.waitFor(() => expect(test.arrived.at(-1)).toBe('sync'));
+		await test.restart(save);
+		// The last part has no room for the delete.
+		await test.offline(() => { for (let i = 0; i < 6; i++) test.text.insert(test.text.length, String(i).repeat(975)); });
+		await vi.waitFor(() => expect(test.channel.synced && !test.channel.degraded).toBe(true), 4000);
+		expect(test.view).toEqual(test.mine());
+
+		// While the page gives a lost document back, somebody goes on in it, and it gets lost once more.
+		const other = new Y.Doc();
+		Y.applyUpdate(other, test.authority.diff('doc'));
+		await test.restart();
+		let syncs = 0;
+		test.onSync = () => {
+			if (++syncs !== 3) return;
+			other.getText('text').insert(other.getText('text').length, '[theirs]');
+			test.authority.admitUpdate('doc', Y.encodeStateAsUpdate(other), { source: 'cluster' });
+		};
+		await test.offline(() => {});
+		await vi.waitFor(() => expect(test.text.toString()).toContain('[theirs]'), 4000);
+		await test.restart();
+		test.drop();
+		await test.done(8000);
+		expect(test.view.text).toContain('[theirs]');
+	}, 20_000);
+
+	it('says that it is not in sync when the server never takes the last update', async () => {
+		const test = await open({ limits: { maxUpdateBytes: 4096 } });
+		await test.done();
+		test.take = () => false;
+		test.text.insert(0, 'typed');
+		await vi.waitFor(() => expect(test.updates).toHaveLength(1));
+		// It was sent before this question, so the answer shows that it is missing.
+		test.channel.resync();
+		await vi.waitFor(() => expect(test.channel.degraded).toBe(true));
+		await vi.waitFor(() => expect(test.updates.length).toBeGreaterThan(2), 4000);
+		expect(test.channel.degraded).toBe(true);
+		test.take = () => true;
+		await test.done(8000);
+	}, 15_000);
+
 	it('arrives when it is more than the channel keeps of its edits', async () => {
 		const test = await open({ limits: { maxUpdateBytes: 2 ** 20, maxDocumentBytes: 2 ** 24 }, maxPayloadLength: 2 ** 23 });
 		for (let i = 0; i < 100; i++) test.text.insert(test.text.length, String(i % 10).repeat(100_000));
@@ -527,19 +629,19 @@ describe('cutting an update', () => {
 			if (seed % 2) Y.applyUpdate(copy, Y.encodeStateAsUpdate(randomDocument(seed, 30)));
 			const limit = 60 + seed * 3;
 			const missing = Y.encodeStateAsUpdate(source, Y.encodeStateVector(copy));
-			const parts = cut(missing, limit, Y.createDeleteSetFromStructStore(copy.store).clients);
-			if (parts === null) {
-				// A struct that is not a text or a row of values stays whole.
-				expect(limit).toBeLessThan(200);
-				whole++;
-				continue;
-			}
+			const { parts, left } = cut(missing, limit, Y.createDeleteSetFromStructStore(copy.store).clients);
 			for (const part of parts) {
 				expect(part.length).toBeLessThanOrEqual(limit);
 				Y.applyUpdate(copy, part);
 				expect(copy.store.pendingStructs ?? copy.store.pendingDs).toBeNull();
 			}
 			count += parts.length;
+			if (left !== null) {
+				// A struct that is not a text or a row of values stays whole. The others went.
+				expect(limit).toBeLessThan(200);
+				whole++;
+				continue;
+			}
 			// Which neighbours Yjs has merged into one item is the only difference.
 			const [mine, theirs] = [copy, source].map((doc) => {
 				const fresh = new Y.Doc();
