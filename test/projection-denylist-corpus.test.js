@@ -6,7 +6,7 @@
 // rejection cannot hide accidental loss of benign fields. Both directions
 // matter: a matcher that rejects every field fails the benign corpus.
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
 	isUnsafeProjectionFieldName,
 	exceedsDepth,
@@ -156,6 +156,33 @@ describe('personal data never rides a broadcast projection', () => {
 		const { user, system } = usage(started);
 		const perCall = (user + system) * 1000 / 20000;
 		expect(perCall, `${perCall.toFixed(0)} ns/call`).toBeLessThan(20000);
+	});
+
+	it('rejects long names before looking up or reading their contents', () => {
+		const long = 'a'.repeat(4096);
+		const get = vi.spyOn(Map.prototype, 'get');
+		let lookedUp;
+		let result;
+		try {
+			result = dropped(long);
+			lookedUp = get.mock.calls.some(([key]) => key === long);
+		} finally {
+			get.mockRestore();
+		}
+		expect(result).toBe(true);
+		expect(lookedUp).toBe(false);
+
+		const unreadable = new Proxy({ length: long.length }, {
+			get(target, key) {
+				if (key === 'length') return target.length;
+				throw new Error('long name contents read');
+			}
+		});
+		expect(dropped(unreadable)).toBe(true);
+		expect(dropped('a'.repeat(64))).toBe(false);
+		expect(dropped('a'.repeat(65))).toBe(true);
+		expect(dropped('a'.repeat(62) + '🙂')).toBe(false); // 64 UTF-16 code units
+		expect(dropped('a'.repeat(63) + '🙂')).toBe(true); // 65 UTF-16 code units
 	});
 
 	it('drops personal postal names without taking the roster ones', () => {

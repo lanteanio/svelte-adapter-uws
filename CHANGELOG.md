@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- The default presence field-name filter refuses names longer than 64 UTF-16 code units
+  before looking them up in its cache, so a long client-provided name is not hashed
+  for that lookup.
 - Connections no longer take all file descriptors of the process. The server used to hang
   then, for everybody and on a full core. Now it closes the connections that are too many,
   and once the process uses more than three quarters of the room, each worker limits

@@ -746,22 +746,13 @@ const VERDICT_CACHE_MAX_NAME_LENGTH = 64;
  * @returns {boolean}
  */
 export function isUnsafeProjectionFieldName(name) {
-	const cached = VERDICT_CACHE.get(name);
-	if (cached !== undefined) return cached;
 	// Names beyond the length cap are sensitive without running the compound
-	// scan. They cannot enter the cache, so computing them on every frame would
-	// otherwise leave repeated client-influenced names with unbounded work.
-	//
-	// Tested AFTER the cache read, not before: an over-long name is never stored,
-	// so it reaches this line on every call regardless, while a normal name would
-	// otherwise pay the comparison on every cache HIT - the one path that has to
-	// stay at a single lookup.
-	if (name.length > VERDICT_CACHE_MAX_NAME_LENGTH) return true;
+	// scan or hashing the contents for a cache lookup.
+	const cached = name.length > VERDICT_CACHE_MAX_NAME_LENGTH || VERDICT_CACHE.get(name);
+	if (cached !== undefined) return cached;
 	const verdict = isStructurallyUnsafeFieldName(name) || isSensitiveFieldName(name);
-	if (name.length <= VERDICT_CACHE_MAX_NAME_LENGTH) {
-		if (VERDICT_CACHE.size >= VERDICT_CACHE_MAX) evictOneVerdict();
-		VERDICT_CACHE.set(name, verdict);
-	}
+	if (VERDICT_CACHE.size >= VERDICT_CACHE_MAX) evictOneVerdict();
+	VERDICT_CACHE.set(name, verdict);
 	return verdict;
 }
 
