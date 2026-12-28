@@ -93,6 +93,13 @@ reload, a deleted handler file or the dev server closing retires it, the
 plugin warns once for that method.
 A restarted Vite configuration creates a new plugin with no copied properties.
 
+A property created by init stays on the retiring platform even if another
+writer makes it nonconfigurable. The adapter can replace the platform
+without deleting that property. If a shutdown hook needs to remove it,
+`Reflect.deleteProperty(platform, key)` returns `false` when deletion is
+forbidden. If the hook throws, Vite development logs the shutdown
+diagnostic and the original error separately. The replacement can still start.
+
 Use the platform passed to each hook or the current request platform. Timers and
 other retained work keep their old platform reference and must stop in shutdown.
 A socket is judged by the hooks of the instance that accepted it, also after it

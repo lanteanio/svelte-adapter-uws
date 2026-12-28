@@ -73,7 +73,12 @@ async function run() {
 	const probe = globalThis[key] = { events: [], active: new Set(), edits: 0, releases: [], diagnostics: [], resources: [] };
 	const sockets = new Set();
 	const originalError = console.error;
-	console.error = (...args) => { probe.diagnostics.push(args.map(String).join(' ')); originalError(...args); };
+	const thrown = [];
+	console.error = (...args) => {
+		probe.diagnostics.push(args.map(String).join(' '));
+		if (args[0] === '[adapter-uws] What was thrown:') thrown.push(args[1]);
+		originalError(...args);
+	};
 	let server;
 	let origin;
 	let listenPort;
@@ -139,6 +144,10 @@ const owner = crypto.randomUUID();
 let captured;
 let previousPublish;
 let previousDepth;
+function failCleanup(message) {
+	probe.cleanupError = new Error(message);
+	throw probe.cleanupError;
+}
 const snapshot = () => ({ value, owner, depth: captured.platformDepth ?? null, poolOwner: captured.platformPool?.owner, poolClosed: captured.platformPool?.closed });
 export async function init({ platform }) {
 	captured = platform;
@@ -160,11 +169,11 @@ export async function init({ platform }) {
 export async function shutdown({ platform }) {
 	probe.events.push({ name: 'shutdown:start', owner, value });
 	${value === 'first' && ['platform-foreign', 'platform-foreign-active', 'platform-timeout'].includes(scenario) ? 'await new Promise(resolve => { probe.releaseShutdown = resolve; probe.releases.push(resolve); });' : 'await new Promise(resolve => setTimeout(resolve, 40));'}
-	${value === 'first' && scenario === 'platform-throw' ? "throw new Error('Platform cleanup failed');" : ''}
+	${value === 'first' && scenario === 'platform-throw' ? "failCleanup('Platform cleanup failed');" : ''}
 	${passive ? '' : `const pool = Object.getOwnPropertyDescriptor(platform, 'platformPool')?.value;
 	if (pool) pool.closed = true;
 	delete platform.platformPool;
-	delete platform.platformInitOnly;
+	if (!Reflect.deleteProperty(platform, 'platformInitOnly')) failCleanup('The handler cannot remove the fixed platformInitOnly');
 	delete platform.platformAccessor;
 	platform.publish = previousPublish;
 	if (previousDepth === undefined) delete platform.platformDepth;
@@ -500,8 +509,6 @@ export function authenticate() { return Response.json(snapshot()); }
 				assert.equal(current.http.poolOwner, undefined, 'Cleanup deletes the actual shared pool');
 				assert.equal(probe.foreignPool.closed, true, 'Ordinary cleanup sees the actual shared resource');
 				assert.equal(probe.resources[0].closed, false, 'Application cleanup must retain a resource explicitly if another writer replaces it');
-				assert.equal(probe.diagnostics.filter(message => message.includes(shutdownFailureId)).length, 1);
-				assert.ok(!probe.diagnostics.some(message => message.includes('Cannot delete property')));
 				// Keys the first init created stay behind with its platform, also when
 				// other code redefined them; a key only other code created carries over.
 				assert.equal(current.http.initOnly, undefined);
@@ -513,11 +520,10 @@ export function authenticate() { return Response.json(snapshot()); }
 				assert.equal(probe.inherited[1].pool, undefined, 'Properties an earlier init created must not carry over, also after a failed cleanup');
 				assert.equal(probe.inherited[1].marker, undefined);
 				if (scenario === 'platform-throw') assert.equal(probe.resources[0].closed, false);
-				const id = scenario === 'platform-timeout' ? shutdownDeadlineId : shutdownFailureId;
-				assert.equal(probe.diagnostics.filter(message => message.includes(id)).length, 1);
-				assert.ok(!probe.diagnostics.some(message => message.includes('Platform cleanup failed')));
 			}
 			if (scenario === 'platform-timeout') {
+				assert.equal(probe.diagnostics.filter(message => message.includes(shutdownDeadlineId)).length, 1);
+				assert.ok(!probe.diagnostics.some(message => message.includes('Platform cleanup failed')));
 				probe.releaseShutdown();
 				await until(() => saw('shutdown:end', 'first'), 'Late platform cleanup');
 				assert.equal(probe.resources[0].closed, true, 'Late cleanup must retain the retired pool');
@@ -526,6 +532,19 @@ export function authenticate() { return Response.json(snapshot()); }
 				assert.equal(after.http.depth, 1);
 				assert.equal(after.http.hits, 1);
 				assert.equal(after.http.handoff, undefined, 'Late shutdown writes must stay isolated');
+			} else {
+				// The first hook failed. The replacement must shut down normally.
+				await close();
+				assert.ok(!saw('shutdown:end', 'first'));
+				assert.ok(saw('shutdown:end', 'second'));
+				const message = foreign ? 'The handler cannot remove the fixed platformInitOnly' : 'Platform cleanup failed';
+				assert.equal(probe.cleanupError?.message, message);
+				assert.equal(probe.diagnostics.filter(line => line.includes(shutdownFailureId)).length, 1);
+				// Vite prints the original error separately from the diagnostic.
+				assert.equal(thrown.length, 1);
+				assert.equal(thrown[0], probe.cleanupError);
+				assert.deepEqual(probe.diagnostics.filter(line => line.includes(message)), ['[adapter-uws] What was thrown: ' + probe.cleanupError]);
+				assert.ok(!probe.diagnostics.some(line => line.includes('Cannot delete property')));
 			}
 		}
 	}
