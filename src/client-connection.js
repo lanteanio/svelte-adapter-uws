@@ -17,6 +17,57 @@ const SOCKET_CONNECTING = 0;
 export const SOCKET_OPEN = 1;
 const WIRE_RELOAD_INTERVAL_MS = 60000;
 
+// While a Smooth channel waits for a new roster, the receive order of its
+// reply and live frames decides which state wins. Store the order on the reply
+// object without changing the application-visible wire value.
+let frameReceiptWatchers = 0;
+let frameReceipt = 0;
+const syncReplyReceipts = new WeakMap();
+const SYNC_REPLY_RECEIPT = Symbol.for('adapter-uws.sync-reply-receipt');
+
+export function watchFrameReceipts() {
+	frameReceiptWatchers++;
+	let active = true;
+	return () => {
+		if (!active) return;
+		active = false;
+		frameReceiptWatchers--;
+	};
+}
+
+export function currentFrameReceipt() {
+	return frameReceiptWatchers > 0 ? frameReceipt : undefined;
+}
+
+export function syncReplyReceipt(reply) {
+	if (reply === null || typeof reply !== 'object') return undefined;
+	return syncReplyReceipts.get(reply) ?? reply[SYNC_REPLY_RECEIPT];
+}
+
+function markSyncReply(reply) {
+	if (reply === null || typeof reply !== 'object' ||
+		(!Array.isArray(reply.states) && !(typeof reply.topic === 'string' && typeof reply.you === 'string'))) return;
+	syncReplyReceipts.set(reply, frameReceipt);
+	// An RPC wrapper may shallow-copy the roster while folding later frames into
+	// it. An enumerable symbol follows that copy without entering JSON or keys.
+	try { Object.defineProperty(reply, SYNC_REPLY_RECEIPT, { value: frameReceipt, enumerable: true, configurable: true }); }
+	catch { /* The WeakMap still covers an immutable reply returned as-is. */ }
+}
+
+export function recordFrameReceipt(frame) {
+	if (frameReceiptWatchers === 0) return;
+	frameReceipt++;
+	const data = frame?.data;
+	if (data === null || typeof data !== 'object') return;
+	markSyncReply(data.reply);
+	markSyncReply(data.data);
+	markSyncReply(data);
+}
+
+function recordBinaryFrameReceipt() {
+	if (frameReceiptWatchers > 0) frameReceipt++;
+}
+
 /**
  * Load the page again when the server speaks a newer wire. The tab records the
  * time first, and a reload that still brings back this client is not repeated
@@ -1549,7 +1600,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 				const { data } = rawEvent;
 				if (data instanceof ArrayBuffer) {
 					if (data.byteLength > MESSAGE_LIMIT) dropOversized(data.byteLength, frames?.topicOf(data));
-					else if (!link.clock?.onBinary(data)) receiver?.binary(data);
+					else if (!link.clock?.onBinary(data)) { recordBinaryFrameReceipt(); receiver?.binary(data); }
 					return;
 				}
 				// Reject oversized messages to prevent main-thread blocking.

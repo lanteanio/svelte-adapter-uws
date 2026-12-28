@@ -11,7 +11,7 @@ import { clientWritable as writable, subscribeWithCleanup } from './client-store
 import { requestNFrame } from './runtime/wire.js';
 import { monotonicNow, setTimer, clearTimer, microtask, dispersedReconnectDelay } from './client-runtime.js';
 import { formatDiagnostic } from './client-diagnostic.js';
-import { SOCKET_OPEN, singleton, codecs, provideTopicPlane, readBinaryFrame } from './client-connection.js';
+import { SOCKET_OPEN, singleton, codecs, provideTopicPlane, readBinaryFrame, recordFrameReceipt } from './client-connection.js';
 import { utf8ByteLength } from './runtime/utils/wire-revision.js';
 
 /**
@@ -714,6 +714,7 @@ function createTopicPlane(connection, link) {
 	 * @param {boolean} [json]
 	 */
 	function dispatchEvent(msg, json) {
+		recordFrameReceipt(msg);
 		const wsEvent = frames.read(msg, json);
 		latestEvent = wsEvent;
 		if (eventsSubscribed) eventsStore.set(wsEvent);

@@ -151,6 +151,9 @@ export interface SmoothChannelTransport<Command = any> {
 	 * says that no answer came: `'TIMEOUT'`, `'DISCONNECTED'` or
 	 * `'CONNECTION_CLOSED'`. `lc` advertises that the topic runs lag
 	 * compensation (its `hitTest`), the cue for `shoot` to stamp its render-time.
+	 * Return the reply object received from the client event directly or by a
+	 * shallow copy. A live resync uses its receive order to preserve only frames
+	 * that followed the reply, including when this Promise has extra awaits.
 	 */
 	sync(): Promise<{
 		topic?: string;

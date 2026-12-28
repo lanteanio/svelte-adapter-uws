@@ -896,6 +896,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A Smooth channel keeps peers that arrive during a live resync and keeps later
   departures removed. The sync roster no longer replaces those newer changes,
   whether the channel rebuilds after `resync()` or resumes on a surviving socket.
+- A live Smooth resync now applies the socket's actual receive order: updates
+  and removals before the reply yield to its roster, even through an awaited
+  RPC reply.
 - The waiting-room browser tests build their own copies of both servers.
   Rebuilding the same fixtures with Vitest no longer removes their entry
   files. The browser launchers also handle a literal `#` in a directory name.

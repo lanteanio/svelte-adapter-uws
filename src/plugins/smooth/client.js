@@ -10,6 +10,9 @@
  * command loss is recovered by reconciliation, never retransmission) and
  * `sync()` (an awaited request returning the authoritative catalog, the
  * caller's own entity key, its ack watermark, and a server time stamp).
+ * The transport passes through the reply object from the client event, or a
+ * shallow copy of it, so a live resync can compare its receive order with
+ * frames delivered while the Promise settles.
  * Injection keeps this module free of any framework above the adapter, and
  * makes the channel drivable by a deterministic harness with a scripted
  * transport.
@@ -46,7 +49,7 @@
 import { containSubscriber } from '../../client-store.js';
 import { reportStoreFailure } from '../../client-diagnostic.js';
 import { on, status, registerWireCodec, bindIngress } from '../../client.js';
-import { followStore } from '../../client-connection.js';
+import { followStore, watchFrameReceipts, currentFrameReceipt, syncReplyReceipt } from '../../client-connection.js';
 import { withTopics } from '../../client-topics.js';
 import { subscribeClockSync } from '../../client-clock-sync.js';
 import { monotonicNow, now, setTimer, clearTimer, nextReconnectDelay, scheduleFrame, microtask } from '../../client-runtime.js';
@@ -635,7 +638,7 @@ export function createSmoothChannel(options) {
 		const s = unpackState(data);
 		if (s === UNPACK_FAILED) return;
 		const wasRemote = selfKey === null || key !== selfKey;
-		if (syncChanges !== null) syncChanges.set(key, { state: s, t, recvMono, cellKey: cellOf.get(key), wasRemote });
+		if (syncChanges !== null) syncChanges.set(key, { state: s, t, recvMono, cellKey: cellOf.get(key), wasRemote, receipt: currentFrameReceipt() });
 		// An own-key update never enters the remote set (no ghost twin).
 		// While commands are in flight the acknowledgement is the
 		// reconciliation carrier and the frame is dropped; with nothing
@@ -655,12 +658,12 @@ export function createSmoothChannel(options) {
 		revision++;
 	}
 
-	function ingestRemove(key, recvMono) {
+	function ingestRemove(key, recvMono, t) {
 		if (typeof key !== 'string') return;
 		lastFrameAt = recvMono;
 		merged.delete(key);
 		smoother.ingestRemove(key);
-		if (syncChanges !== null) syncChanges.set(key, null);
+		if (syncChanges !== null) syncChanges.set(key, { remove: true, t, receipt: currentFrameReceipt() });
 		revision++;
 	}
 
@@ -706,13 +709,13 @@ export function createSmoothChannel(options) {
 			for (let i = 0; i < d.updates.length; i++) {
 				const u = d.updates[i];
 				if (u === null || typeof u !== 'object') continue;
-				if (u.remove === true) ingestRemove(u.key, recvMono);
+				if (u.remove === true) ingestRemove(u.key, recvMono, ev.t);
 				else ingestUpdate(u.key, u.data, ev.t, recvMono);
 			}
 			return;
 		}
 		if (ev.event === 'remove') {
-			ingestRemove(ev.data?.key, recvMono);
+			ingestRemove(ev.data?.key, recvMono, ev.t);
 			return;
 		}
 		if (ev.event === 'event') {
@@ -768,7 +771,7 @@ export function createSmoothChannel(options) {
 			const current = cellOf.get(key);
 			if (current === undefined ? !merged.has(key) : current !== cellKey) return;
 			cellOf.delete(key);
-			ingestRemove(key, recvMono);
+			ingestRemove(key, recvMono, t);
 		}
 	}
 
@@ -836,8 +839,10 @@ export function createSmoothChannel(options) {
 	let syncInFlight = false;
 	// Retain the last decoded change per peer while a bound channel waits for
 	// its roster. Frames following the reply can arrive before its promise runs.
-	/** @type {Map<string, { state: any, t: number | undefined, recvMono: number, cellKey: string | undefined, wasRemote: boolean } | null> | null} */
+	/** @type {Map<string, { state: any, t: number | undefined, recvMono: number, cellKey: string | undefined, wasRemote: boolean, receipt: number | undefined } | { remove: true, t: number | undefined, receipt: number | undefined }> | null} */
 	let syncChanges = null;
+	/** @type {(() => void) | null} */
+	let stopSyncReceipts = null;
 	// When to ask again after a failed sync. A permanent refusal leaves it at
 	// Infinity: only a new connection or an explicit resync() asks again.
 	let syncRetryAt = Infinity;
@@ -868,6 +873,8 @@ export function createSmoothChannel(options) {
 				binding++;
 				syncInFlight = false;
 				syncChanges = null;
+				stopSyncReceipts?.();
+				stopSyncReceipts = null;
 			}
 			hasRoster = false;
 		}
@@ -880,6 +887,8 @@ export function createSmoothChannel(options) {
 		synced = false;
 		syncInFlight = true;
 		syncChanges = tapUnsub === null ? null : new Map();
+		const stopReceipts = syncChanges === null ? null : watchFrameReceipts();
+		stopSyncReceipts = stopReceipts;
 		syncRetryAt = Infinity;
 		const sendMono = monotonicNow();
 		/** @type {any} */
@@ -917,6 +926,12 @@ export function createSmoothChannel(options) {
 					});
 				}
 				const stampT = typeof reply.t === 'number' && Number.isFinite(reply.t) ? reply.t : undefined;
+				const receipt = syncReplyReceipt(reply);
+				if (receipt !== undefined && syncChanges !== null) {
+					for (const [key, change] of syncChanges) {
+						if (change.receipt !== undefined && change.receipt <= receipt) syncChanges.delete(key);
+					}
+				}
 				const states = Array.isArray(reply.states) ? reply.states : [];
 				const ack = typeof reply.ack === 'number' ? reply.ack : 0;
 
@@ -944,7 +959,7 @@ export function createSmoothChannel(options) {
 				}
 				if (syncChanges !== null) {
 					for (const [key, change] of syncChanges) {
-						if (change === null) {
+						if (change.remove === true) {
 							merged.delete(key);
 							cellOf.delete(key);
 							if (!soft) smoother.ingestRemove(key);
@@ -987,6 +1002,8 @@ export function createSmoothChannel(options) {
 				if (typeof code === 'string' && !UNANSWERED.includes(code)) refusal = error;
 			})
 			.finally(() => {
+				stopReceipts?.();
+				if (stopSyncReceipts === stopReceipts) stopSyncReceipts = null;
 				if (destroyed || current !== binding) return;
 				syncInFlight = false;
 				syncChanges = null;
@@ -1145,6 +1162,8 @@ export function createSmoothChannel(options) {
 		synced = false;
 		syncInFlight = false;
 		syncChanges = null;
+		stopSyncReceipts?.();
+		stopSyncReceipts = null;
 		syncRetryAt = Infinity;
 		syncFailures = 0;
 		if (s === 'open') resync(hasRoster ? 'soft' : 'fresh');
@@ -1500,6 +1519,8 @@ export function createSmoothChannel(options) {
 			if (destroyed) return;
 			destroyed = true;
 			syncChanges = null;
+			stopSyncReceipts?.();
+			stopSyncReceipts = null;
 			detachCells();
 			cellOf.clear();
 			if (tapUnsub !== null) tapUnsub();

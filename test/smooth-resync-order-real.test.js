@@ -1,0 +1,217 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import WebSocket, { WebSocketServer } from 'ws';
+
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function waitFor(check) {
+	const deadline = Date.now() + 4000;
+	while (!check()) {
+		if (Date.now() >= deadline) throw new Error('timed out waiting for smooth socket state');
+		await pause(2);
+	}
+}
+
+describe('smooth roster ordering on a live socket', () => {
+	let client;
+	let channel;
+	let connection;
+	let server;
+	let reader;
+	let socket;
+	let unsubscribe;
+	let visibilityHandlers;
+	let requests;
+	let useCells;
+	let rpcReply;
+
+	beforeEach(async () => {
+		vi.resetModules();
+		visibilityHandlers = [];
+		requests = [];
+		vi.stubGlobal('document', {
+			hidden: false,
+			visibilityState: 'visible',
+			addEventListener(type, handler) {
+				if (type === 'visibilitychange') visibilityHandlers.push(handler);
+			},
+			removeEventListener(type, handler) {
+				if (type === 'visibilitychange') visibilityHandlers = visibilityHandlers.filter((entry) => entry !== handler);
+			}
+		});
+		vi.stubGlobal('WebSocket', class extends WebSocket {
+			constructor(...args) {
+				super(...args);
+				reader = this;
+			}
+		});
+		client = await import('../src/client.js');
+		server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+		await new Promise((resolve) => server.once('listening', resolve));
+		vi.stubGlobal('window', { location: { protocol: 'http:', host: '127.0.0.1:' + server.address().port } });
+		server.on('connection', (ws) => {
+			socket = ws;
+			ws.send(JSON.stringify({ type: 'welcome', wireRevision: 1, sessionId: 'live-roster' }));
+			ws.on('message', (raw) => {
+				const message = JSON.parse(raw.toString());
+				if (message.kind === 'sync') requests.push(message.reqId);
+			});
+		});
+	});
+
+	afterEach(async () => {
+		channel?.destroy();
+		unsubscribe?.();
+		connection?.close();
+		for (const ws of server.clients) ws.terminate();
+		await new Promise((resolve) => server.close(resolve));
+		vi.unstubAllGlobals();
+	});
+
+	function keys() {
+		const result = [];
+		channel.sample((key) => result.push(key));
+		return result.sort();
+	}
+
+	function sendJson(frame) {
+		const text = JSON.stringify(frame);
+		const size = Buffer.byteLength(text);
+		socket.send(text);
+		return size + (size < 126 ? 2 : 4);
+	}
+
+	function replyFrame(reqId, states) {
+		const reply = { topic: 'roster', you: 'me', cells: useCells, ack: 0, t: Date.now(), states };
+		return rpcReply
+			? { topic: '__rpc', event: 'reply', data: { reqId, data: reply } }
+			: { topic: 'sync-reply:roster', event: 'reply', data: { reqId, reply } };
+	}
+
+	function sendReply(reqId, states) {
+		return sendJson(replyFrame(reqId, states));
+	}
+
+	function sendFrame(event, key, data) {
+		return sendJson({ topic: '__smooth:roster', event, data: { key, ...(data === undefined ? {} : { data }) }, t: Date.now() });
+	}
+
+	function visibility(hidden) {
+		globalThis.document.hidden = hidden;
+		globalThis.document.visibilityState = hidden ? 'hidden' : 'visible';
+		for (const handler of visibilityHandlers.slice()) handler();
+	}
+
+	function states() {
+		const out = {};
+		channel.sample((key, _x, _y, state) => { out[key] = state.x; });
+		return out;
+	}
+
+	const entry = (key, x) => ({ key, state: { x, y: 0 } });
+	for (const mode of ['fresh', 'soft']) for (const transportStyle of ['direct', 'async', 'copy', 'rpc']) {
+		for (const scenario of ['before', 'depart', 'newerOwn', 'disconnect', 'batch']) {
+			it(`${mode} ${transportStyle} ${scenario}`, async () => {
+				useCells = Number(scenario.startsWith('cell'));
+				rpcReply = transportStyle === 'rpc';
+				connection = client.connect({ url: 'ws://127.0.0.1:' + server.address().port, maxReconnectAttempts: 0 });
+				await client.ready();
+				let nextReqId = 0;
+				const pending = new Map();
+				unsubscribe = client.on(rpcReply ? '__rpc' : 'sync-reply:roster').subscribe((event) => {
+					const value = event?.data;
+					const resolve = pending.get(value?.reqId);
+					if (resolve) {
+						pending.delete(value.reqId);
+						resolve(rpcReply ? value.data : value.reply);
+					}
+				});
+				const decoded = [];
+				const { createSmoothChannel } = await import('../src/plugins/smooth/client.js');
+				channel = createSmoothChannel({
+					mode: 'pull', initial: { x: 0, y: 0 },
+					apply: (state, command) => ({ x: state.x + command.dx, y: state.y }),
+					transport: {
+						sendCommand: (batch) => connection.send({ kind: 'commands', batch }),
+						sync: () => {
+							const request = new Promise((resolve) => {
+								const reqId = ++nextReqId;
+								pending.set(reqId, resolve);
+								connection.send({ kind: 'sync', reqId });
+							});
+							if (transportStyle === 'async') return (async () => await request)();
+							if (transportStyle === 'copy' || transportStyle === 'rpc') return (async () => {
+								const basis = await request;
+								return { ...basis, states: [...basis.states] };
+							})();
+							return request;
+						}
+					},
+					wire: { state: { pack: (value) => value, unpack: (value) => {
+						decoded.push(value.x);
+						if (value.x === 123) throw new Error('invalid packed state');
+						return value;
+					} } }
+				});
+				await waitFor(() => requests.length === 1);
+				sendReply(requests[0], [entry('me', 0), entry('bob', 1), entry('departing', 2)]);
+				await waitFor(() => channel.self === 'me' && keys().length === 2);
+				expect(keys()).toEqual(['bob', 'departing']);
+
+				const paused = scenario === 'cellPaused' || scenario === 'cellPrior';
+				if (paused) reader.pause();
+				if (mode === 'fresh') channel.resync();
+				else { visibility(true); visibility(false); }
+				await waitFor(() => requests.length === 2);
+				if (scenario === 'batch') {
+					sendJson({ type: 'batch', events: [
+						{ topic: '__smooth:roster', event: 'update', data: { key: 'bob', data: { x: 3, y: 0 } }, t: Date.now() },
+						replyFrame(requests[1], [entry('me', 0), entry('bob', 88)]),
+						{ topic: '__smooth:roster', event: 'update', data: { key: 'guest', data: { x: 77, y: 0 } }, t: Date.now() }
+					] });
+					await waitFor(() => pending.size === 0 && decoded.includes(88) && decoded.includes(77));
+					expect(states()).toEqual({ bob: 88, guest: 77 });
+				} else if (scenario === 'before' || scenario === 'newerOwn' || scenario === 'disconnect') {
+					const own = scenario === 'newerOwn';
+					sendFrame('update', own ? 'me' : 'bob', { x: 3, y: 0 });
+					await waitFor(() => own ? channel.predicted.x === 3 : states().bob === 3);
+					if (scenario === 'disconnect') {
+						socket.terminate();
+						await waitFor(() => reader.readyState === WebSocket.CLOSED);
+						expect(states().bob).toBe(3);
+						return;
+					}
+					await pause(15);
+					sendReply(requests[1], [entry('me', own ? 88 : 0), entry('bob', own ? 3 : 88)]);
+					await waitFor(() => pending.size === 0 && decoded.includes(88));
+					await pause(50);
+					expect(own ? channel.predicted.x : states().bob).toBe(88);
+				} else if (scenario === 'depart') {
+					sendFrame('remove', 'departing');
+					await waitFor(() => !keys().includes('departing'));
+					await pause(15);
+					sendReply(requests[1], [entry('me', 0), entry('bob', 1), entry('departing', 88)]);
+					await waitFor(() => pending.size === 0 && decoded.includes(88));
+					await pause(50);
+					expect(states().departing).toBe(88);
+				} else {
+					let buffered = reader._socket.readableLength;
+					const victim = scenario === 'cellPrior' ? 'departing' : 'guest';
+					buffered += sendReply(requests[1], [entry('me', 0), entry('bob', 1), entry(victim, 88)]);
+					if (paused) await waitFor(() => reader._socket.readableLength >= buffered);
+					else await waitFor(() => states()[victim] === 88);
+					buffered += sendJson({ topic: '__smoothcell:roster#0,0', event: 'cell-batch', data: {
+						t: Date.now(), entries: [{ key: victim, remove: true }, { key: 'witness', data: { x: 77, y: 0 } }]
+					} });
+					if (paused) {
+						await waitFor(() => reader._socket.readableLength >= buffered);
+						reader.resume();
+					}
+					await waitFor(() => pending.size === 0 && decoded.includes(88) && decoded.includes(77));
+					await pause(50);
+					expect(states()[victim]).toBeUndefined();
+					expect(states().witness).toBe(77);
+				}
+			}, 15_000);
+		}
+	}
+});
