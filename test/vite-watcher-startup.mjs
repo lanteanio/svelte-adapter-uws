@@ -488,6 +488,29 @@ for (const mode of modes) describe('startup file reconciliation in ' + mode, { t
 		} finally { await f.close(); }
 	});
 
+	if (vite5) it('restores Vite 5 resolution when a later plugin seals the graph', async () => {
+		let load, ensure;
+		const f = await fixture({
+			mode, startup: 'unchanged', dropBackend: false,
+			beforePreload(server) {
+				load = server.ssrLoadModule;
+				ensure = server.moduleGraph.ensureEntryFromUrl;
+			},
+			latePlugin: { name: 'seal-module-graph', enforce: 'post',
+				configureServer(server) { Object.seal(server.moduleGraph); }
+			}
+		});
+		const graph = f.server.moduleGraph;
+		try {
+			assert.ok(Object.isSealed(graph));
+			assert.notEqual(graph.ensureEntryFromUrl, ensure);
+			assert.notEqual(f.server.ssrLoadModule, load);
+			assert.deepEqual((await f.connect()).state, await f.http());
+		} finally { await f.close(); }
+		assert.equal(f.server.ssrLoadModule, load);
+		assert.equal(graph.ensureEntryFromUrl, ensure);
+	});
+
 	if (vite5) it('respects a resolver installed after a Vite 5 module has loaded', async () => {
 		const f = await fixture({ mode, startup: 'unchanged', dropBackend: false });
 		const graph = f.server.moduleGraph;

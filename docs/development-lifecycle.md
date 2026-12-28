@@ -143,7 +143,8 @@ A plugin can redirect an already loaded URL through a module graph
 subclass or by replacing a method on the existing graph prototype.
 This works both during server setup and in a plugin's post hook. A
 plugin can save the graph's previous resolver and call it from its
-replacement, including after an `await`.
+replacement, including after an `await`. If a later plugin seals the graph,
+the adapter restores Vite's resolver through the sealed getter on close.
 
 On Vite 5, a superseded unfinished import blocks authentication and upgrades
 with 503 until it settles. The adapter then reloads current source and discards

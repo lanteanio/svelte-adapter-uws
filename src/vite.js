@@ -280,14 +280,14 @@ function watchLegacySsrUrls(server, state) {
 	const ensure = method('ensureEntryFromUrl');
 	const resolveEntry = method('_ensureEntryFromUrl');
 	const lookup = method('_getUnresolvedUrlToModule');
-	function ensureEntryFromUrl(url, ssr, ...args) {
+	let ensureEntryFromUrl = function (url, ssr, ...args) {
 		if (ssr && typeof url === 'string' && !/[?&=]/.test(url) &&
 			this._ensureEntryFromUrl === resolveEntry && this._getUnresolvedUrlToModule === lookup) {
 			const entry = this._ssrUnresolvedUrlToModuleMap?.get(url);
 			if (entry) return Promise.resolve(entry);
 		}
 		return ensure.call(this, url, ssr, ...args);
-	}
+	};
 	// Choose the resolver when it is read. A plugin that saves the previous
 	// callable and delegates to it later must not call itself recursively.
 	function getEnsure() {
@@ -312,8 +312,14 @@ function watchLegacySsrUrls(server, state) {
 	}
 	server.ssrLoadModule = ssrLoadModule;
 	state.closeLegacyUrlWatch = () => {
-		if (Object.getOwnPropertyDescriptor(graph, 'ensureEntryFromUrl')?.get === getEnsure) delete graph.ensureEntryFromUrl;
 		if (server.ssrLoadModule === ssrLoadModule) server.ssrLoadModule = load;
+		// A later plugin may seal the graph. The getter then has to stay,
+		// but it must return the original Vite method after close.
+		const descriptor = Object.getOwnPropertyDescriptor(graph, 'ensureEntryFromUrl');
+		if (descriptor?.get === getEnsure) {
+			if (descriptor.configurable) delete graph.ensureEntryFromUrl;
+			else ensureEntryFromUrl = ensure;
+		}
 	};
 }
 
