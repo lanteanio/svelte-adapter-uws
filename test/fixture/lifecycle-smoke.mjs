@@ -555,7 +555,7 @@ export async function shutdown({ platform }) {
 export async function subscribe(ws, topic) {
 	probe.gates.push({ value, topic });
 	if (topic === 'await-owner') await new Promise(resolve => { probe.releaseGate = resolve; probe.releases.push(resolve); });
-	return value === 'first' ? true : false;
+	return value === 'first' || topic === 'live-topic';
 }
 export function unsubscribe(ws, topic) { probe.unsubscribed.push({ value, topic }); }
 export async function open(ws, { platform }) {
@@ -563,11 +563,14 @@ export async function open(ws, { platform }) {
 	const subscribed = await platform.subscribe(ws, 'owned-topic');
 	ws.send(JSON.stringify({ value, subscribed }));
 }
-export async function close(ws, { platform }) {
+export async function close(ws, { platform, subscriptions }) {
 	if (value !== 'first') return;
 	await new Promise(resolve => { probe.releaseClose = resolve; probe.releases.push(resolve); });
 	probe.oldCloseGate = await platform.checkSubscribe(ws, 'old-close');
+	probe.ownedAtClose = subscriptions.has('owned-topic');
+	const before = platform.closedWsAborts;
 	probe.oldCloseUnsubscribed = platform.unsubscribe(ws, 'owned-topic');
+	probe.closeAborts = platform.closedWsAborts - before;
 	probe.closeComplete = true;
 }
 export function authenticate({ platform }) {
@@ -599,12 +602,23 @@ export function authenticate({ platform }) {
 			assert.equal(response.status, 200);
 			assert.deepEqual(await response.json(), { value });
 		};
+		const removeLive = async value => {
+			const { ws, auth } = probe.records[value];
+			assert.equal(await auth.subscribe(ws, 'live-topic'), null);
+			assert.equal(ws.isSubscribed('live-topic'), true);
+			// Even through a retained platform, the socket selects the unsubscribe hook.
+			assert.equal(probe.records.first.auth.unsubscribe(ws, 'live-topic'), true);
+			assert.equal(ws.isSubscribed('live-topic'), false);
+			assert.equal(auth.unsubscribe(ws, 'live-topic'), false);
+		};
 		writeFileSync(hooks, source('first'));
 		await start();
 		await until(() => saw('init:end', 'first'), 'Initial subscription owner');
 		const first = await connect();
 		assert.deepEqual(first.body, { value: 'first', subscribed: null });
 		await authenticate('first');
+		await removeLive('first');
+		assert.deepEqual(probe.unsubscribed, [{ value: 'first', topic: 'live-topic' }]);
 		const waiting = probe.records.first.auth.checkSubscribe(probe.records.first.ws, 'await-owner');
 		await until(() => probe.releaseGate, 'Paused old authorization');
 		await save(hooks, source('second'));
@@ -612,13 +626,20 @@ export function authenticate({ platform }) {
 		const second = await connect();
 		assert.deepEqual(second.body, { value: 'second', subscribed: 'FORBIDDEN' });
 		await authenticate('second');
+		await removeLive('second');
 		probe.releaseGate();
 		assert.equal(await waiting, null, 'An awaiting gate must keep the owner selected before it awaited');
 		probe.releaseClose();
 		await until(() => probe.closeComplete, 'Old close ownership');
 		assert.equal(probe.oldCloseGate, null);
-		assert.equal(probe.oldCloseUnsubscribed, true);
-		assert.deepEqual(probe.unsubscribed, [{ value: 'first', topic: 'owned-topic' }]);
+		assert.deepEqual(probe.gates.filter(gate => gate.topic === 'old-close'), [{ value: 'first', topic: 'old-close' }]);
+		assert.equal(probe.ownedAtClose, true);
+		assert.equal(probe.oldCloseUnsubscribed, false);
+		assert.equal(probe.closeAborts, 1);
+		assert.deepEqual(probe.unsubscribed, [
+			{ value: 'first', topic: 'live-topic' },
+			{ value: 'second', topic: 'live-topic' }
+		]);
 		assert.equal(probe.records.first.initGate, null);
 		assert.equal(probe.records.first.shutdownGate, null);
 		assert.equal(probe.records.second.initGate, 'FORBIDDEN');

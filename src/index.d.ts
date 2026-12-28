@@ -4864,18 +4864,17 @@ export interface Platform {
 	 * the wire-level unsubscribe path), and returns `true`.
 	 *
 	 * The decrement describes LIVE connections. Once a socket's close has
-	 * been accounted, every membership it held was released as a whole, so
-	 * a call landing after that - an async plugin leave, a revocation
-	 * resuming late - still removes and still returns `true`, but charges
-	 * nothing. Charging it again would put the counter below the truth.
+	 * been accounted, every membership it held has already been deducted.
+	 * The close hook still sees the topic names in its snapshot. A late
+	 * call cannot deduct those memberships again.
 	 *
 	 * A topic whose subscribe is still in flight (parked in an async
 	 * authorization-hook await) is tombstoned instead: the pending grant
 	 * is discarded when the awaited subscribe lands, and the cancel
 	 * counts as a removal (`true`).
 	 *
-	 * Closed-WS safe: returns `false` and bumps `platform.closedWsAborts`
-	 * if the socket has already closed.
+	 * If the closed socket refuses the removal, this returns `false`, increments
+	 * `platform.closedWsAborts` and skips the unsubscribe hook.
 	 */
 	unsubscribe(ws: PortableWebSocket<any>, topic: string): boolean;
 

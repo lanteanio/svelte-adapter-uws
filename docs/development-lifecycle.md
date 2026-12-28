@@ -97,7 +97,12 @@ Use the platform passed to each hook or the current request platform. Timers and
 other retained work keep their old platform reference and must stop in shutdown.
 A socket is judged by the hooks of the instance that accepted it, also after it
 closes, as a production socket is judged by the only hooks there are; a closed
-socket receives nothing whatever a check answers. A retired platform's
+socket receives nothing whatever a check answers. The close hook can still
+inspect its `subscriptions` snapshot. Trying to remove one of those topics
+with `platform.unsubscribe` after the socket has closed returns `false`,
+increments `platform.closedWsAborts` and skips the unsubscribe hook.
+On a live socket, a successful removal calls the accepting instance's hook
+once, even through a platform retained across a reload. A retired platform's
 subscription checks deny every socket its instance did not accept, so they
 cannot authorize a new instance's sockets. Connection and authentication
 platforms retain their accepting owner; metrics getters retain that owner's

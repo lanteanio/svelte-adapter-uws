@@ -3289,9 +3289,9 @@ export const platform = {
 	 *
 	 * The decrement describes LIVE connections. Once this socket's close has
 	 * been accounted, the memberships it held were released as a whole and the
-	 * registry is settled, so a call landing after that still removes and still
-	 * returns `true` but charges nothing - charging it again would put the
-	 * counter below the truth. See `accountClosedLogicalSubscriptions`.
+	 * registry is settled. A late removal never charges the counter again.
+	 * If the closed socket refuses it, return `false` without firing the
+	 * unsubscribe hook. See `accountClosedLogicalSubscriptions`.
 	 *
 	 * A topic with a subscribe still IN FLIGHT (a wire subscribe parked in
 	 * its authorization-hook await, or a `platform.subscribe` in the same
