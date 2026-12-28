@@ -1746,13 +1746,12 @@ function readKnownBatch(r, dict, count) {
 	let opened;
 	let assigned;
 	let displaced;
-	let reusedRef = -1;
 	let stagedFields;
 	for (let i = 0; i < count; i++) {
 		const sub = r.u8();
 		const ref = r.varint();
 		// A second reference to the reassigned id needs the staged dictionary.
-		if (ref === reusedRef) return;
+		if (displaced && assigned.byId.has(ref - 2)) return;
 		let order = rows[i];
 		let key;
 		if (order?.ref === ref) {
@@ -1772,11 +1771,12 @@ function readKnownBatch(r, dict, count) {
 				r.pos--;
 				key = readStagedKey(r, dict, assigned ??= createStagedKeys());
 				if (assigned.addedCount * 2 !== assigned.list.length) {
-					// One assignment can replace an unused entity with a fresh stream map.
-					if (opened || assigned.list.length !== 2 || sub !== OP_STATE_DELTA) return;
-					reusedRef = assigned.list[0] + 2;
-					displaced = dict.byId.get(assigned.list[0]);
-					if (!dict.slots.has(displaced) || dict.baseline.has(key)) return;
+					// Each fresh stream map needs a distinct, unused entity to replace.
+					if (assigned.addedCount || sub !== OP_STATE_DELTA) return;
+					const old = dict.byId.get(assigned.list[assigned.list.length - 2]);
+					if (!dict.slots.has(old) || dict.baseline.has(key)) return;
+					(displaced ??= new Set()).add(old);
+					if (displaced.size * 2 !== assigned.list.length) return;
 				}
 			} else {
 				key = dict.byId.get(ref - 2);
@@ -1795,7 +1795,7 @@ function readKnownBatch(r, dict, count) {
 			if (streams) order = numericOrders.get(streams);
 			else {
 				// The streams of a new entity stay out of the dictionary until the end.
-				const replacing = displaced !== undefined && !opened;
+				const replacing = displaced && displaced.size > (opened?.size ?? 0);
 				if (opened?.has(key) || (!replacing && dict.baseline.size + count > dict.maxEntries)) return;
 				(opened ??= new Set()).add(key);
 			}
@@ -1850,12 +1850,14 @@ function readKnownBatch(r, dict, count) {
 		rows[i] = head ? { list: order.list, fields, head, streams } : order;
 		updates[i] = { key, data };
 	}
-	if (displaced !== undefined) {
-		for (const row of updates) if (row.key === displaced) return;
+	if (displaced) {
+		for (const row of updates) if (displaced.has(row.key)) return;
 	}
 	if (!readStreams(new BitReader(r._buf, r.pos), rows, updates)) return null;
 	if (assigned) commitStagedKeys(dict, assigned);
-	if (displaced !== undefined && dict.slots.has(displaced)) clearKeyState(dict, displaced);
+	if (displaced) {
+		for (const key of displaced) if (dict.slots.has(key)) clearKeyState(dict, key);
+	}
 	if (stagedFields) commitStagedKeys(dict.fields, stagedFields);
 	for (let i = 0; i < count; i++) {
 		const { key, data } = updates[i];

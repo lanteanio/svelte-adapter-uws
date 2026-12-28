@@ -1789,11 +1789,11 @@ already uses the same field name.
 The decoder reuses the field order when a known entity sends the same
 fields in the same row of consecutive groups. A removal in a group or a
 standalone frame clears the cached order only after the full frame passes
-these checks. Reassigning the entity's ID also clears the order. When
-one new entity takes the ID of an entity absent from the group, the
-client can keep the other streams in place even if more rows follow.
-If a later row refers to that ID, the decoder resolves it against the
-new assignment. If the displaced entity returns, its first update
+these checks. Reassigning the entity's ID also clears the order. Several
+new entities can take the IDs of entities absent from the group. The
+client keeps the other streams in place even if more rows follow.
+If a later row refers to a reassigned ID, the decoder resolves it against
+the new assignment. If a displaced entity returns, its first update
 supplies a fresh set of fields.
 
 CellSnap decodes each record independently. For repeated layouts with
