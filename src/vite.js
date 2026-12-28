@@ -207,17 +207,22 @@ function watchLegacySsrUrls(server, state) {
 	// evaluating. One that it imports and that imports it back then fails, and
 	// Vite 5 keeps that error on every module above until the next invalidation,
 	// so a route would answer 500 for good.
-	async function ssrLoadModule(url, ...args) {
-		for (let attempt = 1; ; attempt++) {
-			try { return await loadCurrent.call(this, url, ...args); }
-			catch (error) {
+	function ssrLoadModule(url, ...args) {
+		// Only a rejected request needs another evaluation. Attach the
+		// recovery to Vite's promise without awaiting each cache hit.
+		const recover = async (error) => {
+			for (let attempt = 1; ; attempt++) {
 				if (!/not yet fully initialized due to circular dependency/.test(error?.message)) throw error;
 				for (const node of graph.idToModuleMap.values()) {
 					if (node.ssrError === error) node.ssrModule = node.ssrError = null;
 				}
 				if (state.closed || attempt === 3) throw error;
+				try { return await loadCurrent.call(this, url, ...args); }
+				catch (next) { error = next; }
 			}
-		}
+		};
+		try { return Promise.resolve(loadCurrent.call(this, url, ...args)).catch(recover); }
+		catch (error) { return recover(error); }
 	}
 	function loadCurrent(url, ...args) {
 		if (state.closed || typeof url !== 'string' || !(state.currentLoad || state.legacyDirty || state.activeLoad)) {

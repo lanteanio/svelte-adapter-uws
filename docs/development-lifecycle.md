@@ -124,6 +124,10 @@ instance.
 
 ## Understand blocked requests on Vite 5
 
+The adapter handles a circular import that fails during invalidation by
+retrying the failed evaluation up to twice. Successful imports no longer
+pass through that retry loop. An edit can still interrupt a warm import.
+
 On Vite 5, a superseded unfinished import blocks authentication and upgrades
 with 503 until it settles. The adapter then reloads current source and discards
 the stale result. Vite 5 shares a module that is still evaluating across every

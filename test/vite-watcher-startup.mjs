@@ -1025,7 +1025,8 @@ export function open(ws) { ws.send(JSON.stringify({ id, state })); }
 		}
 	});
 
-	it('loads modules that import each other when their graph is invalidated meanwhile', { timeout: 20_000 }, async () => {
+	for (const warm of vite5 ? [false, true] : [false]) it('loads modules that import each other when their graph is invalidated meanwhile' +
+		(warm ? ' after a cache hit' : ''), { timeout: 20_000 }, async () => {
 		const root = await mkdtemp(path.join(base, 'cycle-' + mode + '-'));
 		const key = 'watcher-cycle:' + root;
 		const gates = () => Object.fromEntries(['inner', 'first', 'second'].map((name) => [name, Promise.withResolvers()]));
@@ -1074,8 +1075,17 @@ export const inner = 1;
 			const load = () => mode === 'runner'
 				? server.environments.ssr.runner.import(viteFile(file('outer.js')))
 				: server.ssrLoadModule('/src/outer.js');
+			if (warm) {
+				box.second.resolve();
+				await load();
+				Object.assign(box, gates());
+			}
 			const before = load();
 			before.catch(() => {});
+			// A cached namespace can disappear before Vite resumes the import.
+			if (warm) graph.invalidateAll();
+			const concurrent = warm ? load() : null;
+			concurrent?.catch(() => {});
 			if (vite5) await box.inner.promise;
 			else await until(() => assert.equal(box.turn, 1));
 			await delay(2);
@@ -1089,6 +1099,7 @@ export const inner = 1;
 			}
 			box.second.resolve();
 			const loaded = await boundedPreload(after ?? before, 'Modules that import each other wait for each other');
+			if (concurrent) assert.equal((await boundedPreload(concurrent, 'The warm import is stuck')).inner, 1);
 			assert.deepEqual([loaded.outer, loaded.inner], [1, 1]);
 			assert.equal((await boundedPreload(load(), 'The next import waits too')).inner, 1);
 		} finally {
