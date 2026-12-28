@@ -264,8 +264,28 @@ function watchLegacySsrUrls(server, state) {
 			return ssrLoadModule.call(this, url, ...args);
 		});
 	}
+	// Vite 5 normally forwards each lookup through two async methods, even
+	// when the SSR graph already holds the exact URL. Return the graph node,
+	// never its namespace: Vite still checks for invalidation after its await.
+	const ensure = graph.ensureEntryFromUrl;
+	const resolveEntry = graph._ensureEntryFromUrl;
+	const lookup = graph._getUnresolvedUrlToModule;
+	function ensureEntryFromUrl(url, ssr, ...args) {
+		if (ssr && typeof url === 'string' && !/[?&=]/.test(url) &&
+			this._ensureEntryFromUrl === resolveEntry && this._getUnresolvedUrlToModule === lookup) {
+			const entry = this._ssrUnresolvedUrlToModuleMap?.get(url);
+			if (entry) return Promise.resolve(entry);
+		}
+		return ensure.call(this, url, ssr, ...args);
+	}
+	if (typeof ensure === 'function' && !Object.hasOwn(graph, 'ensureEntryFromUrl') &&
+		!Object.hasOwn(graph, '_ensureEntryFromUrl') && !Object.hasOwn(graph, '_getUnresolvedUrlToModule') &&
+		typeof graph._ssrUnresolvedUrlToModuleMap?.get === 'function') {
+		graph.ensureEntryFromUrl = ensureEntryFromUrl;
+	}
 	server.ssrLoadModule = ssrLoadModule;
 	state.closeLegacyUrlWatch = () => {
+		if (graph.ensureEntryFromUrl === ensureEntryFromUrl) delete graph.ensureEntryFromUrl;
 		if (server.ssrLoadModule === ssrLoadModule) server.ssrLoadModule = load;
 	};
 }

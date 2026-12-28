@@ -133,6 +133,11 @@ The adapter handles a circular import that fails during invalidation by
 retrying the failed evaluation up to twice. Successful imports no longer
 pass through that retry loop. An edit can still interrupt a warm import.
 
+For a plain URL that Vite 5 already knows, the adapter reuses the server
+graph entry. Vite still checks the module after resolving the URL, so an
+edit can invalidate it while the import is waiting. Query strings, client
+requests and custom graph lookups go through Vite's normal resolver.
+
 On Vite 5, a superseded unfinished import blocks authentication and upgrades
 with 503 until it settles. The adapter then reloads current source and discards
 the stale result. Vite 5 shares a module that is still evaluating across every

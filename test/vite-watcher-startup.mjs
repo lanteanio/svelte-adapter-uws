@@ -379,6 +379,33 @@ export function open(ws) { state.count++; ws.send(JSON.stringify({ version, id, 
 
 const modes = Number(version.split('.')[0]) >= 6 ? ['legacy', 'runner'] : ['legacy'];
 for (const mode of modes) describe('startup file reconciliation in ' + mode, { timeout: 60_000 }, () => {
+	if (vite5) it('respects a resolver installed after a Vite 5 module has loaded', async () => {
+		const f = await fixture({ mode, startup: 'unchanged', dropBackend: false });
+		const graph = f.server.moduleGraph;
+		const url = '/src/shared.js';
+		const other = '/src/unrelated.js';
+		const load = () => f.server.ssrLoadModule(url);
+		try {
+			const shared = await load();
+			const unrelated = await f.server.ssrLoadModule(other);
+			assert.notEqual(unrelated, shared);
+			for (const name of ['_ensureEntryFromUrl', '_getUnresolvedUrlToModule']) {
+				const original = graph[name];
+				graph[name] = function (id, ssr, ...rest) {
+					return original.call(this, ssr && id === url ? other : id, ssr, ...rest);
+				};
+				try { assert.equal(await load(), unrelated); }
+				finally { delete graph[name]; }
+				assert.equal(await load(), shared);
+			}
+			assert.equal((await graph.ensureEntryFromUrl(url + '?raw', true)).url, url + '?raw');
+			assert.equal((await graph.ensureEntryFromUrl(url, false)).url, url);
+		} finally {
+			await f.close();
+		}
+		assert.equal(Object.hasOwn(graph, 'ensureEntryFromUrl'), false);
+	});
+
 	it('shares a dependency after a native watch.cwd change', async () => {
 		let graph, lookup;
 		const f = await fixture({
