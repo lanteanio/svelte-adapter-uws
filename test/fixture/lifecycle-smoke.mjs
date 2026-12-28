@@ -535,8 +535,12 @@ export function authenticate() { return Response.json(snapshot()); }
 			} else {
 				// The first hook failed. The replacement must shut down normally.
 				await close();
-				assert.ok(!saw('shutdown:end', 'first'));
-				assert.ok(saw('shutdown:end', 'second'));
+				assert.deepEqual(probe.events.filter(event => event.name.startsWith('shutdown:')), [
+					{ name: 'shutdown:start', owner: first.body.owner, value: 'first' },
+					{ name: 'shutdown:start', owner: current.body.owner, value: 'second' },
+					{ name: 'shutdown:end', owner: current.body.owner, value: 'second' }
+				]);
+				assert.ok(!probe.diagnostics.some(line => line.includes(shutdownDeadlineId)));
 				const message = foreign ? 'The handler cannot remove the fixed platformInitOnly' : 'Platform cleanup failed';
 				assert.equal(probe.cleanupError?.message, message);
 				assert.equal(probe.diagnostics.filter(line => line.includes(shutdownFailureId)).length, 1);
