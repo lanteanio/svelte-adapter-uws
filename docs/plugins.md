@@ -1789,6 +1789,7 @@ already uses the same field name.
 The decoder reuses the field order when a known entity sends the same
 fields in the same row of consecutive groups. When a field starts changing
 again, the decoder can reuse the new order on the very next update.
+A rejected change leaves the previous order available for the next group.
 A removal in a group or a standalone frame clears the cached order only
 after the full frame passes these checks. Reassigning the entity's ID
 also clears the order. Several new entities can take the IDs of entities

@@ -1821,6 +1821,10 @@ function readKnownBatch(r, dict, count) {
 			// A later head in this group can reference a name assigned here.
 			head = readDeltaHead(r, dict, stagedFields);
 			stagedFields = head.stagedFields;
+			// A rejected head must leave the previous list in the cache, even
+			// if every field is already known. New entities have no cache yet.
+			if (opened?.has(key)) order.head = head;
+			else order = { list: [], fields: null, head, streams, prior: order };
 		}
 		const fields = head ? head.numFields : dict.lastNum.get(key);
 		if (!head && !fields?.length) return null;
@@ -1836,13 +1840,7 @@ function readKnownBatch(r, dict, count) {
 					// A full entity gets room when a later row reassigns its id.
 					if (streams.size >= dict.fields.maxEntries) return;
 					// Duplicate fields use the same provisional stream.
-					if (!(streams instanceof StagedMap) && !opened?.has(key)) {
-						streams = new StagedMap(streams);
-						// Only the first new stream needs to detach this list. The
-						// cached order must not retain it if the group is rejected.
-						order.list = [];
-						order = { list };
-					}
+					if (!(streams instanceof StagedMap) && !opened?.has(key)) order.streams = streams = new StagedMap(streams);
 					streams.set(field, stream = createStreamSlot());
 				}
 				list[j] = stream;
@@ -1850,7 +1848,7 @@ function readKnownBatch(r, dict, count) {
 			order.fields = fields;
 		}
 		const data = head ? buildDeltaBase(base, head.litPairs, head.remFields) : { ...base };
-		rows[i] = head ? { list: order.list, fields, head, streams } : order;
+		rows[i] = order;
 		updates[i] = { key, data };
 	}
 	if (displaced) {
@@ -1873,7 +1871,11 @@ function readKnownBatch(r, dict, count) {
 			commitHead(dict, key, streams, head);
 			if (streams instanceof StagedMap) streams.commit();
 			else if (opened?.has(key) && streams.size) dict.slots.set(key, streams);
-			// Resolve a changed list again after the new streams take effect.
+			else if (rows[i].prior) {
+				const { prior, fields, list } = rows[i];
+				prior.fields = fields;
+				prior.list = list;
+			}
 			rows[i] = undefined;
 		}
 		dict.baseline.set(key, data);

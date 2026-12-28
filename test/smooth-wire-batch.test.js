@@ -168,6 +168,33 @@ describe('batched update frame (OP_UPDATE_BATCH)', () => {
 		expect(decodeSmooth(valid, dec).data.updates).toEqual(last);
 	});
 
+	it('keeps the previous stream order after a rejected field change', () => {
+		const encoder = new SmoothEncodeDict(fixedTime(1000));
+		const other = new SmoothEncodeDict(fixedTime(1000));
+		const dict = new SmoothDecodeDict();
+		const frame = (source, n, hp) => encodeSmooth('update-batch', {
+			updates: ['a', 'b'].map(key => ({ key, data: { x: n, y: n * 2, hp } }))
+		}, source);
+		for (let n = 1; n <= 3; n++) {
+			const bytes = frame(encoder, n, 100);
+			expect(frame(other, n, 100)).toEqual(bytes);
+			expect(decodeSmooth(bytes, dict)).not.toBeNull();
+		}
+		const changed = frame(other, 4, 99);
+		expect([...changed.subarray(3, 9)]).toEqual([OP_STATE_DELTA, 2, 3, 2, 3, 4]);
+		expect(decodeSmooth(Uint8Array.of(...changed, 0), dict)).toBeNull();
+		// 4,096 references to x without enough values to finish the group.
+		const repeated = Uint8Array.of(...changed.subarray(0, 5), 0x80, 0x20, ...new Uint8Array(4096).fill(2), ...changed.subarray(9));
+		expect(decodeSmooth(repeated, dict)).toBeNull();
+
+		let reads = 0;
+		Object.defineProperty(dict.slots.get('a'), 'get', { get() { reads++; return Map.prototype.get; } });
+		const next = frame(encoder, 4, 100);
+		expect(next[3]).toBe(OP_STATE_DELTA_SAME);
+		expect(decodeSmooth(next, dict).data.updates[0].data).toEqual({ x: 4, y: 8, hp: 100 });
+		expect(reads).toBe(0);
+	});
+
 	it('reuses the stream order after an existing field starts changing again', () => {
 		const encoder = new SmoothEncodeDict(fixedTime(1000));
 		const dict = new SmoothDecodeDict();
