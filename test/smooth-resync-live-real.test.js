@@ -169,7 +169,7 @@ describe('smooth roster ordering on a live socket', () => {
 		expect(positions.get('still')).toBe(77);
 	});
 
-	it('uses the new self key when replaying updates buffered with a resync reply', async () => {
+	it.each(['fresh', 'soft'])('uses the new self key when replaying updates buffered with a %s resync reply', async (mode) => {
 		connection = client.connect({ url: 'ws://127.0.0.1:' + server.address().port, maxReconnectAttempts: 0 });
 		await client.ready();
 		let nextReqId = 0;
@@ -202,7 +202,8 @@ describe('smooth roster ordering on a live socket', () => {
 		]);
 		await waitFor(() => channel.self === 'me' && keys().includes('bob'));
 		reader.pause();
-		channel.resync();
+		if (mode === 'fresh') channel.resync();
+		else { visibility(true); visibility(false); }
 		await waitFor(() => requests.length === 2);
 		let buffered = reader._socket.readableLength;
 		buffered += sendJson({ topic: 'sync-reply:roster', event: 'reply', data: {
