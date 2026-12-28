@@ -15,6 +15,9 @@ import WebSocket from 'ws';
 async function startProxy(targetPort) {
 	const pairs = new Set();
 	const sockets = [];
+	const probes = [];
+	let refused = 0;
+	let rejectUpgrade = false;
 	let reachable = true;
 	const server = net.createServer((client) => {
 		client.on('error', () => {});
@@ -34,6 +37,18 @@ async function startProxy(targetPort) {
 					'Content-Length: 2\r\n' +
 					'Connection: close\r\n\r\nok'
 				);
+				return;
+			}
+			if (head.startsWith('HEAD ')) {
+				probes.push(head);
+				// Leave the second probe unanswered to exercise its deadline.
+				if (probes.length === 2) return;
+				client.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
+				return;
+			}
+			if (rejectUpgrade && /\r\nupgrade: websocket\r\n/i.test(head)) {
+				refused++;
+				client.destroy();
 				return;
 			}
 			const upstream = net.connect(targetPort, '127.0.0.1');
@@ -59,7 +74,12 @@ async function startProxy(targetPort) {
 	return {
 		url: `http://127.0.0.1:${server.address().port}`,
 		/** Every WebSocket the page opened, oldest first. */
-		sockets,
+		sockets, probes,
+		get refused() { return refused; },
+		refuseUpgrades() {
+			rejectUpgrade = true;
+			for (const { client, isWs } of pairs) if (isWs) client.destroy();
+		},
 		cut() {
 			reachable = false;
 			for (const { client, upstream } of pairs) { client.destroy(); upstream?.destroy(); }
@@ -69,7 +89,7 @@ async function startProxy(targetPort) {
 				if (!pair.isWs) { pair.client.destroy(); pair.upstream?.destroy(); }
 			}
 		},
-		restore() { reachable = true; },
+		restore() { reachable = true; rejectUpgrade = false; },
 		async close() {
 			this.cut();
 			await new Promise((resolve) => server.close(resolve));
@@ -119,6 +139,44 @@ test.beforeEach(async ({ baseURL }) => {
 test.afterEach(async () => {
 	publisher?.terminate();
 	await proxy?.close();
+});
+
+test('only Firefox probes a failed same-origin handshake and a stalled probe cannot block recovery', async ({ page, browserName }) => {
+	await page.addInitScript(() => {
+		window.__retryOptions = { path: '/ws?private=1', reconnectInterval: 100, maxReconnectInterval: 200 };
+	});
+	await page.context().addCookies([{ name: 'private', value: '1', url: proxy.url }]);
+	await page.goto(proxy.url);
+	await expectLive(page, 'initial');
+	expect(proxy.probes).toHaveLength(0);
+
+	proxy.refuseUpgrades();
+	await expect.poll(() => proxy.refused).toBeGreaterThanOrEqual(2);
+	if (browserName === 'firefox') {
+		await expect.poll(() => proxy.probes.length).toBe(2);
+		for (const request of proxy.probes) {
+			expect(request).toMatch(/^HEAD \/healthz HTTP/);
+			expect(request).not.toMatch(/private|cookie:|referer:/i);
+		}
+	}
+	proxy.restore();
+	await expectLive(page, 'after-refusal', 5000);
+	expect(proxy.probes).toHaveLength(browserName === 'firefox' ? 2 : 0);
+});
+
+test('a different socket origin retries directly after a handshake failure', async ({ page, baseURL }) => {
+	await page.addInitScript(url => {
+		window.__retryOptions = { url, reconnectInterval: 100, maxReconnectInterval: 200 };
+	}, proxy.url.replace(/^http/, 'ws') + '/ws');
+	const probes = [];
+	page.on('request', request => { if (request.method() === 'HEAD') probes.push(request.url()); });
+	await page.goto(baseURL);
+	await expectLive(page, 'across-origins');
+	proxy.refuseUpgrades();
+	await expect.poll(() => proxy.refused).toBeGreaterThanOrEqual(2);
+	proxy.restore();
+	await expectLive(page, 'across-origins-again', 5000);
+	expect(probes).toEqual([]);
 });
 
 test('reconnects and receives again after the connection was lost', async ({ page }) => {

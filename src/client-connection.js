@@ -1159,7 +1159,7 @@ export { classifyCloseCode };
  *   the topic members (`on`, `_onEvent`, `subscribe`, `events` and the rest)
  *   arrive with the topic plane
  */
-function createConnection(options, urlResolver, authPreflight, retryInternalError, diagnostics, openTransport = (url) => new WebSocket(url), helloCaps = buildHelloCaps) {
+function createConnection(options, urlResolver, authPreflight, retryInternalError, diagnostics, openTransport, helloCaps = buildHelloCaps) {
 	const {
 		url,
 		refreshOnUnauthorized = false,
@@ -1201,6 +1201,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	let attempt = 0;
 	// Delay escalation is independent of the number of actual retries.
 	let backoffAttempt = 0;
+	let probeUntil = 0;
 	let intentionallyClosed = false;
 	// Set when the server permanently rejects us (terminal close code) or when
 	// retries are exhausted. Distinct from intentionallyClosed (user-initiated).
@@ -1545,8 +1546,55 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	 * @param {number} generation
 	 */
 	function openSocket(targetUrl, generation) {
+		// Firefox queues increasingly long delays inside new WebSocket after
+		// failed handshakes. Use HTTP to notice recovery between attempts.
+		// Keep a direct attempt for the last retry and for WS-only policies.
+		if (probeUntil && !openTransport && !authPreflight && !urlResolver && attempt < maxReconnectAttempts &&
+			typeof window !== 'undefined' && /Firefox\//.test(window.navigator?.userAgent || '') &&
+			typeof AbortController === 'function' && String(targetUrl).startsWith(location.origin.replace(/^http/, 'ws') + '/')) {
+			probe(targetUrl, generation);
+		} else dial(targetUrl, generation);
+	}
+
+	/** @param {string} targetUrl @param {number} generation */
+	async function probe(targetUrl, generation) {
+		const controller = new AbortController();
+		resolveInFlight = resolveAbort = controller;
+		socketAttemptTimer = setTimer(() => {
+			controller.abort();
+			finish(true);
+		}, 1000);
+		let reachable = true;
 		try {
-			ws = openTransport(targetUrl);
+			// Any status proves reachability. Never send a socket URL, cookie
+			// or referrer to the probe, even on a redirect.
+			await fetch(location.origin + '/healthz', {
+				method: 'HEAD', credentials: 'omit', cache: 'no-store', redirect: 'manual',
+				referrerPolicy: 'no-referrer', signal: controller.signal
+			});
+		} catch {
+			reachable = false;
+		}
+		finish(reachable);
+
+		/** @param {boolean} answered */
+		function finish(answered) {
+			if (resolveInFlight !== controller || !currentAttempt(generation)) return;
+			resolveInFlight = resolveAbort = null;
+			clearSocketAttemptTimer();
+			if (answered || monotonicNow() >= probeUntil) dial(targetUrl, generation);
+			else {
+				reconnectAttemptReserved = false;
+				statusStore.set('disconnected');
+				if (currentAttempt(generation)) scheduleReconnect();
+			}
+		}
+	}
+
+	/** @param {string} targetUrl @param {number} generation */
+	function dial(targetUrl, generation) {
+		try {
+			ws = openTransport ? openTransport(targetUrl) : new WebSocket(targetUrl);
 		} catch {
 			reconnectAttemptReserved = false;
 			if (urlResolver) failAttempt(generation, urlResolver.fail());
@@ -1603,6 +1651,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 			clearSocketAttemptTimer();
 			reconnectAttemptReserved = false;
 			resetBackoff();
+			probeUntil = 0;
 			lastCloseCode = 0;
 			lastCloseReason = '';
 			lastWireMismatch = undefined;
@@ -1711,6 +1760,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 			// Replacing or pausing a socket already cleared its retry state. A
 			// late close must not clear retries belonging to the new socket.
 			if (ws !== sock && ws !== opening) return;
+			probeUntil = ws === opening ? monotonicNow() + 30000 : 0;
 			clearSocketAttemptTimer();
 			reconnectAttemptReserved = false;
 			ws = null;

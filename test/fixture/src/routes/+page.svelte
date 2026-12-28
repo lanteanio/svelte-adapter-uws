@@ -3,6 +3,9 @@
 
 	let { data } = $props();
 
+	if (typeof window !== 'undefined' && window.__retryOptions) {
+		connect(window.__retryOptions);
+	}
 	const events = on('test-topic');
 </script>
 
