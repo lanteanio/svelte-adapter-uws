@@ -200,6 +200,36 @@ describe('README code-block contract', () => {
 		expect(comment("import { on } from 'svelte-adapter-uws/client';", 'return on;')).toEqual([]);
 	});
 
+	it('checks namespace members against values exported by the selected entry', () => {
+		const comment = (entry, code, kind = '') => typeCommentProblems(typeCommentExamples([
+			'/**', ' * ```ts', " * import " + kind + "* as client from 'svelte-adapter-uws/" + entry + "';",
+			' * ' + code, ' * ```', ' */'
+		].join('\n'), 'src/example.d.ts'));
+		expect(comment('client', 'client.connect();')).toEqual([]);
+		expect(comment('client', 'type Options = client.ConnectOptions;', 'type ')).toEqual([]);
+		expect(comment('client', 'client.connect();', 'type ')).toEqual([
+			'src/example.d.ts:2: svelte-adapter-uws/client namespace was imported only as a type'
+		]);
+		expect(comment('client', 'function use(client: {unavailable(): void}) { client.unavailable(); }')).toEqual([]);
+		expect(comment('client', 'const { connect: open, ...rest } = client; open();')).toEqual([]);
+		expect(comment('client/core', 'client.connectCore();')).toEqual([]);
+		for (const [entry, code, name] of [
+			['client', 'client.unavailable();', 'unavailable'],
+			['client', '(client).unavailable();', 'unavailable'],
+			['client', 'client!.unavailable();', 'unavailable'],
+			['client', 'client[`unavailable`]();', 'unavailable'],
+			['client', "const { ['unavailable']: call } = client;", 'unavailable'],
+			['client', "client['unavailable']();", 'unavailable'],
+			['client', "const { 'unavailable': missing } = client;", 'unavailable'],
+			['client', 'client.ConnectOptions();', 'ConnectOptions'],
+			['client/core', 'client.connect();', 'connect']
+		]) {
+			expect(comment(entry, code)).toEqual([
+				'src/example.d.ts:2: svelte-adapter-uws/' + entry + ' declaration does not mention member ' + name
+			]);
+		}
+	});
+
 	it('says who may subscribe next to every printed upgrade hook', () => {
 		// Behind an upgrade hook the server refuses every topic that neither a subscribe
 		// hook nor a grant allows, so a hook pasted alone locks all visitors out.

@@ -902,6 +902,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Strict TypeScript imports of `WebSocket` in the development checkout now
   use SvelteKit 3's typed `cookie` dependency. The root override had forced
   the untyped 0.7 release on SvelteKit.
+- Documentation examples that use namespace imports now fail the code check if
+  a member appears only in comments, in types or in another module.
 - The Vite lifecycle check now verifies that each live socket runs its own
   unsubscribe hook and that a delayed close hook cannot remove a topic again.
 - The Vite lifecycle check now verifies the original shutdown error when

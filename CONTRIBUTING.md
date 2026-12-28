@@ -282,8 +282,10 @@ check links and anchors. Neither command needs a page for every export.
 
 Run `npm run check:docs-code` after editing the README or its reference guides.
 It classifies fences from the current Markdown, compiles JavaScript, TypeScript,
-Svelte, JSON and YAML, and checks package imports and members. The packed test
-runs standalone JavaScript and TypeScript examples. Put `run` after the
+Svelte, JSON and YAML, and checks package imports and members. For a namespace
+import such as `import * as client from 'svelte-adapter-uws/client'`, use
+values exported by that entry point. A name in a comment or an interface
+does not make `client.name` available at runtime. The packed test runs standalone JavaScript and TypeScript examples. Put `run` after the
 language on the opening fence (for example, `js run`) to require that an
 example stays executable. For an intentional excerpt that cannot parse on its
 own, write `<!-- doc-code: fragment reason="..." -->` directly above the fence.

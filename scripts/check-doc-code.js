@@ -345,7 +345,7 @@ function declarationTarget(pkg, specifier) {
 	return exported?.types || null;
 }
 
-function declarationExports(source) {
+function declarationExports(source, valuesOnly = false) {
 	const file = ts.createSourceFile('package-entry.d.ts', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
 	const names = new Set();
 	let hasDefault = false;
@@ -359,12 +359,16 @@ function declarationExports(source) {
 		}
 		if (ts.isExportDeclaration(statement) && statement.exportClause &&
 			ts.isNamedExports(statement.exportClause)) {
-			for (const element of statement.exportClause.elements) names.add(element.name.text);
+			for (const element of statement.exportClause.elements) {
+				if (!valuesOnly || !(statement.isTypeOnly || element.isTypeOnly)) names.add(element.name.text);
+			}
 			continue;
 		}
 		if (!exported(statement)) continue;
+		if (valuesOnly && (ts.isInterfaceDeclaration(statement) || ts.isTypeAliasDeclaration(statement))) continue;
 		if (statement.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.DefaultKeyword)) {
 			hasDefault = true;
+			if (valuesOnly) continue;
 		}
 		if (statement.name?.text) names.add(statement.name.text);
 		if (ts.isVariableStatement(statement)) {
@@ -460,10 +464,8 @@ export function packageImportProblems(block, rootDirectory = root) {
 }
 
 /**
- * API-surface gate: every member accessed or destructured off a binding that
- * was imported from this package must appear in the corresponding subpath's
- * declaration text (transitive over its relative .d.ts imports). A README
- * example calling a removed or renamed helper fails here.
+ * A namespace exposes the values exported by its entry point. Properties
+ * of individual imports can also come from referenced declarations.
  */
 export function memberSurfaceProblems(block, rootDirectory = root) {
 	const pkg = packageMeta(rootDirectory);
@@ -471,57 +473,71 @@ export function memberSurfaceProblems(block, rootDirectory = root) {
 	if (!source.trim()) return [];
 	const file = ts.createSourceFile('README-members.ts', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
 	const bindings = new Map();
+	let checker;
 	for (const statement of file.statements) {
 		if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) continue;
 		const specifier = statement.moduleSpecifier.text;
-		if (!isPackageSpecifier(specifier, pkg.name)) continue;
 		const clause = statement.importClause;
-		if (!clause) continue;
-		if (clause.name) bindings.set(clause.name.text, specifier);
+		if (!clause || !isPackageSpecifier(specifier, pkg.name)) continue;
+		checker ??= bindExample(file);
+		const bind = (name, namespace) => {
+			const symbol = checker.getSymbolAtLocation(name);
+			if (symbol) bindings.set(symbol, { specifier, namespace, typeOnly: clause.isTypeOnly, members: new Set() });
+		};
+		if (clause.name) bind(clause.name, false);
 		if (clause.namedBindings) {
-			if (ts.isNamespaceImport(clause.namedBindings)) {
-				bindings.set(clause.namedBindings.name.text, specifier);
-			} else {
-				for (const element of clause.namedBindings.elements) {
-					bindings.set(element.name.text, specifier);
-				}
-			}
+			if (ts.isNamespaceImport(clause.namedBindings)) bind(clause.namedBindings.name, true);
+			else for (const element of clause.namedBindings.elements) bind(element.name, false);
 		}
 	}
 	if (bindings.size === 0) return [];
-	const accessed = new Map();
-	const record = (binding, member) => {
-		if (UNIVERSAL_MEMBERS.has(member)) return;
-		const specifier = bindings.get(binding);
-		if (!accessed.has(specifier)) accessed.set(specifier, new Set());
-		accessed.get(specifier).add(member);
+	const record = (expression, member) => {
+		const name = ts.skipOuterExpressions(expression);
+		if (!ts.isIdentifier(name)) return;
+		const binding = bindings.get(checker.getSymbolAtLocation(name));
+		if (!binding || (!binding.namespace && UNIVERSAL_MEMBERS.has(member))) return;
+		binding.members.add(member);
 	};
 	const visit = (node) => {
-		if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression) &&
-			bindings.has(node.expression.text)) {
-			record(node.expression.text, node.name.text);
-		} else if (ts.isElementAccessExpression(node) && ts.isIdentifier(node.expression) &&
-			bindings.has(node.expression.text) && ts.isStringLiteral(node.argumentExpression)) {
-			record(node.expression.text, node.argumentExpression.text);
-		} else if (ts.isVariableDeclaration(node) && node.initializer &&
-			ts.isIdentifier(node.initializer) && bindings.has(node.initializer.text) &&
-			ts.isObjectBindingPattern(node.name)) {
+		if (ts.isPropertyAccessExpression(node)) {
+			record(node.expression, node.name.text);
+		} else if (ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression)) {
+			record(node.expression, node.argumentExpression.text);
+		} else if (ts.isVariableDeclaration(node) && node.initializer && ts.isObjectBindingPattern(node.name)) {
 			for (const element of node.name.elements) {
-				const property = element.propertyName && ts.isIdentifier(element.propertyName)
-					? element.propertyName.text
-					: ts.isIdentifier(element.name) ? element.name.text : null;
-				if (property) record(node.initializer.text, property);
+				if (element.dotDotDotToken) continue;
+				const property = element.propertyName || element.name;
+				if (ts.isIdentifier(property) || ts.isStringLiteralLike(property)) {
+					record(node.initializer, property.text);
+				} else if (ts.isComputedPropertyName(property) && ts.isStringLiteralLike(property.expression)) {
+					record(node.initializer, property.expression.text);
+				}
 			}
 		}
 		ts.forEachChild(node, visit);
 	};
 	visit(file);
 	const problems = [];
-	for (const [specifier, members] of accessed) {
-		const text = declarationClosureText(specifier, rootDirectory);
-		if (text === null) continue; // packageImportProblems already reports it
+	for (const { specifier, namespace, typeOnly, members } of bindings.values()) {
+		if (!members.size) continue;
+		if (namespace && typeOnly) {
+			problems.push(specifier + ' namespace was imported only as a type');
+			continue;
+		}
+		let text, exports;
+		if (namespace) {
+			const target = declarationTarget(pkg, specifier);
+			if (target === null || !existsSync(join(rootDirectory, target))) continue;
+			exports = declarationExports(readFileSync(join(rootDirectory, target), 'utf8'), true);
+		} else {
+			text = declarationClosureText(specifier, rootDirectory);
+			if (text === null) continue; // packageImportProblems already reports it
+		}
 		for (const member of [...members].sort()) {
-			if (!new RegExp('\\b' + member.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b').test(text)) {
+			const found = exports
+				? exports.names.has(member) || (member === 'default' && exports.hasDefault)
+				: new RegExp('\\b' + member.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b').test(text);
+			if (!found) {
 				problems.push(specifier + ' declaration does not mention member ' + member);
 			}
 		}
