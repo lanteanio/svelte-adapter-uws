@@ -173,6 +173,48 @@ function registrySize(value) {
 	return null;
 }
 
+// Vite's watcher retains the original graph even if a plugin replaces
+// server.moduleGraph. When a plugin prevents extensions, the graph cannot
+// shadow its class methods. Select the hook by receiver instead. Keep
+// the shared accessor independent of any one server's lifetime.
+const graphHooks = new WeakMap();
+function inheritedGraphHooks(owner, name, descriptor) {
+	const methods = new WeakMap();
+	function get() {
+		return methods.get(this) ?? (descriptor.get ? descriptor.get.call(this) : descriptor.value);
+	}
+	// Preserve ordinary assignment on the class and on extensible instances.
+	function set(value) {
+		if (this === owner) descriptor.value = value;
+		else Object.defineProperty(this, name, { value, writable: true, enumerable: true, configurable: true });
+	}
+	Object.defineProperty(owner, name, {
+		configurable: true, enumerable: descriptor.enumerable, get,
+		set: descriptor.writable ? set : descriptor.set
+	});
+	const hooks = { methods, count: 0, restore() {
+		if (Object.getOwnPropertyDescriptor(owner, name)?.get === get) Object.defineProperty(owner, name, descriptor);
+	} };
+	graphHooks.set(get, hooks);
+	return hooks;
+}
+
+function watchGraphMethod(graph, name, original, replacement) {
+	if (Object.isExtensible(graph) || Object.hasOwn(graph, name)) {
+		graph[name] = replacement;
+		return () => { if (graph[name] === replacement) graph[name] = original; };
+	}
+	let owner = Object.getPrototypeOf(graph);
+	while (!Object.hasOwn(owner, name)) owner = Object.getPrototypeOf(owner);
+	const descriptor = Object.getOwnPropertyDescriptor(owner, name);
+	const hooks = graphHooks.get(descriptor.get) ?? inheritedGraphHooks(owner, name, descriptor);
+	hooks.methods.set(graph, replacement);
+	hooks.count++;
+	return () => {
+		if (hooks.methods.delete(graph) && --hooks.count === 0) hooks.restore();
+	};
+}
+
 // When a Vite 5 node was invalidated while its evaluation was still running.
 // Invalidation clears the namespace and error either way; only this tells a
 // module Vite still holds pending from one that had finished.
@@ -186,10 +228,11 @@ function watchLegacyInvalidation(graph) {
 	if (!graph || typeof graph.invalidateModule !== 'function' || watchedLegacyGraphs.has(graph)) return;
 	watchedLegacyGraphs.add(graph);
 	const invalidateModule = graph.invalidateModule;
-	graph.invalidateModule = function (node, ...rest) {
+	const release = watchGraphMethod(graph, 'invalidateModule', invalidateModule, function (node, ...rest) {
 		if (node?.ssrModule && !Object.isFrozen(node.ssrModule) && !node.ssrError) invalidatedMidEvaluation.set(node, Date.now());
 		return invalidateModule.call(this, node, ...rest);
-	};
+	});
+	if (!Object.isExtensible(graph)) return () => { release(); watchedLegacyGraphs.delete(graph); };
 }
 
 // Vite 5 keys pending evaluations by their request URL but caches their
@@ -512,8 +555,7 @@ function connectWatcherGraphs(server) {
 			const diskNodes = lookup.call(this, viteFile(diskSpelling(absolute)));
 			return diskNodes?.size ? diskNodes : (diskNodes ?? rootedNodes ?? nodes ?? direct);
 		}
-		graph.getModulesByFile = getModulesByFile;
-		restore.push(() => { if (graph.getModulesByFile === getModulesByFile) graph.getModulesByFile = lookup; });
+		restore.push(watchGraphMethod(graph, 'getModulesByFile', lookup, getModulesByFile));
 	}
 	return () => { for (const disconnect of restore) disconnect(); };
 }
@@ -3365,7 +3407,7 @@ export default function uws(options = {}) {
 		advanceGeneration(state);
 		// A Vite hook that fails to come off must not keep the handler from
 		// retiring, nor escape the server's close listener.
-		for (const release of [state.disconnect, state.closeFetchWatch, state.closeEvaluatedWatch, state.closeTransformWatch, state.closeLegacyUrlWatch, state.closeWatcherGraphs, state.closeHandlerWatch, state.cancelListening]) {
+		for (const release of [state.disconnect, state.closeFetchWatch, state.closeEvaluatedWatch, state.closeTransformWatch, state.closeLegacyUrlWatch, state.closeLegacyInvalidation, state.closeWatcherGraphs, state.closeHandlerWatch, state.cancelListening]) {
 			try { release?.(); }
 			catch (error) { console.error('[adapter-uws] Detaching the development reload hooks failed:', error); }
 		}
@@ -4219,8 +4261,7 @@ export default function uws(options = {}) {
 				}
 				return result;
 			}
-			graph.onFileChange = changed;
-			restore.push(() => { if (graph.onFileChange === changed) graph.onFileChange = onFileChange; });
+			restore.push(watchGraphMethod(graph, 'onFileChange', onFileChange, changed));
 		}
 
 		if (typeof graph?.onFileDelete === 'function') {
@@ -4235,11 +4276,8 @@ export default function uws(options = {}) {
 				}
 				return result;
 			}
-			graph.onFileDelete = deleted;
-			restore.push(() => {
-				if (graph.onFileDelete === deleted) graph.onFileDelete = onFileDelete;
-				state.noHmrDeleteConnected = false;
-			});
+			restore.push(watchGraphMethod(graph, 'onFileDelete', onFileDelete, deleted));
+			restore.push(() => { state.noHmrDeleteConnected = false; });
 		}
 
 		const containers = server.environments
@@ -4507,8 +4545,8 @@ export default function uws(options = {}) {
 	}
 
 	function connectLegacyReload(server, state) {
+		if (!server.environments) state.closeLegacyInvalidation = watchLegacyInvalidation(server.moduleGraph);
 		if (server.config.server.hmr === false) {
-			if (!server.environments) watchLegacyInvalidation(server.moduleGraph);
 			connectNoHmrWatch(server, state);
 			return;
 		}
@@ -4589,7 +4627,6 @@ export default function uws(options = {}) {
 
 		// Vite 5 broadcasts from its aggregate hot channel after invalidating
 		// the legacy graph. Individual plugin WebSocket messages are separate.
-		watchLegacyInvalidation(server.moduleGraph);
 		const hot = server.hot ?? server.ws;
 		if (!hot) return;
 		const hotSend = hot.send;

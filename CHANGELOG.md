@@ -901,6 +901,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   shares a publish timer with another member's join.
 - Vite 5 now respects a plugin's redirect of an already loaded server module
   when it copies the graph's property descriptors to a subclass.
+- Vite 5 starts and reloads WebSocket handlers when an earlier plugin
+  prevents extensions on the module graph. [Development lifecycle](./docs/development-lifecycle.md#understand-blocked-requests-on-vite-5)
+  explains how the adapter tracks interrupted imports in this case.
 - Strict TypeScript imports of `WebSocket` in the development checkout now
   use SvelteKit 3's typed `cookie` dependency. The root override had forced
   the untyped 0.7 release on SvelteKit.

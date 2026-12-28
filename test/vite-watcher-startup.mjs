@@ -377,6 +377,58 @@ export function open(ws) { state.count++; ws.send(JSON.stringify({ version, id, 
 	};
 }
 
+if (vite5) it('keeps non-extensible Vite 5 graphs independent through saves and close', async () => {
+	let prototype, methods;
+	function beforePreload({ moduleGraph: graph }) {
+		prototype ??= Object.getPrototypeOf(graph);
+		assert.equal(Object.getPrototypeOf(graph), prototype);
+		methods ??= Object.getOwnPropertyDescriptors(prototype);
+		// Another server using the same class must still read the original methods.
+		for (const name of ['invalidateModule', 'getModulesByFile', 'onFileChange', 'onFileDelete']) {
+			assert.equal(graph[name], methods[name].value);
+		}
+		Object.preventExtensions(graph);
+	}
+	const options = { startup: 'unchanged', dropBackend: false, beforePreload };
+	const first = await fixture(options);
+	let second;
+	try {
+		const shared = await first.server.ssrLoadModule('/src/shared.js');
+		assert.notEqual(await first.server.ssrLoadModule('/src/unrelated.js'), shared);
+		assert.equal(await first.server.ssrLoadModule('/src/shared.js'), shared);
+		assert.deepEqual((await first.connect()).state, await first.http());
+		await waitForWatchedFile(first.server.watcher, first.handler);
+		writeFileSync(first.handler, first.source(2));
+		await until(() => assert.ok(first.life.events.some(([kind, version]) => kind === 'init' && version === 2)));
+		assert.equal((await first.connect()).version, 2);
+		second = await fixture({ ...options, hmr: false, watchCwd: true });
+	} finally { await first.close(); }
+	try {
+		const graph = second.server.moduleGraph;
+		assert.equal(Object.isExtensible(graph), false);
+		assert.notEqual(graph.invalidateModule, methods.invalidateModule.value);
+		const initial = await second.connect();
+		// An extensible graph can still install its own hooks while the second is live.
+		const ordinary = await fixture({ startup: 'unchanged', hmr: false, watchCwd: true });
+		try {
+			assert.ok(Object.hasOwn(ordinary.server.moduleGraph, 'onFileChange'));
+			assert.notEqual((await ordinary.connect()).state.id, initial.state.id);
+		} finally { await ordinary.close(); }
+		const relative = path.join('src', 'SharedCase.js');
+		const absolute = path.join(second.server.config.root, relative);
+		assert.equal(graph.getModulesByFile(viteFile(relative)), graph.getModulesByFile(viteFile(absolute)));
+		await waitForWatchedFile(second.server.watcher, relative);
+		writeFileSync(absolute, 'export const state = { id: crypto.randomUUID(), count: 0, revision: 2 };');
+		await until(() => assert.ok(second.life.events.some(([kind, , id]) => kind === 'init' && id !== initial.id)));
+		const fresh = await second.connect();
+		assert.equal(fresh.state.revision, 2);
+		assert.deepEqual(fresh.state, await second.http());
+		unlinkSync(second.handler);
+		await until(() => assert.equal(second.life.active.size, 0));
+	} finally { await second.close(); }
+	assert.deepEqual(Object.getOwnPropertyDescriptors(prototype), methods);
+});
+
 const modes = Number(version.split('.')[0]) >= 6 ? ['legacy', 'runner'] : ['legacy'];
 for (const mode of modes) describe('startup file reconciliation in ' + mode, { timeout: 60_000 }, () => {
 	if (vite5) for (const [method, enforce, copy] of [
