@@ -168,4 +168,60 @@ describe('smooth roster ordering on a live socket', () => {
 		expect(values.get('bob')).toEqual({ x: 9, y: 0 });
 		expect(positions.get('still')).toBe(77);
 	});
+
+	it('uses the new self key when replaying updates buffered with a resync reply', async () => {
+		connection = client.connect({ url: 'ws://127.0.0.1:' + server.address().port, maxReconnectAttempts: 0 });
+		await client.ready();
+		let nextReqId = 0;
+		const pending = new Map();
+		unsubscribe = client.on('sync-reply:roster').subscribe((event) => {
+			const value = event?.data;
+			const resolve = pending.get(value?.reqId);
+			if (resolve) {
+				pending.delete(value.reqId);
+				resolve(value.reply);
+			}
+		});
+		const { createSmoothChannel } = await import('../src/plugins/smooth/client.js');
+		channel = createSmoothChannel({
+			mode: 'pull', initial: { x: 0, y: 0 },
+			apply: (state, command) => ({ x: state.x + command.dx, y: state.y }),
+			transport: {
+				sendCommand: (batch) => connection.send({ kind: 'commands', batch }),
+				sync: () => new Promise((resolve) => {
+					const reqId = ++nextReqId;
+					pending.set(reqId, resolve);
+					connection.send({ kind: 'sync', reqId });
+				})
+			}
+		});
+		await waitFor(() => requests.length === 1);
+		sendReply(requests[0], [
+			{ key: 'me', state: { x: 0, y: 0 } },
+			{ key: 'bob', state: { x: 1, y: 0 } }
+		]);
+		await waitFor(() => channel.self === 'me' && keys().includes('bob'));
+		reader.pause();
+		channel.resync();
+		await waitFor(() => requests.length === 2);
+		let buffered = reader._socket.readableLength;
+		buffered += sendJson({ topic: 'sync-reply:roster', event: 'reply', data: {
+			reqId: requests[1], reply: { topic: 'roster', you: 'new-me', ack: 0, t: Date.now(), states: [
+				{ key: 'new-me', state: { x: 0, y: 0 } },
+				{ key: 'bob', state: { x: 1, y: 0 } },
+				{ key: 'me', state: { x: 2, y: 0 } }
+			] }
+		} });
+		await waitFor(() => reader._socket.readableLength >= buffered);
+		buffered += sendFrame('update', 'new-me', { x: 7, y: 0 });
+		buffered += sendFrame('update', 'me', { x: 11, y: 0 });
+		await waitFor(() => reader._socket.readableLength >= buffered);
+		reader.resume();
+		await waitFor(() => channel.self === 'new-me' && pending.size === 0);
+		expect(keys()).toEqual(['bob', 'me']);
+		expect(channel.predicted).toEqual({ x: 7, y: 0 });
+		const states = new Map();
+		channel.sample((key, _x, _y, state) => states.set(key, state));
+		expect(states.get('me')).toEqual({ x: 11, y: 0 });
+	});
 });

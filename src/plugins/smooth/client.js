@@ -634,13 +634,15 @@ export function createSmoothChannel(options) {
 		if (typeof key !== 'string') return;
 		const s = unpackState(data);
 		if (s === UNPACK_FAILED) return;
+		const wasRemote = selfKey === null || key !== selfKey;
+		if (syncChanges !== null) syncChanges.set(key, { state: s, t, recvMono, cellKey: cellOf.get(key), wasRemote });
 		// An own-key update never enters the remote set (no ghost twin).
 		// While commands are in flight the acknowledgement is the
 		// reconciliation carrier and the frame is dropped; with nothing
 		// pending it is adopted as authoritative continuation - the
 		// server moves command-less entities (onMissing) and those
 		// updates are the owner's only feedback.
-		if (selfKey !== null && key === selfKey) {
+		if (!wasRemote) {
 			if (predictor.rebase(s)) revision++;
 			return;
 		}
@@ -650,7 +652,6 @@ export function createSmoothChannel(options) {
 		lastFrameAt = recvMono;
 		merged.set(key, s);
 		smoother.ingestUpdate(key, s, t, recvMono);
-		if (syncChanges !== null) syncChanges.set(key, { state: s, t, recvMono, cellKey: cellOf.get(key) });
 		revision++;
 	}
 
@@ -835,7 +836,7 @@ export function createSmoothChannel(options) {
 	let syncInFlight = false;
 	// Retain the last decoded change per peer while a bound channel waits for
 	// its roster. Frames following the reply can arrive before its promise runs.
-	/** @type {Map<string, { state: any, t: number | undefined, recvMono: number, cellKey: string | undefined } | null> | null} */
+	/** @type {Map<string, { state: any, t: number | undefined, recvMono: number, cellKey: string | undefined, wasRemote: boolean } | null> | null} */
 	let syncChanges = null;
 	// When to ask again after a failed sync. A permanent refusal leaves it at
 	// Infinity: only a new connection or an explicit resync() asks again.
@@ -936,7 +937,7 @@ export function createSmoothChannel(options) {
 				merged.clear();
 				cellOf.clear();
 				if (stampT !== undefined) smoother.clock.seed(stampT, sendMono, recvMono);
-				const { own, bulk } = applyCatalog(states);
+				let { own, bulk } = applyCatalog(states);
 				const catalogBulk = syncChanges === null ? bulk : bulk.filter((entry) => !syncChanges.has(entry.key));
 				if (catalogBulk.length > 0) {
 					smoother.ingest({ event: 'bulk', data: catalogBulk, t: stampT }, recvMono);
@@ -947,10 +948,15 @@ export function createSmoothChannel(options) {
 							merged.delete(key);
 							cellOf.delete(key);
 							if (!soft) smoother.ingestRemove(key);
+						} else if (key === selfKey) {
+							merged.delete(key);
+							cellOf.delete(key);
+							if (soft && change.wasRemote) smoother.ingestRemove(key);
+							own = change.state;
 						} else {
 							merged.set(key, change.state);
 							if (change.cellKey !== undefined) cellOf.set(key, change.cellKey);
-							if (!soft) smoother.ingestUpdate(key, change.state, change.t, change.recvMono);
+							if (!soft || !change.wasRemote) smoother.ingestUpdate(key, change.state, change.t, change.recvMono);
 						}
 					}
 					syncChanges = null;
