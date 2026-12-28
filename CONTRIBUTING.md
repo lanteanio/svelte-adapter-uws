@@ -297,6 +297,9 @@ uptime cannot make local documentation nondeterministic.
 
 Notes on the slow parts:
 
+- For native saves in the Vite startup tests, wait until the watcher lists
+  the target file. Its `ready` event can precede the scan of `src`. With
+  `watch.cwd` set, check the path relative to that directory.
 - With the native addon installed, `npm test` builds the fixture variants
   declared in `test/fixture/variants.js` once, serially, before any worker
   starts. On a cold tree that is one `vite build` per variant and it dominates

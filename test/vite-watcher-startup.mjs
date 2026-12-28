@@ -393,7 +393,6 @@ for (const mode of modes) describe('startup file reconciliation in ' + mode, { t
 			if (!watcher._readyEmitted) await once(watcher, 'ready', { signal: AbortSignal.timeout(5000) });
 			const first = await f.connect();
 			assert.deepEqual(first.state, await f.http());
-			await delay(150); // The ready event can precede native subscription attachment.
 			const relative = path.join('src', 'SharedCase.js');
 			const absolute = path.join(f.server.config.root, relative);
 			assert.equal(graph.getModulesByFile(viteFile(relative)), graph.getModulesByFile(viteFile(absolute)));
@@ -405,6 +404,9 @@ for (const mode of modes) describe('startup file reconciliation in ' + mode, { t
 			assert.ok(virtualMods && virtualMods.size > 0, 'Non-absolute virtual module lookup must still succeed when watch.cwd is set');
 			const unrelated = path.join('src', 'unrelated.js');
 			assert.equal(graph.getModulesByFile(viteFile(unrelated)), undefined);
+			// With watch.cwd both names appear relative to the watched directory.
+			await waitForWatchedFile(watcher, unrelated);
+			await waitForWatchedFile(watcher, relative);
 			const untouched = once(watcher, 'change', { signal: AbortSignal.timeout(5000) });
 			writeFileSync(path.join(f.server.config.root, unrelated), 'export const revision = 2;');
 			assert.equal((await untouched)[0], unrelated);
