@@ -281,14 +281,18 @@ function watchLegacySsrUrls(server, state) {
 	const resolveEntry = method('_ensureEntryFromUrl');
 	const lookup = method('_getUnresolvedUrlToModule');
 	function ensureEntryFromUrl(url, ssr, ...args) {
-		// A later plugin can also change the prototype after setup.
-		const current = Reflect.get(Object.getPrototypeOf(this), 'ensureEntryFromUrl', this);
-		if (current === ensure && ssr && typeof url === 'string' && !/[?&=]/.test(url) &&
+		if (ssr && typeof url === 'string' && !/[?&=]/.test(url) &&
 			this._ensureEntryFromUrl === resolveEntry && this._getUnresolvedUrlToModule === lookup) {
 			const entry = this._ssrUnresolvedUrlToModuleMap?.get(url);
 			if (entry) return Promise.resolve(entry);
 		}
-		return current.call(this, url, ssr, ...args);
+		return ensure.call(this, url, ssr, ...args);
+	}
+	// Choose the resolver when it is read. A plugin that saves the previous
+	// callable and delegates to it later must not call itself recursively.
+	function getEnsure() {
+		const current = Reflect.get(Object.getPrototypeOf(graph), 'ensureEntryFromUrl', this);
+		return current === ensure ? ensureEntryFromUrl : current;
 	}
 	// Vite 5's ModuleGraph is a base class. A plugin subclass can redirect
 	// even a warm URL through an inherited method at any of the three steps.
@@ -298,11 +302,17 @@ function watchLegacySsrUrls(server, state) {
 		typeof graph._ssrUnresolvedUrlToModuleMap?.get === 'function') {
 		// A later plugin can copy this graph's fields into a subclass. Keep
 		// the method non-enumerable so it cannot hide the subclass resolver.
-		Object.defineProperty(graph, 'ensureEntryFromUrl', { value: ensureEntryFromUrl, writable: true, configurable: true });
+		Object.defineProperty(graph, 'ensureEntryFromUrl', {
+			configurable: true,
+			get: getEnsure,
+			set(value) {
+				Object.defineProperty(this, 'ensureEntryFromUrl', { value, writable: true, configurable: true, enumerable: true });
+			}
+		});
 	}
 	server.ssrLoadModule = ssrLoadModule;
 	state.closeLegacyUrlWatch = () => {
-		if (graph.ensureEntryFromUrl === ensureEntryFromUrl) delete graph.ensureEntryFromUrl;
+		if (Object.getOwnPropertyDescriptor(graph, 'ensureEntryFromUrl')?.get === getEnsure) delete graph.ensureEntryFromUrl;
 		if (server.ssrLoadModule === ssrLoadModule) server.ssrLoadModule = load;
 	};
 }

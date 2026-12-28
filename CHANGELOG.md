@@ -451,7 +451,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - For repeated server imports of the same URL on Vite 5, the adapter can
   reuse the module graph entry without an extra asynchronous lookup.
   Plugins can still redirect an already loaded URL through a [module
-  graph subclass or prototype override](docs/development-lifecycle.md).
+  graph subclass or prototype override](docs/development-lifecycle.md)
+  and call the previous resolver from a replacement.
 - The Vite `watch.cwd` test now waits for both files to appear in the
   watcher before saving them, so a slow initial scan cannot miss the edit.
 - The server logs once per process that a connection has reached `maxTopicsPerConnection`

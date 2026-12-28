@@ -414,7 +414,9 @@ for (const mode of modes) describe('startup file reconciliation in ' + mode, { t
 	}
 
 	if (vite5) for (const method of ['ensureEntryFromUrl', '_ensureEntryFromUrl', '_getUnresolvedUrlToModule']) {
-		for (const when of ['before', 'after']) it('keeps the ' + method + ' prototype redirect installed ' + when + ' adapter setup', async () => {
+		const variants = ['before', 'after'];
+		if (method === 'ensureEntryFromUrl') variants.push('captured', 'deferred');
+		for (const when of variants) it('keeps the ' + method + ' prototype redirect (' + when + ')', async () => {
 			const url = '/src/shared.js';
 			const other = '/src/unrelated.js';
 			let redirect = false;
@@ -427,16 +429,21 @@ for (const mode of modes) describe('startup file reconciliation in ' + mode, { t
 					function install() {
 						const prototype = Object.getPrototypeOf(graph);
 						const original = prototype[method];
+						// A plugin can save the callable from the instance and then
+						// forward through it after replacing the prototype method.
+						const prior = graph[method];
 						prototype[method] = function (id, ssr, ...args) {
-							if (this === graph && redirect && ssr && id === url) {
-								calls++;
+							if (this === graph && redirect && ssr && (id === url || id === other)) {
+								assert.equal(++calls, 1, 'The saved resolver must not call its replacement');
+								if (when === 'captured') return prior.call(this, id, ssr, ...args);
+								if (when === 'deferred') return Promise.resolve().then(() => prior.call(this, id, ssr, ...args));
 								id = other;
 							}
 							return original.call(this, id, ssr, ...args);
 						};
 						restore = () => { prototype[method] = original; };
 					}
-					if (when === 'after') return install;
+					if (when !== 'before') return install;
 					install();
 				}
 			};
@@ -448,7 +455,8 @@ for (const mode of modes) describe('startup file reconciliation in ' + mode, { t
 				const unrelated = await f.server.ssrLoadModule(other);
 				assert.notEqual(unrelated, shared);
 				redirect = true;
-				assert.equal(await f.server.ssrLoadModule(url), unrelated);
+				const expected = when === 'captured' || when === 'deferred' ? shared : unrelated;
+				assert.equal(await f.server.ssrLoadModule(url), expected);
 				assert.equal(calls, 1);
 				redirect = false;
 				assert.equal(await f.server.ssrLoadModule(url), shared);
