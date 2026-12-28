@@ -1727,8 +1727,8 @@ const noStreams = { list: [], fields: [] };
 /**
  * Read a group of distinct entities in one pass. Known streams change in place
  * and are restored on failure; everything else waits for the last bit. Return
- * undefined for a group that needs the general decoder (a reassigned
- * id, a full dictionary, a repeated entity or a binary state), null
+ * undefined for a group that needs the general decoder (an id reused
+ * before the last row, limited room, a repeated entity or a binary state), null
  * for a malformed payload.
  * @param {ByteReader} r
  * @param {SmoothDecodeDict} dict
@@ -1745,6 +1745,7 @@ function readKnownBatch(r, dict, count) {
 	// Entities without streams, and the ids that this group assigns.
 	let opened;
 	let assigned;
+	let displaced;
 	let stagedFields;
 	for (let i = 0; i < count; i++) {
 		const sub = r.u8();
@@ -1767,7 +1768,14 @@ function readKnownBatch(r, dict, count) {
 				// A leading zero assigns an id. It is read again with its key.
 				r.pos--;
 				key = readStagedKey(r, dict, assigned ??= createStagedKeys());
-				if (assigned.addedCount * 2 !== assigned.list.length) return;
+				if (assigned.addedCount * 2 !== assigned.list.length) {
+					// Only the last row can reuse an id without changing how later
+					// references resolve. Make room only for a fresh stream map.
+					if (i + 1 !== count || opened || assigned.list.length !== 2 || sub !== OP_STATE_DELTA) return;
+					displaced = dict.byId.get(assigned.list[0]);
+					if (!dict.slots.has(displaced) || dict.baseline.has(key)) return;
+					for (const prior of updates) if (prior.key === displaced) return;
+				}
 			} else {
 				key = dict.byId.get(ref - 2);
 				if (key === undefined) return;
@@ -1785,7 +1793,7 @@ function readKnownBatch(r, dict, count) {
 			if (streams) order = numericOrders.get(streams);
 			else {
 				// The streams of a new entity stay out of the dictionary until the end.
-				if (opened?.has(key) || dict.baseline.size + count > dict.maxEntries) return;
+				if (opened?.has(key) || (displaced === undefined && dict.baseline.size + count > dict.maxEntries)) return;
 				(opened ??= new Set()).add(key);
 			}
 			if (!order) {
@@ -1841,6 +1849,7 @@ function readKnownBatch(r, dict, count) {
 	}
 	if (!readStreams(new BitReader(r._buf, r.pos), rows, updates)) return null;
 	if (assigned) commitStagedKeys(dict, assigned);
+	if (displaced !== undefined && dict.slots.has(displaced)) clearKeyState(dict, displaced);
 	if (stagedFields) commitStagedKeys(dict.fields, stagedFields);
 	for (let i = 0; i < count; i++) {
 		const { key, data } = updates[i];

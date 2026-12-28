@@ -225,7 +225,7 @@ describe('batched update frame (OP_UPDATE_BATCH)', () => {
 
 			function remove(kind) {
 				let stamp = 0;
-				const limit = kind === 'eviction' || kind === 'general' ? 3 : undefined;
+				const limit = ['eviction', 'general', 'replacement'].includes(kind) ? 3 : undefined;
 				const encoder = new SmoothEncodeDict(() => ++stamp, limit);
 				const dict = new SmoothDecodeDict(limit);
 				const frame = updates => encodeSmooth('update-batch', { updates }, encoder);
@@ -237,10 +237,13 @@ describe('batched update frame (OP_UPDATE_BATCH)', () => {
 				}
 				const streams = dict.slots.get('a');
 				const fields = new WeakRef(dict.lastNum.get('a'));
-				const updates = [{ key: 'a', remove: true }, point('b', 4)];
+				const x = dict.slots.get('b').get('x');
+				let updates = [{ key: 'a', remove: true }, point('b', 4)];
 				if (kind === 'new field') updates[1].data.brandNew = 1;
-				// Reassign c's ID in a full dictionary to force the general decoder.
-				if (kind === 'general') updates.push(point('d', 4));
+				// Reassign an ID before the final row to exercise the general reader.
+				if (kind === 'general') updates = [{ key: 'a', remove: true }, point('d', 4), point('c', 4)];
+				// A replacement at the end can keep both earlier streams.
+				if (kind === 'replacement') updates = ['b', 'c', 'd'].map(key => point(key, 4));
 				const single = kind === 'single' || kind === 'eviction';
 				const data = single ? { key: kind === 'eviction' ? 'd' : 'a' } : { updates };
 				const bytes = single ? encodeSmooth('remove', data, encoder) : frame(updates);
@@ -248,18 +251,25 @@ describe('batched update frame (OP_UPDATE_BATCH)', () => {
 				assert.equal(decodeSmooth(Uint8Array.of(...bytes, 0), dict), null);
 				assert.equal(dict.slots.get('a'), streams);
 				assert.equal(dict.lastNum.get('a'), fields.deref());
-				if (kind === 'general') assert.equal(dict.byId.get(2), 'c');
+				assert.equal(dict.slots.get('b').get('x'), x);
+				if (limit) assert.deepEqual([...dict.byId.values()], ['a', 'b', 'c']);
 				assert.deepEqual(decodeSmooth(bytes, dict).data, data);
 				if (kind === 'general') {
-					assert.equal(dict.byId.get(2), 'd');
-					assert.equal(dict.slots.has('c'), false);
+					assert.equal(dict.byId.get(1), 'd');
+					assert.equal(dict.slots.has('b'), false);
+				}
+				if (kind === 'replacement') {
+					assert.equal(dict.byId.get(0), 'd');
+					assert.equal(dict.slots.get('b').get('x'), x);
+					const next = ['b', 'c', 'd'].map(key => point(key, 5));
+					assert.deepEqual(decodeSmooth(frame(next), dict).data.updates, next);
 				}
 				assert.equal(dict.lastNum.has('a'), false);
 				assert.equal(dict.slots.has('a'), false);
 				return { kind, streams, fields };
 			}
 
-			const held = ['group', 'new field', 'general', 'single', 'eviction'].map(remove);
+			const held = ['group', 'new field', 'general', 'single', 'eviction', 'replacement'].map(remove);
 			await new Promise(setImmediate);
 			global.gc();
 			assert.deepEqual(held.filter(row => row.fields.deref()).map(row => row.kind), []);

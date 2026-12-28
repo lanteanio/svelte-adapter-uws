@@ -1789,8 +1789,10 @@ already uses the same field name.
 The decoder reuses the field order when a known entity sends the same
 fields in the same row of consecutive groups. A removal in a group or a
 standalone frame clears the cached order only after the full frame passes
-these checks. Reassigning the entity's ID also clears the order. When the
-entity returns, its first update supplies a fresh set of fields.
+these checks. Reassigning the entity's ID also clears the order. When a
+new entity takes an unused entity's ID at the end of a full group, the
+client can keep the earlier streams in place. If the displaced entity
+returns, its first update supplies a fresh set of fields.
 
 CellSnap decodes each record independently. For repeated layouts with
 16 to 96 fields, the decoder can reuse a blank object template. It checks
