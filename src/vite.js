@@ -267,22 +267,33 @@ function watchLegacySsrUrls(server, state) {
 	// Vite 5 normally forwards each lookup through two async methods, even
 	// when the SSR graph already holds the exact URL. Return the graph node,
 	// never its namespace: Vite still checks for invalidation after its await.
-	const ensure = graph.ensureEntryFromUrl;
-	const resolveEntry = graph._ensureEntryFromUrl;
-	const lookup = graph._getUnresolvedUrlToModule;
+	// A plugin can replace a method on Vite's existing prototype before
+	// setup. Check once that the class itself still declares all three
+	// methods. If their source is unavailable, leave resolution to Vite.
+	const prototype = Object.getPrototypeOf(graph);
+	const ctor = prototype && Object.getOwnPropertyDescriptor(prototype, 'constructor')?.value;
+	const source = typeof ctor === 'function' && Function.prototype.toString.call(ctor);
+	function method(name) {
+		const fn = source && Object.getOwnPropertyDescriptor(prototype, name)?.value;
+		if (typeof fn === 'function' && fn.name === name && source.includes(Function.prototype.toString.call(fn))) return fn;
+	}
+	const ensure = method('ensureEntryFromUrl');
+	const resolveEntry = method('_ensureEntryFromUrl');
+	const lookup = method('_getUnresolvedUrlToModule');
 	function ensureEntryFromUrl(url, ssr, ...args) {
-		if (ssr && typeof url === 'string' && !/[?&=]/.test(url) &&
+		// A later plugin can also change the prototype after setup.
+		const current = Reflect.get(Object.getPrototypeOf(this), 'ensureEntryFromUrl', this);
+		if (current === ensure && ssr && typeof url === 'string' && !/[?&=]/.test(url) &&
 			this._ensureEntryFromUrl === resolveEntry && this._getUnresolvedUrlToModule === lookup) {
 			const entry = this._ssrUnresolvedUrlToModuleMap?.get(url);
 			if (entry) return Promise.resolve(entry);
 		}
-		return ensure.call(this, url, ssr, ...args);
+		return current.call(this, url, ssr, ...args);
 	}
 	// Vite 5's ModuleGraph is a base class. A plugin subclass can redirect
 	// even a warm URL through an inherited method at any of the three steps.
-	const prototype = Object.getPrototypeOf(graph);
-	if (prototype && Object.getPrototypeOf(prototype) === Object.prototype &&
-		typeof ensure === 'function' && !Object.hasOwn(graph, 'ensureEntryFromUrl') &&
+	if (ensure && resolveEntry && lookup && Object.getPrototypeOf(prototype) === Object.prototype &&
+		!Object.hasOwn(graph, 'ensureEntryFromUrl') &&
 		!Object.hasOwn(graph, '_ensureEntryFromUrl') && !Object.hasOwn(graph, '_getUnresolvedUrlToModule') &&
 		typeof graph._ssrUnresolvedUrlToModuleMap?.get === 'function') {
 		// A later plugin can copy this graph's fields into a subclass. Keep

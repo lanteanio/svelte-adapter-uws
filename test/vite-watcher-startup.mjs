@@ -413,6 +413,52 @@ for (const mode of modes) describe('startup file reconciliation in ' + mode, { t
 		});
 	}
 
+	if (vite5) for (const method of ['ensureEntryFromUrl', '_ensureEntryFromUrl', '_getUnresolvedUrlToModule']) {
+		for (const when of ['before', 'after']) it('keeps the ' + method + ' prototype redirect installed ' + when + ' adapter setup', async () => {
+			const url = '/src/shared.js';
+			const other = '/src/unrelated.js';
+			let redirect = false;
+			let calls = 0;
+			let restore;
+			const plugin = {
+				name: 'redirect-graph-prototype', enforce: 'pre',
+				configureServer(server) {
+					const graph = server.moduleGraph;
+					function install() {
+						const prototype = Object.getPrototypeOf(graph);
+						const original = prototype[method];
+						prototype[method] = function (id, ssr, ...args) {
+							if (this === graph && redirect && ssr && id === url) {
+								calls++;
+								id = other;
+							}
+							return original.call(this, id, ssr, ...args);
+						};
+						restore = () => { prototype[method] = original; };
+					}
+					if (when === 'after') return install;
+					install();
+				}
+			};
+			let f;
+			try {
+				f = await fixture({ mode, startup: 'unchanged', dropBackend: false,
+					sharedPlugin: [plugin, uws({ allowedOrigins: '*' })] });
+				const shared = await f.server.ssrLoadModule(url);
+				const unrelated = await f.server.ssrLoadModule(other);
+				assert.notEqual(unrelated, shared);
+				redirect = true;
+				assert.equal(await f.server.ssrLoadModule(url), unrelated);
+				assert.equal(calls, 1);
+				redirect = false;
+				assert.equal(await f.server.ssrLoadModule(url), shared);
+			} finally {
+				restore?.();
+				await f?.close();
+			}
+		});
+	}
+
 	if (vite5) it('respects a resolver installed after a Vite 5 module has loaded', async () => {
 		const f = await fixture({ mode, startup: 'unchanged', dropBackend: false });
 		const graph = f.server.moduleGraph;
@@ -420,6 +466,8 @@ for (const mode of modes) describe('startup file reconciliation in ' + mode, { t
 		const other = '/src/unrelated.js';
 		const load = () => f.server.ssrLoadModule(url);
 		try {
+			// A stock graph still gets the fast lookup until the server closes.
+			assert.equal(Object.hasOwn(graph, 'ensureEntryFromUrl'), true);
 			const shared = await load();
 			const unrelated = await f.server.ssrLoadModule(other);
 			assert.notEqual(unrelated, shared);
