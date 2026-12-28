@@ -3,9 +3,69 @@
 // gone by then stays out.
 
 import { afterEach, describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { createPresence } from '../src/plugins/presence/server.js';
+import { createScheduler, createSeededRng } from '../src/runtime/sim-core.js';
+import { resetRuntimeEnv, setRuntimeEnv } from '../src/runtime/runtime.js';
 import * as handler from './fixture/src/hooks.ws.presence.js';
 import { hasUWS, connectRealClient, startRealRuntime } from './helpers/real-runtime.js';
 import { bootViteDev } from './helpers/vite-dev.js';
+
+it.skipIf(!hasUWS).each([
+	[100, 'default', {}],
+	[10_000, 'default', {}],
+	[10_000, '`{ cooldownMs: 0 }`', { snapshotRateLimit: { cooldownMs: 0 } }],
+	[10_000, '`false`', { snapshotRateLimit: false }]
+])('matches the documented burst of %i presence joins with %s pacing', async (size, label, options) => {
+	const { createTestServer } = await import('../src/testing.js');
+	const opened = Promise.withResolvers();
+	const server = await createTestServer({
+		handler: { open(ws) { opened.resolve(ws); } },
+		maxBackpressure: 16 * 1024 * 1024
+	});
+	let client, presence;
+	try {
+		client = await connectRealClient(server.wsUrl);
+		const ws = await opened.promise;
+		// Make every request at the same instant even on a busy machine.
+		const clock = createScheduler({ startEpoch: 0 });
+		setRuntimeEnv(clock.buildEnv(createSeededRng(7)));
+		presence = createPresence({ ...options, ...(size === 100 ? {} : { maxTopicsPerConnection: size }), select: () => ({ id: 'a' }) });
+		const topics = Array.from({ length: size }, (_, i) => 'room-' + i);
+		const joined = () => topics.reduce((sum, topic) => sum + presence.count(topic), 0);
+		const subscribe = topic => presence.hooks.subscribe(ws, topic, { platform: server.platform });
+		for (const topic of topics) {
+			server.platform.subscribe(ws, topic);
+			subscribe(topic);
+		}
+		const immediate = joined();
+		await clock.advanceTo(249);
+		expect(joined()).toBe(immediate);
+		await clock.advanceTo(250);
+		const admitted = joined();
+		await clock.advanceTo(5000);
+		expect(joined()).toBe(admitted);
+		const row = [size, label, immediate, admitted - immediate, size - admitted];
+		const guide = readFileSync(new URL('../docs/plugins.md', import.meta.url), 'utf8');
+		const table = guide.split('#### Repeated joins')[1].split('####')[0].split(/\r?\n/)
+			.filter(line => line.startsWith('|')).map(line => line.slice(1, -1).split('|').map(cell => cell.trim()));
+		expect(table).toContainEqual(row.map(value => value.toLocaleString('en-US')));
+		if (admitted < size) {
+			const last = topics.at(-1);
+			expect(ws.isSubscribed(last)).toBe(true);
+			expect(ws.isSubscribed('__presence:' + last)).toBe(false);
+			subscribe(last);
+			expect(presence.count(last)).toBe(1);
+			expect(joined()).toBe(admitted + 1);
+		}
+		expect(clock.uncaught).toEqual([]);
+	} finally {
+		presence?.clear();
+		resetRuntimeEnv();
+		client?.close();
+		await server.close();
+	}
+}, 30_000);
 
 const surfaces = {
 	testing: async () => {

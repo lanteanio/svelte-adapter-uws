@@ -916,6 +916,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the untyped 0.7 release on SvelteKit.
 - Documentation examples that use namespace imports now fail the code check if
   a member appears only in comments, in types or in another module.
+- The [presence guide](./docs/plugins.md#repeated-joins) and option reference now
+  explain which joins wait or drop when a page requests more than 4,096 rooms
+  at once. The default 100 rooms still fit in one burst.
 - The Vite lifecycle check now verifies that each live socket runs its own
   unsubscribe hook and that a delayed close hook cannot remove a topic again.
 - The cursor handle tests close their last shared connection so its

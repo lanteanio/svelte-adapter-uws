@@ -109,7 +109,7 @@ it('forgets a waiting join when server code takes the topic away without the uns
 	expect([presence.count('room'), rosters(ws)]).toEqual([0, 1]);
 });
 
-it('joins every topic that a connection may hold at once, whatever the burst', () => {
+it('raises a one-token burst to cover 300 allowed topics', () => {
 	const { presence, enter } = setup({ maxTopicsPerConnection: 300, snapshotRateLimit: { burst: 1 } });
 	const ws = mockWs({ id: 'a' });
 	for (let i = 0; i < 300; i++) enter(ws, 'room-' + i);

@@ -623,7 +623,7 @@ export const { subscribe, unsubscribe, message, close } = presence.hooks;
 
 With this `upgrade` hook, grant each regular topic with `platform.subscribe(ws, topic)` or use an application hook as below. The presence hook alone does not authorize ordinary client joins. See [wire-subscribe authorization](./hooks.md#wire-subscribe-authorization).
 
-For authorized joins, `subscribe` calls `join()` for regular topics (a second join of a topic can [wait a moment](#repeated-joins)) and sends the current presence snapshot for `__presence:*` topics, `message` answers the client's reconnect/late-join snapshot request (so a reconnecting client re-binds its roster instead of waiting for the next diff), `close` calls `leave()`. Wire `message` in - omitting it leaves board-scoped presence stale across reconnects. If you need custom logic (auth gating, topic filtering), wrap the hook:
+For authorized joins, `subscribe` requests a [paced presence join](#repeated-joins) for regular topics and sends the current presence snapshot for `__presence:*` topics, `message` answers the client's reconnect/late-join snapshot request (so a reconnecting client re-binds its roster instead of waiting for the next diff), `close` calls `leave()`. Wire `message` in - omitting it leaves board-scoped presence stale across reconnects. If you need custom logic (auth gating, topic filtering), wrap the hook:
 
 ```js
 export function subscribe(ws, topic, ctx) {
@@ -640,7 +640,7 @@ Return the plugin hook's result. When system topics are wire-subscribable (`allo
 
 Presence and cursor snapshots use `platform.checkSubscribe(ws, topic, { requireGrant: true })`. The socket must hold the base topic when the connection needs [server grants](./hooks.md#wire-subscribe-authorization), a prefix gate matches, or the app exports a subscription hook without the observer-check opt-in. The bundled stores retry their snapshots when the base subscribe is acknowledged, including after reconnect. Grant server-managed topics with `platform.subscribe` before requesting their snapshots. A connection that `presence.join` or `cursors.attach` has put in the room needs no more than that: its page may mount the stores before or after the call. It gets the list for as long as it is in the room, and nothing once it has been taken out. A plugin of your own that subscribes connections to `__name:{topic}` with `trackedSubscribe` gets the same with `{ requireGrant: true, tap: '__name:' + topic }`. The call sets `tapOnly` on that object when the channel alone was the reason. Do not keep the connection on the channel any longer then. The hook can deny a held topic, and the adapter checks membership again after an asynchronous decision.
 
-Both `createPresence` and `createCursor` accept `snapshotRateLimit`. Each plugin allows an initial burst of 240 client snapshot requests per socket, refills 40 per second and waits at least 250 ms after a snapshot before it sends the next one for the same topic. A refused request, such as one that arrives before its topic is granted, spends from the burst but starts no wait. A wire subscribe to a tap counts as a snapshot request too, and one that has to wait also holds back the answers for the other topics of its `subscribe-batch`. A reconnect to 100 rooms can load them all at once. A store mounted on an open socket sends up to two requests, so the burst covers at least 120 such stores at a time, and the rest load at the refill rate. If a store remounts during the cooldown, repeated requests share one pending refresh with the latest state. The last cursor move that a client sends for a topic while its request waits counts once it is let in. Each socket can queue twice the burst in distinct topics, with a minimum of 512 and a maximum of 4096. Further topics are dropped while the queue is full. Unsubscribing the topic or its tap drops its waiting request at once and leaves the others their turn.
+Both `createPresence` and `createCursor` accept `snapshotRateLimit`. Each plugin allows an initial burst of 240 client snapshot requests per socket, refills 40 per second and waits at least 250 ms after a snapshot before it sends the next one for the same topic. A refused request, such as one that arrives before its topic is granted, spends from the burst but starts no wait. A wire subscribe to a tap counts as a snapshot request too, and one that has to wait also holds back the answers for the other topics of its `subscribe-batch`. A reconnect to 100 rooms can load them all at once. A store mounted on an open socket sends up to two requests, so the burst covers at least 120 such stores at a time, and queued requests load at the refill rate. If a store remounts during the cooldown, repeated requests share one pending refresh with the latest state. The last cursor move that a client sends for a topic while its request waits counts once it is let in. Each socket can queue twice the burst in distinct topics, with a minimum of 512 and a maximum of 4096. Further topics are dropped while the queue is full. Unsubscribing the topic or its tap drops its waiting request at once and leaves the others their turn.
 
 Pass `snapshotRateLimit: { cooldownMs: 250, burst: 240, refillPerSec: 40 }` to adjust any of the defaults. A zero cooldown leaves the socket budget in place. Set `snapshotRateLimit: false` to disable both limits. Requests through `hooks.message` and wire subscribes to a tap are paced. Direct server calls to `presence.sync()` and `cursor.snapshot()` remain immediate, so do not answer a client's snapshot frame with them.
 
@@ -662,7 +662,41 @@ Calling `flushDiffs()` yourself publishes pending changes in the caller's contex
 
 #### Repeated joins
 
-Every join sends the whole roster to the client and tells every member, so `snapshotRateLimit` also paces the joins of `presence.hooks.subscribe`. They have a budget of their own with the same settings, and its burst is at least `maxTopicsPerConnection` (100), so a page or a reconnect joins all its topics at once. A client that leaves a topic and joins it again within 250 ms joins when that time is over: its subscription works at once, but the roster arrives and other members see it up to 250 ms later. Fields that `presenceUpdate` or `presence.update` sets in that time appear with the join, as many as one update may hold (`maxFieldsBytes`). When it leaves before that, nobody hears of the second join. A direct `presence.join()` is not paced, so a `subscribe` hook of your own should refuse the topics it does not know and then call `presence.hooks.subscribe(ws, topic, ctx)`.
+Each join sends the roster to the client and announces the member to the room.
+`presence.hooks.subscribe` therefore paces joins separately from snapshot requests.
+It uses the same `snapshotRateLimit` settings but raises the join token budget to
+at least `maxTopicsPerConnection` (default 100). A new page or reconnect can
+join all 100 rooms at once with the defaults.
+
+With a nonzero cooldown, each socket can start at most 4,096 distinct joins
+before the first cooldown expires, even with more tokens. The queue holds
+twice the join burst in distinct topics, with a minimum of 512 and a maximum
+of 4,096. When the queue is full, the plugin drops further joins that need
+to wait. The base subscription still works, but the client stays out of
+that roster until a new join succeeds.
+
+For example, suppose a fresh socket requests as many distinct topics as
+`maxTopicsPerConnection` allows at the same instant. With 10,000 topics and
+the default pacing, the queued joins run after 250 ms. The plugin does
+not retry the 1,808 dropped joins.
+
+| Topics requested | `snapshotRateLimit` | Joined at once | Queued | Dropped |
+| ---: | --- | ---: | ---: | ---: |
+| 100 | default | 100 | 0 | 0 |
+| 10,000 | default | 4,096 | 4,096 | 1,808 |
+| 10,000 | `{ cooldownMs: 0 }` | 10,000 | 0 | 0 |
+| 10,000 | `false` | 10,000 | 0 | 0 |
+
+A zero cooldown keeps the token budget. `snapshotRateLimit: false` disables
+pacing for both snapshots and joins. Neither changes the membership limit.
+
+By default, leaving and rejoining a room within 250 ms of the last join makes
+the new join wait at least for the rest of that cooldown. Fields set by
+`presenceUpdate` or `presence.update` while it waits appear with the join, up
+to one update's limit (`maxFieldsBytes`). Leaving before then cancels the join.
+A direct `presence.join()` bypasses pacing. In a custom `subscribe` hook,
+refuse unknown topics and call `presence.hooks.subscribe(ws, topic, ctx)`
+for the rest.
 
 #### Binary wire mode
 

@@ -6,9 +6,12 @@ export interface PresenceOptions<UserData = unknown, Selected extends Record<str
 	 * 240 requests, refilling at 40 per second, with a 250 ms cooldown per
 	 * topic. Repeated requests share one pending refresh. Set false to disable.
 	 *
-	 * Joins through `hooks.subscribe` have a second bucket with the same settings,
-	 * whose burst is at least `maxTopicsPerConnection`. A client that leaves a
-	 * topic and joins it again within the cooldown joins when the cooldown ends.
+	 * Joins through `hooks.subscribe` use a separate bucket with at least
+	 * `maxTopicsPerConnection` tokens when full. A nonzero cooldown limits
+	 * immediate joins to 4,096 distinct topics per socket. Up to 4,096 more
+	 * can wait. The plugin drops further joins that need to wait without
+	 * cancelling the base subscriptions. Set false to disable pacing for both
+	 * joins and snapshots. The membership limit still applies.
 	 */
 	snapshotRateLimit?: boolean | { cooldownMs?: number; burst?: number; refillPerSec?: number };
 
@@ -436,8 +439,8 @@ export interface PresenceTracker<Selected extends Record<string, any> = Record<s
 	/**
 	 * Ready-made WebSocket hooks for zero-config presence.
 	 *
-	 * `subscribe` handles both regular topics (calls `join`, later when the client
-	 * joined the topic within the cooldown of `snapshotRateLimit`) and `__presence:*`
+	 * `subscribe` handles both regular topics (requests a presence join
+	 * subject to the pacing and queue limits of `snapshotRateLimit`) and `__presence:*`
 	 * topics (installs the same observer tap as `sync` and sends the current
 	 * snapshot, under `snapshotRateLimit`). For a `__presence:*` topic it resolves to
 	 * `null` once the tap is installed, `'INVALID_TOPIC'` for a name that cannot

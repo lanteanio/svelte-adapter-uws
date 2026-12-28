@@ -513,8 +513,8 @@ export function createPresence(options = {}) {
 		throw new Error('presence: maxTopicsPerConnection must be a positive integer');
 	}
 	// Joins of the subscribe hook have a budget of their own, so a page that joins
-	// its rooms still gets the snapshots of its stores. It holds every room that a
-	// connection may join, so a reconnect never waits.
+	// its rooms still gets the snapshots of its stores. The bucket has a token
+	// for every allowed room, but the cooldown and queue each track at most 4,096.
 	const joins = createSnapshotRateLimit('presence', options.snapshotRateLimit, JOIN_REQUEST, maxTopicsPerConnection);
 
 	// update() ingress bounds. The per-frame byte cap mirrors the cursor
