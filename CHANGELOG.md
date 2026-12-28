@@ -684,8 +684,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on `createSmoothChannel` puts them into a frame callback of your own.
 - The Smooth client takes the entries of a batch without building an event for
   each. A cell batch of 32 entities takes 30% less time and a third less memory.
-- When an entity leaves a Smooth group, the client releases its cached
-  field list along with its position history.
+- The Smooth client releases an entity's cached field list on removal
+  or dictionary eviction, even if the old streams are still in use.
 - The Smooth client can use the fast group decoder even when an entity
   enters, leaves, returns or sends a plain position. When the same
   entities update the same fields, it reuses their field lists.

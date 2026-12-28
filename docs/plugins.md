@@ -1783,9 +1783,10 @@ alongside field changes. The client applies the group only after reading
 the complete frame. A truncated value, a nonfinite coordinate, extra bytes
 or nonzero padding leave the previous state and field dictionaries unchanged.
 The decoder reuses the field order when a known entity sends the same
-fields in the same row of consecutive groups. A removal clears the cached
-order only after the group passes these checks. When the entity returns,
-its first update supplies a fresh set of fields.
+fields in the same row of consecutive groups. A removal in a group or a
+standalone frame clears the cached order only after the full frame passes
+these checks. Reassigning the entity's ID also clears the order. When the
+entity returns, its first update supplies a fresh set of fields.
 
 CellSnap decodes each record independently. For repeated layouts with
 16 to 96 fields, the decoder can reuse a blank object template. It checks

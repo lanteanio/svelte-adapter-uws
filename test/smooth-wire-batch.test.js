@@ -174,33 +174,41 @@ describe('batched update frame (OP_UPDATE_BATCH)', () => {
 			import assert from 'node:assert/strict';
 			import { encodeSmooth, decodeSmooth, SmoothEncodeDict, SmoothDecodeDict } from ${JSON.stringify(codec)};
 
-			function remove() {
+			function remove(kind) {
 				let stamp = 0;
-				const encoder = new SmoothEncodeDict(() => ++stamp);
-				const dict = new SmoothDecodeDict();
+				const limit = kind === 'eviction' ? 3 : undefined;
+				const encoder = new SmoothEncodeDict(() => ++stamp, limit);
+				const dict = new SmoothDecodeDict(limit);
 				const frame = updates => encodeSmooth('update-batch', { updates }, encoder);
 				const point = (key, n) => ({ key, data: { x: n, y: n + 1, hp: 100 } });
 				for (let i = 0; i < 4; i++) {
 					const updates = [point('a', i), point('b', i)];
+					if (kind === 'eviction') updates.push(point('c', i));
 					assert.deepEqual(decodeSmooth(frame(updates), dict).data.updates, updates);
 				}
 				const streams = dict.slots.get('a');
 				const fields = new WeakRef(dict.lastNum.get('a'));
 				const updates = [{ key: 'a', remove: true }, point('b', 4)];
-				const bytes = frame(updates);
+				// A new field makes this whole group use the general decoder.
+				if (kind === 'general') updates[1].data.brandNew = 1;
+				const single = kind === 'single' || kind === 'eviction';
+				const data = single ? { key: kind === 'eviction' ? 'd' : 'a' } : { updates };
+				const bytes = single ? encodeSmooth('remove', data, encoder) : frame(updates);
 				assert.equal(decodeSmooth(bytes.subarray(0, -1), dict), null);
+				assert.equal(decodeSmooth(Uint8Array.of(...bytes, 0), dict), null);
+				assert.equal(dict.slots.get('a'), streams);
 				assert.equal(dict.lastNum.get('a'), fields.deref());
-				assert.deepEqual(decodeSmooth(bytes, dict).data.updates, updates);
+				assert.deepEqual(decodeSmooth(bytes, dict).data, data);
 				assert.equal(dict.lastNum.has('a'), false);
 				assert.equal(dict.slots.has('a'), false);
-				return { streams, fields };
+				return { kind, streams, fields };
 			}
 
-			const { streams, fields } = remove();
+			const held = ['group', 'general', 'single', 'eviction'].map(remove);
 			await new Promise(setImmediate);
 			global.gc();
-			assert.equal(fields.deref(), undefined);
-			assert.ok(streams.has('x'));
+			assert.deepEqual(held.filter(row => row.fields.deref()).map(row => row.kind), []);
+			for (const { streams } of held) assert.ok(streams.has('x'));
 		`;
 		execFileSync(process.execPath, ['--expose-gc', '--input-type=module', '--eval', script], { windowsHide: true });
 	});

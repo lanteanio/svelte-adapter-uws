@@ -454,9 +454,7 @@ export class SmoothDecodeDict extends KeyDecodeDict {
 		this.ack = { maxEntries: 1, fields: this.fields, baseline: new Map(), slots: new Map(), lastNum: new Map() };
 		this.onEvict = (evictedKey) => {
 			knownRows.delete(this);
-			this.baseline.delete(evictedKey);
-			this.slots.delete(evictedKey);
-			this.lastNum.delete(evictedKey);
+			clearKeyState(this, evictedKey);
 		};
 	}
 
@@ -1537,11 +1535,15 @@ class StagedMap {
 		if (this.has(key)) this.size--;
 		this.changes.set(key, undefined);
 	}
-	commit() {
+	commit(orders) {
 		for (const [k, value] of this.changes) {
-			if (value === undefined) this.base.delete(k);
-			else if (value instanceof StagedMap) value.commit();
-			else this.base.set(k, value);
+			if (value instanceof StagedMap) value.commit();
+			else {
+				// A removal or replacement has no nested commit to clear the old order.
+				if (orders) orders.delete(this.base.get(k));
+				if (value === undefined) this.base.delete(k);
+				else this.base.set(k, value);
+			}
 		}
 		numericOrders.delete(this.base);
 	}
@@ -1562,7 +1564,7 @@ function stageDict(dict) {
 function commitStage(staged) {
 	staged.baseline.commit();
 	staged.lastNum.commit();
-	staged.slots.commit();
+	staged.slots.commit(numericOrders);
 }
 
 /**
@@ -1838,11 +1840,7 @@ function readKnownBatch(r, dict, count) {
 		const { key, data } = updates[i];
 		const { head, streams } = rows[i];
 		if (!streams) {
-			if (updates[i].remove) {
-				// Release the field list immediately, even if the old stream map survives.
-				numericOrders.delete(dict.slots.get(key));
-				clearKeyState(dict, key);
-			}
+			if (updates[i].remove) clearKeyState(dict, key);
 			continue;
 		}
 		if (head) {
@@ -1905,6 +1903,8 @@ function createStagedKeys(stageEviction) {
 }
 
 function clearKeyState(dict, key) {
+	// A staged group must wait for validation before releasing the cached order.
+	if (dict.slots instanceof Map) numericOrders.delete(dict.slots.get(key));
 	dict.baseline.delete(key);
 	dict.slots.delete(key);
 	dict.lastNum.delete(key);
