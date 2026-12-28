@@ -1821,9 +1821,6 @@ function readKnownBatch(r, dict, count) {
 			// A later head in this group can reference a name assigned here.
 			head = readDeltaHead(r, dict, stagedFields);
 			stagedFields = head.stagedFields;
-			// Even a known name can open a stream on this entity. Keep the
-			// changed list out of the cache until the full group is valid.
-			if (!opened?.has(key)) order = { list: [] };
 		}
 		const fields = head ? head.numFields : dict.lastNum.get(key);
 		if (!head && !fields?.length) return null;
@@ -1839,7 +1836,13 @@ function readKnownBatch(r, dict, count) {
 					// A full entity gets room when a later row reassigns its id.
 					if (streams.size >= dict.fields.maxEntries) return;
 					// Duplicate fields use the same provisional stream.
-					if (!(streams instanceof StagedMap) && !opened?.has(key)) streams = new StagedMap(streams);
+					if (!(streams instanceof StagedMap) && !opened?.has(key)) {
+						streams = new StagedMap(streams);
+						// Only the first new stream needs to detach this list. The
+						// cached order must not retain it if the group is rejected.
+						order.list = [];
+						order = { list };
+					}
 					streams.set(field, stream = createStreamSlot());
 				}
 				list[j] = stream;

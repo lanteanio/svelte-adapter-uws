@@ -168,6 +168,26 @@ describe('batched update frame (OP_UPDATE_BATCH)', () => {
 		expect(decodeSmooth(valid, dec).data.updates).toEqual(last);
 	});
 
+	it('reuses the stream order after an existing field starts changing again', () => {
+		const encoder = new SmoothEncodeDict(fixedTime(1000));
+		const dict = new SmoothDecodeDict();
+		const read = (n, hp) => {
+			const updates = ['a', 'b'].map(key => ({ key, data: { x: n, y: n * 2, hp } }));
+			const bytes = encodeSmooth('update-batch', { updates }, encoder);
+			expect(decodeSmooth(bytes, dict).data.updates).toEqual(updates);
+			return bytes[3]; // After opcode, zero time delta and count.
+		};
+		for (let n = 1; n <= 3; n++) read(n, 100);
+		const streams = dict.slots.get('a');
+		let reads = 0;
+		Object.defineProperty(streams, 'get', { get() { reads++; return Map.prototype.get; } });
+		expect(read(4, 99)).toBe(OP_STATE_DELTA);
+		expect(reads).toBeGreaterThan(0);
+		reads = 0;
+		expect(read(5, 98)).toBe(OP_STATE_DELTA_SAME);
+		expect(reads).toBe(0);
+	});
+
 	it.each([false, true])('reuses live streams and releases rejected ones (known field name = %s)', (known) => {
 		const codec = new URL('../src/plugins/smooth/codec.js', import.meta.url).href;
 		const script = `

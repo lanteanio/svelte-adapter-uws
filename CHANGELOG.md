@@ -690,7 +690,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Smooth client can use the fast group decoder even when an entity
   enters, leaves, returns, sends a plain position or introduces a field.
   Later entries can use the new field name in the same pass. When the
-  same entities update the same fields, it reuses their field lists.
+  same entities update the same fields, it reuses their field lists,
+  even on the first repeat after an existing field resumes changing.
 - Several new entities in a Smooth group can reuse IDs from a full
   dictionary without making the client read the earlier entries again.
 - An installed `setOperationalEventSink` now receives startup, readiness,

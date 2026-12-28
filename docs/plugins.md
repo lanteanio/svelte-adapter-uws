@@ -1787,11 +1787,13 @@ leave the previous state and field dictionaries unchanged. The decoder
 discards new streams from a rejected group even when another entity
 already uses the same field name.
 The decoder reuses the field order when a known entity sends the same
-fields in the same row of consecutive groups. A removal in a group or a
-standalone frame clears the cached order only after the full frame passes
-these checks. Reassigning the entity's ID also clears the order. Several
-new entities can take the IDs of entities absent from the group. The
-client keeps the other streams in place even if more rows follow.
+fields in the same row of consecutive groups. When a field starts changing
+again, the decoder can reuse the new order on the very next update.
+A removal in a group or a standalone frame clears the cached order only
+after the full frame passes these checks. Reassigning the entity's ID
+also clears the order. Several new entities can take the IDs of entities
+absent from the group. The client can keep the other streams in place
+even if more rows follow.
 If a later row refers to a reassigned ID, the decoder resolves it against
 the new assignment. If a displaced entity returns, its first update
 supplies a fresh set of fields.
