@@ -864,6 +864,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The waiting-room browser tests build their own copies of both servers.
+  Rebuilding the same fixtures with Vitest no longer removes their entry
+  files. The browser launchers also handle a literal `#` in a directory name.
 - The second and every later renewal of a certificate while the server runs no longer crashes
   it. HTTP connections opened since the first renewal used memory that uWebSockets.js frees
   with the old certificate. The server now closes them first, and waits up to 10 seconds

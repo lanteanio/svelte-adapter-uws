@@ -1,3 +1,4 @@
+import { dirname } from 'node:path';
 import adapter from 'svelte-adapter-uws';
 import { FIXTURE_VARIANTS, fixtureKitOutDir } from './variants.js';
 
@@ -21,15 +22,16 @@ if (!variant) {
 // and produces no runnable `build-consolidated/index.js` - which is exactly the
 // failure a current `sv` user hits, and exactly what the canary must catch.
 const isConsolidated = variant.configStyle === 'consolidated';
+const browserOut = process.env.FIXTURE_TEST_BUILD === 'browser' ? process.env.FIXTURE_BROWSER_OUT : undefined;
 
 export default {
 	kit: isConsolidated ? {} : {
-		outDir: fixtureKitOutDir(name),
+		outDir: browserOut ? `${dirname(browserOut)}/kit-${name}` : fixtureKitOutDir(name),
 		paths: { base: variant.base ?? '' },
 		alias: variant.kitAlias,
 		...(variant.vitePlugin === false ? { files: { hooks: { server: 'src/hooks.prerender' } } } : {}),
 		adapter: adapter({
-			out: variant.out,
+			out: browserOut || variant.out,
 			healthCheckPath: variant.healthCheckPath,
 			readinessCheckPath: variant.readinessCheckPath,
 			envPrefix: variant.envPrefix,

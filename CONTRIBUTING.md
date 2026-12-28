@@ -315,6 +315,11 @@ Notes on the slow parts:
   you test on a desktop with media, because it cannot be muted from outside.
 - The e2e setup starts the development and production servers even when
   you select a single project. Install the native uWS addon for the built server.
+- Run `npm run test:e2e -- --project waiting` for the waiting-room pages.
+  The two variants build under a temporary `test/fixture/build-browser-*`
+  directory so rebuilding the same variants with Vitest cannot replace
+  their servers. Their folder names contain a space and a literal `#` to
+  exercise file URL handling on Linux and Windows.
 
 ## What to run before you propose a change
 

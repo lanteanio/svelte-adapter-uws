@@ -1,10 +1,5 @@
 // Starts the production server.
 // Exits cleanly when stdin closes, ensuring V8 coverage is flushed.
-import { fileURLToPath } from 'node:url';
-import path from 'node:path';
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const fixtureDir = path.resolve(__dirname, '../fixture');
 
 // Set port via env (the built server reads PORT). Port arrives as
 // argv[2] from global-setup; fallback to E2E_PROD_PORT so this script
@@ -18,7 +13,7 @@ process.env.PORT = port;
 process.env.HOST = '127.0.0.1';
 
 // Import the built server (starts listening on import)
-await import('file:///' + path.join(fixtureDir, 'build', 'index.js').replace(/\\/g, '/'));
+await import('../fixture/build/index.js');
 
 process.stdin.resume();
 process.stdin.on('end', () => {

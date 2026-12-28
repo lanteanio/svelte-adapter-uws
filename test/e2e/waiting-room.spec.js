@@ -21,6 +21,7 @@
 import { test, expect } from '@playwright/test';
 import { buildFixture } from './build-fixture.js';
 import { spawn } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:net';
 import path from 'node:path';
@@ -110,6 +111,7 @@ async function expectPanelFits(page, viewport) {
 	expect(overflow, 'no horizontal overflow').toBeLessThanOrEqual(0);
 }
 
+let builds;
 let roomPort;
 let roomServer;
 let roomHolders = [];
@@ -120,13 +122,16 @@ let offHolders = [];
 test.beforeAll(async () => {
 	// Two vite builds dominate this hook; give it a real budget.
 	test.setTimeout(360000);
-	// Keep both variants' generated Kit modules separate from the live dev server.
-	buildFixture('waitingdefault');
-	buildFixture('waitingoff');
+	// A Vitest rebuild removes the shared output. Keep both Kit and server
+	// files private to this run. The # must reach the filesystem literally.
+	builds = mkdtempSync(path.join(fixtureDir, 'build-browser-'));
+	const root = path.basename(builds);
+	const room = buildFixture('waitingdefault', `${root}/room #1`);
+	const off = buildFixture('waitingoff', `${root}/room #2`);
 	roomPort = await pickFreePort();
-	roomServer = await startVariantServer(roomPort, 'build-waiting-default');
+	roomServer = await startVariantServer(roomPort, room);
 	offPort = await pickFreePort();
-	offServer = await startVariantServer(offPort, 'build-waiting-off');
+	offServer = await startVariantServer(offPort, off);
 	roomHolders = await saturate(roomPort, 2);
 	offHolders = await saturate(offPort, 2);
 });
@@ -140,6 +145,7 @@ test.afterAll(async () => {
 		try { proc.stdin.end(); } catch { /* gone */ }
 		try { proc.kill('SIGTERM'); } catch { /* gone */ }
 	}
+	if (builds) rmSync(builds, { recursive: true, force: true, maxRetries: 3 });
 });
 
 for (const rung of RUNGS) {

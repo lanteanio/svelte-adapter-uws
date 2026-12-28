@@ -5,7 +5,7 @@
 // variant first, so global setup stays fast for the specs that never need
 // one. Exits cleanly when stdin closes, so a dead spawning worker can
 // never leave an orphaned listener behind.
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -21,7 +21,7 @@ process.env.PORT = port;
 process.env.HOST = '127.0.0.1';
 
 // Import the built server (starts listening on import)
-await import('file:///' + path.join(fixtureDir, buildDir, 'index.js').replace(/\\/g, '/'));
+await import(pathToFileURL(path.join(fixtureDir, buildDir, 'index.js')).href);
 
 process.stdin.resume();
 process.stdin.on('end', () => {
