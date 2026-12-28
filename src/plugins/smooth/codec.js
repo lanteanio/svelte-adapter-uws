@@ -1727,8 +1727,8 @@ const noStreams = { list: [], fields: [] };
 /**
  * Read a group of distinct entities in one pass. Known streams change in place
  * and are restored on failure; everything else waits for the last bit. Return
- * undefined for a group that needs the general decoder (a new field name, a
- * reassigned id, a full dictionary, a repeated entity or a binary state), null
+ * undefined for a group that needs the general decoder (a reassigned
+ * id, a full dictionary, a repeated entity or a binary state), null
  * for a malformed payload.
  * @param {ByteReader} r
  * @param {SmoothDecodeDict} dict
@@ -1745,6 +1745,7 @@ function readKnownBatch(r, dict, count) {
 	// Entities without streams, and the ids that this group assigns.
 	let opened;
 	let assigned;
+	let stagedFields;
 	for (let i = 0; i < count; i++) {
 		const sub = r.u8();
 		const ref = r.varint();
@@ -1806,8 +1807,11 @@ function readKnownBatch(r, dict, count) {
 		const base = dict.baseline.get(key);
 		let head;
 		if (sub === OP_STATE_DELTA) {
-			head = readDeltaHead(r, dict);
-			if (head.stagedFields) return;
+			// A later head in this group can reference a name assigned here.
+			head = readDeltaHead(r, dict, stagedFields);
+			stagedFields = head.stagedFields;
+			// A rejected name must not leave new streams in the cached list.
+			if (stagedFields && !opened?.has(key)) order = { list: [] };
 		}
 		const fields = head ? head.numFields : dict.lastNum.get(key);
 		if (!head && !fields?.length) return null;
@@ -1836,6 +1840,7 @@ function readKnownBatch(r, dict, count) {
 	}
 	if (!readStreams(new BitReader(r._buf, r.pos), rows, updates)) return null;
 	if (assigned) commitStagedKeys(dict, assigned);
+	if (stagedFields) commitStagedKeys(dict.fields, stagedFields);
 	for (let i = 0; i < count; i++) {
 		const { key, data } = updates[i];
 		const { head, streams } = rows[i];
