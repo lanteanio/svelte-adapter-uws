@@ -379,11 +379,12 @@ export function open(ws) { state.count++; ws.send(JSON.stringify({ version, id, 
 
 const modes = Number(version.split('.')[0]) >= 6 ? ['legacy', 'runner'] : ['legacy'];
 for (const mode of modes) describe('startup file reconciliation in ' + mode, { timeout: 60_000 }, () => {
-	if (vite5) for (const [method, enforce] of [
+	if (vite5) for (const [method, enforce, copy] of [
 		['ensureEntryFromUrl', 'pre'], ['_ensureEntryFromUrl', 'pre'],
-		['_getUnresolvedUrlToModule', 'pre'], ['ensureEntryFromUrl', 'post']
+		['_getUnresolvedUrlToModule', 'pre'], ['ensureEntryFromUrl', 'post'],
+		['ensureEntryFromUrl', 'pre', 'descriptors']
 	]) {
-		it('keeps inherited ' + method + ' redirects in a ' + enforce + ' plugin on Vite 5', async () => {
+		it('keeps inherited ' + method + ' redirects in a ' + enforce + ' plugin on Vite 5' + (copy ? ' with copied descriptors' : ''), async () => {
 			const url = '/src/shared.js';
 			const other = '/src/unrelated.js';
 			let redirect = false;
@@ -396,6 +397,10 @@ for (const mode of modes) describe('startup file reconciliation in ' + mode, { t
 							return super[method](redirect && ssr && id === url ? other : id, ssr, ...args);
 						}
 					}
+					if (copy) return () => {
+						const next = new RedirectGraph(graph.resolveId);
+						server.moduleGraph = Object.defineProperties(next, Object.getOwnPropertyDescriptors(graph));
+					};
 					server.moduleGraph = Object.assign(new RedirectGraph(graph.resolveId), graph);
 				}
 			};
@@ -407,6 +412,22 @@ for (const mode of modes) describe('startup file reconciliation in ' + mode, { t
 				assert.notEqual(unrelated, shared);
 				redirect = true;
 				assert.equal(await f.server.ssrLoadModule(url), unrelated);
+				if (copy) {
+					const child = Object.create(f.server.moduleGraph);
+					const entry = await child.ensureEntryFromUrl(url, true);
+					assert.equal(entry.ssrModule, unrelated);
+					let calls = 0;
+					const delegate = {
+						__proto__: f.server.moduleGraph,
+						ensureEntryFromUrl(id, ssr, ...args) {
+							assert.equal(++calls, 1, 'inherited resolver re-entered');
+							return super.ensureEntryFromUrl(id, ssr, ...args);
+						}
+					};
+					const nested = Object.create(delegate, Object.getOwnPropertyDescriptors(f.server.moduleGraph));
+					Object.seal(nested);
+					assert.equal((await nested.ensureEntryFromUrl(url, true)).ssrModule, unrelated);
+				}
 				redirect = false;
 				assert.equal(await f.server.ssrLoadModule(url), shared);
 			} finally { await f.close(); }
@@ -467,6 +488,19 @@ for (const mode of modes) describe('startup file reconciliation in ' + mode, { t
 		});
 	}
 
+	if (vite5) it('keeps the resolver of a proxy that protects its prototype', async () => {
+		let original;
+		const f = await fixture({ mode, startup: 'unchanged', dropBackend: false,
+			beforePreload(server) {
+				original = server.moduleGraph.ensureEntryFromUrl;
+				server.moduleGraph = new Proxy(server.moduleGraph, { setPrototypeOf: () => false });
+			} });
+		try {
+			assert.equal(f.server.moduleGraph.ensureEntryFromUrl, original);
+			assert.deepEqual((await f.connect()).state, await f.http());
+		} finally { await f.close(); }
+	});
+
 	if (vite5) it('uses the native Vite 5 resolver when a plugin binds invalidation and prevents extensions', async () => {
 		const f = await fixture({
 			mode, startup: 'unchanged', dropBackend: false,
@@ -512,14 +546,19 @@ for (const mode of modes) describe('startup file reconciliation in ' + mode, { t
 	});
 
 	if (vite5) it('respects a resolver installed after a Vite 5 module has loaded', async () => {
-		const f = await fixture({ mode, startup: 'unchanged', dropBackend: false });
+		let original, prototype;
+		const f = await fixture({ mode, startup: 'unchanged', dropBackend: false,
+			beforePreload(server) {
+				original = server.moduleGraph.ensureEntryFromUrl;
+				prototype = Object.getPrototypeOf(server.moduleGraph);
+			} });
 		const graph = f.server.moduleGraph;
 		const url = '/src/shared.js';
 		const other = '/src/unrelated.js';
 		const load = () => f.server.ssrLoadModule(url);
 		try {
 			// A stock graph still gets the fast lookup until the server closes.
-			assert.equal(Object.hasOwn(graph, 'ensureEntryFromUrl'), true);
+			assert.notEqual(graph.ensureEntryFromUrl, original);
 			const shared = await load();
 			const unrelated = await f.server.ssrLoadModule(other);
 			assert.notEqual(unrelated, shared);
@@ -538,6 +577,8 @@ for (const mode of modes) describe('startup file reconciliation in ' + mode, { t
 			await f.close();
 		}
 		assert.equal(Object.hasOwn(graph, 'ensureEntryFromUrl'), false);
+		assert.equal(graph.ensureEntryFromUrl, original);
+		assert.equal(Object.getPrototypeOf(graph), prototype);
 	});
 
 	it('shares a dependency after a native watch.cwd change', async () => {

@@ -9,7 +9,7 @@ import { createDeliveryObserver } from './runtime/utils/delivery-observer.js';
 import { commitOf } from './runtime/utils/publish-commit.js';
 import { createPrepareSend, keepText } from './runtime/utils/prepared-send.js';
 import { createDeliveryAuthorization, DEFAULT_DELIVERY_PENDING_BYTES } from './runtime/utils/delivery-authorization.js';
-import { isNativeError, isSet } from 'node:util/types';
+import { isNativeError, isProxy, isSet } from 'node:util/types';
 import { assertPublishTopic, assertSubscriptionTopic, receivesTopic, subscribeRecorded, unsubscribeRecorded } from './runtime/utils/subscription-topics.js';
 import { guardDevSocketReceiver, topicsAfterClose } from './runtime/utils/socket-receiver.js';
 import { createUnaccountedSubscriptionRegistry, confirmServerGrant, recheckWireSubscriptions, addLogicalSubscription, addWireSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions } from './runtime/utils/ws-symbols.js';
@@ -270,7 +270,7 @@ function watchLegacySsrUrls(server, state) {
 	// A plugin can replace a method on Vite's existing prototype before
 	// setup. Check once that the class itself still declares all three
 	// methods. If their source is unavailable, leave resolution to Vite.
-	const prototype = Object.getPrototypeOf(graph);
+	const prototype = isProxy(graph) ? null : Object.getPrototypeOf(graph);
 	const ctor = prototype && Object.getOwnPropertyDescriptor(prototype, 'constructor')?.value;
 	const source = typeof ctor === 'function' && Function.prototype.toString.call(ctor);
 	function method(name) {
@@ -290,35 +290,42 @@ function watchLegacySsrUrls(server, state) {
 	};
 	// Choose the resolver when it is read. A plugin that saves the previous
 	// callable and delegates to it later must not call itself recursively.
-	function getEnsure() {
-		const current = Reflect.get(Object.getPrototypeOf(graph), 'ensureEntryFromUrl', this);
-		return current === ensure ? ensureEntryFromUrl : current;
-	}
+	let layer, getEnsure;
 	// Vite 5's ModuleGraph is a base class. A plugin subclass can redirect
 	// even a warm URL through an inherited method at any of the three steps.
-	if (ensure && resolveEntry && lookup && Object.getPrototypeOf(prototype) === Object.prototype &&
+	if (ensure && resolveEntry && lookup && ctor.name === 'ModuleGraph' && Object.getPrototypeOf(prototype) === Object.prototype &&
 		Object.isExtensible(graph) && !Object.hasOwn(graph, 'ensureEntryFromUrl') &&
 		!Object.hasOwn(graph, '_ensureEntryFromUrl') && !Object.hasOwn(graph, '_getUnresolvedUrlToModule') &&
 		typeof graph._ssrUnresolvedUrlToModuleMap?.get === 'function') {
-		// A later plugin can copy this graph's fields into a subclass. Keep
-		// the method non-enumerable so it cannot hide the subclass resolver.
-		Object.defineProperty(graph, 'ensureEntryFromUrl', {
-			configurable: true,
-			get: getEnsure,
-			set(value) {
+		// Keep the shortcut off the graph's own descriptors. A plugin
+		// can copy them to a subclass with a different resolver.
+		layer = {
+			__proto__: prototype,
+			get ensureEntryFromUrl() {
+				const current = super.ensureEntryFromUrl;
+				return this === graph && current === ensure ? ensureEntryFromUrl : current;
+			},
+			set ensureEntryFromUrl(value) {
 				Object.defineProperty(this, 'ensureEntryFromUrl', { value, writable: true, configurable: true, enumerable: true });
 			}
-		});
+		};
+		Object.defineProperty(layer, 'ensureEntryFromUrl', { enumerable: false });
+		getEnsure = Object.getOwnPropertyDescriptor(layer, 'ensureEntryFromUrl').get;
+		Object.setPrototypeOf(graph, layer);
 	}
 	server.ssrLoadModule = ssrLoadModule;
 	state.closeLegacyUrlWatch = () => {
 		if (server.ssrLoadModule === ssrLoadModule) server.ssrLoadModule = load;
-		// A later plugin may seal the graph. The getter then has to stay,
-		// but it must return the original Vite method after close.
-		const descriptor = Object.getOwnPropertyDescriptor(graph, 'ensureEntryFromUrl');
+		if (!layer) return;
+		// Restore the original chain if possible. Even if a plugin sealed
+		// the graph or added its own methods, stop using the shortcut.
+		const descriptor = Object.getOwnPropertyDescriptor(layer, 'ensureEntryFromUrl');
 		if (descriptor?.get === getEnsure) {
-			if (descriptor.configurable) delete graph.ensureEntryFromUrl;
+			if (descriptor.configurable) delete layer.ensureEntryFromUrl;
 			else ensureEntryFromUrl = ensure;
+		}
+		if (Object.getPrototypeOf(graph) === layer && Object.isExtensible(graph) && !Reflect.ownKeys(layer).length) {
+			Object.setPrototypeOf(graph, Object.getPrototypeOf(layer));
 		}
 	};
 }

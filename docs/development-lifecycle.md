@@ -137,14 +137,17 @@ For a plain URL that Vite 5 already knows, the adapter reuses the server
 graph entry. Vite still checks the module after resolving the URL, so an
 edit can invalidate it while the import is waiting. Query strings, client
 requests and per-instance overrides go through Vite's normal resolver.
-The adapter also keeps Vite's resolver if a plugin has bound the graph's
-invalidation method and prevented extensions on the graph.
+The adapter also keeps Vite's resolver if a plugin wraps the graph in
+a proxy or binds its invalidation method and prevents extensions.
 A plugin can redirect an already loaded URL through a module graph
 subclass or by replacing a method on the existing graph prototype.
-This works both during server setup and in a plugin's post hook. A
-plugin can save the graph's previous resolver and call it from its
-replacement, including after an `await`. If a later plugin seals the graph,
-the adapter restores Vite's resolver through the sealed getter on close.
+This works both during server setup and in a plugin's post hook, even
+when the plugin copies the graph's property descriptors to the subclass
+or another graph inherits that copy. A plugin can save the previous
+resolver and call it from its replacement, including after an `await`.
+On a stock Vite 5 graph the adapter installs its lookup on an intermediate
+prototype for that graph alone. It restores Vite's resolver on close,
+even if a plugin seals the graph.
 
 On Vite 5, a superseded unfinished import blocks authentication and upgrades
 with 503 until it settles. The adapter then reloads current source and discards
