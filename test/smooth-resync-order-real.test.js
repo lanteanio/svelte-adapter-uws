@@ -192,11 +192,24 @@ describe('smooth roster ordering on a live socket', () => {
 						expect(Object.assign(events[0], events[1])).toStrictEqual(payloads[1]);
 					} finally { off(); }
 				} else if (scenario === 'empty') {
-					sendFrame('update', 'guest', { x: 3, y: 0 });
-					await waitFor(() => states().guest === 3);
-					sendReply(requests[1], []);
-					await waitFor(() => pending.size === 0);
-					expect(keys()).toEqual([]);
+					const frame = replyFrame(requests[1], []);
+					const header = rpcReply ? frame.data.data : frame.data.reply;
+					const seen = [];
+					const off = client.on('example-app').subscribe((event) => {
+						if (event?.data) seen.push(event.data);
+					});
+					try {
+						sendJson({ type: 'batch', events: [
+							{ topic: '__smooth:roster', event: 'update', data: { key: 'early', data: { x: 3, y: 0 } }, t: Date.now() },
+							frame,
+							{ topic: '__smooth:roster', event: 'update', data: { key: 'guest', data: { x: 77, y: 0 } }, t: Date.now() },
+							{ topic: 'example-app', event: 'status', data: { ...header, states: undefined } },
+							{ topic: 'example-app', event: 'status', data: header },
+							{ topic: '__rpc', event: 'result', data: { reqId: 99, data: { topic: 'roster', you: 'other' } } }
+						] });
+						await waitFor(() => pending.size === 0 && seen.length === 2);
+						expect(states()).toEqual({ guest: 77 });
+					} finally { off(); }
 				} else if (scenario === 'batch') {
 					sendJson({ type: 'batch', events: [
 						{ topic: '__smooth:roster', event: 'update', data: { key: 'bob', data: { x: 3, y: 0 } }, t: Date.now() },

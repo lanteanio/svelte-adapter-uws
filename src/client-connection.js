@@ -44,11 +44,18 @@ export function syncReplyReceipt(reply) {
 	if (reply === null || typeof reply !== 'object') return undefined;
 	const receipt = syncReplyReceipts.get(reply) ?? syncReplyReceipts.get(reply.states) ?? syncReplyReceipts.get(reply.states?.[0]);
 	if (receipt !== undefined) return receipt;
-	const empty = frameReceiptWatchers.get(reply.topic)?.empty;
-	if (empty && empty.you === reply.you && empty.t === reply.t && empty.ack === reply.ack) return empty.receipt;
+	const headers = frameReceiptWatchers.get(reply.topic)?.[Array.isArray(reply.states) ? 'empty' : 'bare'];
+	if (!headers) return;
+	// A status event can have the same header as an RPC response. Prefer
+	// the response, even if a later status event copied every field.
+	return matchHeader(headers.response, reply) ?? matchHeader(headers.event, reply);
 }
 
-function markSyncReply(reply) {
+function matchHeader(header, reply) {
+	if (header && header.you === reply.you && header.t === reply.t && header.ack === reply.ack) return header.receipt;
+}
+
+function markSyncReply(reply, frame) {
 	if (reply === null || typeof reply !== 'object' ||
 		(!Array.isArray(reply.states) && !(typeof reply.topic === 'string' && typeof reply.you === 'string'))) return;
 	syncReplyReceipts.set(reply, frameReceipt);
@@ -60,7 +67,10 @@ function markSyncReply(reply) {
 	if (first && typeof first === 'object') syncReplyReceipts.set(first, frameReceipt);
 	else if (!reply.states?.length) {
 		const watcher = frameReceiptWatchers.get(reply.topic);
-		if (watcher) watcher.empty = { you: reply.you, t: reply.t, ack: reply.ack, receipt: frameReceipt };
+		if (!watcher) return;
+		const headers = watcher[Array.isArray(reply.states) ? 'empty' : 'bare'] ??= {};
+		const slot = frame.topic === '__rpc' || frame.data.reply === reply || frame.event === 'reply' ? 'response' : 'event';
+		headers[slot] = { you: reply.you, t: reply.t, ack: reply.ack, receipt: frameReceipt };
 	}
 }
 
@@ -69,9 +79,9 @@ export function recordFrameReceipt(frame) {
 	frameReceipt++;
 	const data = frame?.data;
 	if (data === null || typeof data !== 'object') return;
-	markSyncReply(data.reply);
-	markSyncReply(data.data);
-	markSyncReply(data);
+	markSyncReply(data.reply, frame);
+	markSyncReply(data.data, frame);
+	markSyncReply(data, frame);
 }
 
 function recordBinaryFrameReceipt() {
