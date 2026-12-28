@@ -1109,11 +1109,11 @@ export const inner = 1;
 		}
 	});
 
-	async function sharedDependencyApp({ httpFirst, editedRevision = 2, holdFirstTransform,
+	async function sharedDependencyApp({ httpFirst, editedRevision = 2, holdFirstTransform, holdEvaluation,
 		sharedName = 'shared.js', handlerName = 'hooks.ws.js', settledChild = false, handlerDependency }) {
 		const root = await mkdtemp(path.join(base, `http-race-${mode}-`));
 		const key = `watcher-http-race:${mode}:${root}`;
-		const life = globalThis[key] = { events: [], active: new Set(), states: [], evaluations: [] };
+		const life = globalThis[key] = { events: [], active: new Set(), states: [], evaluations: [], holdEvaluation };
 		const holdThroughClear = httpFirst && mode === 'runner';
 		const srcDir = path.join(root, 'src');
 		await mkdir(srcDir, { recursive: true });
@@ -1189,7 +1189,7 @@ ${holdThroughClear ? `if (import.meta.hot) import.meta.hot.on('vite:beforeFullRe
 					});
 				},
 				async transform(code, id) {
-					if (!editStarted || viteFile(id) !== viteFile(shared) || !code.includes('revision: ' + editedRevision)) return;
+					if (!editStarted || holdEvaluation || viteFile(id) !== viteFile(shared) || !code.includes('revision: ' + editedRevision)) return;
 					const count = ++rev2Transforms;
 					if (httpFirst) {
 						// Let a second transform finish first if these requests did not join.
@@ -1263,7 +1263,8 @@ ${holdThroughClear ? `if (import.meta.hot) import.meta.hot.on('vite:beforeFullRe
 				},
 				edit(revision = editedRevision) {
 					editStarted = true;
-					saveOnce(server, shared, sharedCode(revision));
+					const wait = holdEvaluation ? `await globalThis[${JSON.stringify(key)}].holdEvaluation();\n` : '';
+					saveOnce(server, shared, wait + sharedCode(revision));
 				},
 				async current(revision, racing) {
 					return until(async () => {
@@ -1374,8 +1375,10 @@ ${holdThroughClear ? `if (import.meta.hot) import.meta.hot.on('vite:beforeFullRe
 			return app;
 		};
 		try {
-			const a = await start({ handlerName: 'a.ws.js', holdFirstTransform: first.hold });
-			const b = await start({ handlerName: 'b.ws.js', sharedName: 'other.js', holdFirstTransform: second.hold });
+			// A second transform can overtake one started in the millisecond of
+			// invalidation. Hold the imports themselves until both block the handler.
+			const a = await start({ handlerName: 'a.ws.js', holdEvaluation: first.hold });
+			const b = await start({ handlerName: 'b.ws.js', sharedName: 'other.js', holdEvaluation: second.hold });
 			const local = await start({ editedRevision: 3, handlerDependency: 'other.js' });
 			const graph = local.server.moduleGraph;
 			const invalidateAll = graph.invalidateAll;
