@@ -229,12 +229,7 @@ export function open(ws) { state.count++; ws.send(JSON.stringify({ version, id, 
 					assert.equal(route.revision, 1);
 				} finally { releaseResolver(); await selected.catch(() => {}); }
 			}
-			if (startup.endsWith('-unrelated')) {
-				await load(server, unrelated);
-				// This case emits one update explicitly. Keep the native backend
-				// from duplicating it while the handler transform is held.
-				server.watcher.unwatch(unrelated);
-			}
+			if (startup.endsWith('-unrelated')) await load(server, unrelated);
 			if (dropBackend) {
 				// Reproduce a lost backend notification without changing the user's
 				// watch policy. The adapter still receives real parent-directory events.
@@ -323,10 +318,14 @@ export function open(ws) { state.count++; ws.send(JSON.stringify({ version, id, 
 			observe();
 		}
 	}];
+	// This save has one explicit change event. Exclude its file from the
+	// initial scan, since unwatch can leave a native change in flight.
+	const watch = startup.endsWith('-unrelated') ? { ignored: [viteFile(unrelated)] }
+		: watchCwd ? { cwd: process.platform === 'win32' ? root.toUpperCase() : root } : undefined;
 	const server = await createServer({
 		root, configFile: false, logLevel: 'silent', plugins,
 		optimizeDeps: { noDiscovery: true },
-		server: { host: '127.0.0.1', port: await freePort(), hmr, watch: watchCwd ? { cwd: process.platform === 'win32' ? root.toUpperCase() : root } : undefined,
+		server: { host: '127.0.0.1', port: await freePort(), hmr, watch,
 			hotUpdateEnvironments: async (server, update) => {
 				await Promise.all(Object.values(server.environments).map(environment => update(environment)));
 				finishUpdate();
@@ -727,6 +726,7 @@ await import('./late-dependency.js').catch((error) => { setTimeout(() => writeFi
 			const current = await f.connect();
 			assert.equal(current.state.revision, 1);
 			assert.deepEqual(current.state, await f.http());
+			assert.equal(f.updates, 1);
 			assert.equal(f.broadcasts, 1);
 			assert.deepEqual(f.life.events.map(([kind, value]) => [kind, value]), [['init', 1]]);
 		} finally { f.releaseTransform(); await f.close(); }
