@@ -17,6 +17,7 @@ async function startProxy(targetPort) {
 	const sockets = [];
 	const probes = [];
 	let refused = 0;
+	let rootUpgrades = 0;
 	let rejectUpgrade = false;
 	let reachable = true;
 	const server = net.createServer((client) => {
@@ -62,7 +63,13 @@ async function startProxy(targetPort) {
 				sockets.push(entry);
 				client.once('close', () => { entry.closed = true; });
 			}
-			upstream.write(chunk);
+			// The fixture listens on /ws. Forward root upgrades there without
+			// changing the URL used by the browser or the initial page request.
+			const root = pair.isWs && head.startsWith('GET / ');
+			if (root) rootUpgrades++;
+			upstream.write(root
+				? Buffer.concat([Buffer.from('GET /ws '), chunk.subarray(6)])
+				: chunk);
 			client.pipe(upstream);
 		});
 		client.on('close', () => { pairs.delete(pair); pair.upstream?.destroy(); });
@@ -76,6 +83,7 @@ async function startProxy(targetPort) {
 		/** Every WebSocket the page opened, oldest first. */
 		sockets, probes,
 		get refused() { return refused; },
+		get rootUpgrades() { return rootUpgrades; },
 		refuseUpgrades() {
 			rejectUpgrade = true;
 			for (const { client, isWs } of pairs) if (isWs) client.destroy();
@@ -162,6 +170,23 @@ test('only Firefox probes a failed same-origin handshake and a stalled probe can
 	proxy.restore();
 	await expectLive(page, 'after-refusal', 5000);
 	expect(proxy.probes).toHaveLength(browserName === 'firefox' ? 2 : 0);
+});
+
+test('a full same-origin socket URL without a path recovers like the default endpoint', async ({ page, browserName }) => {
+	await page.addInitScript(() => {
+		window.__retryOptions = { url: location.origin.replace(/^http/, 'ws'), reconnectInterval: 100, maxReconnectInterval: 200 };
+	});
+	await page.goto(proxy.url);
+	await expectLive(page, 'initial-root');
+	expect(proxy.rootUpgrades).toBe(1);
+	expect(proxy.probes).toHaveLength(0);
+	proxy.refuseUpgrades();
+	await expect.poll(() => proxy.refused).toBeGreaterThanOrEqual(2);
+	proxy.restore();
+	await expectLive(page, 'root-reconnected', 5000);
+	expect(proxy.rootUpgrades).toBe(2);
+	if (browserName === 'firefox') expect(proxy.probes.length).toBeGreaterThan(0);
+	else expect(proxy.probes).toHaveLength(0);
 });
 
 test('a different socket origin retries directly after a handshake failure', async ({ page, baseURL }) => {

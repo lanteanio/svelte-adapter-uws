@@ -943,7 +943,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   updates in the same batch still reach the channel.
 - Firefox recovers from longer outages without repeatedly queuing
   WebSocket handshakes while the server is unreachable. The client
-  checks the same origin over HTTP only after a failed handshake.
+  checks the same origin over HTTP only after a failed handshake, including
+  when a full WebSocket URL omits the trailing slash.
 - The waiting-room browser tests build their own copies of both servers.
   Rebuilding the same fixtures with Vitest no longer removes their entry
   files. The browser launchers also handle a literal `#` in a directory name.

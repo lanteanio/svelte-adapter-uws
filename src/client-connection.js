@@ -1551,9 +1551,19 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		// Keep a direct attempt for the last retry and for WS-only policies.
 		if (probeUntil && !openTransport && !authPreflight && !urlResolver && attempt < maxReconnectAttempts &&
 			typeof window !== 'undefined' && /Firefox\//.test(window.navigator?.userAgent || '') &&
-			typeof AbortController === 'function' && String(targetUrl).startsWith(location.origin.replace(/^http/, 'ws') + '/')) {
+			typeof AbortController === 'function' && sameOrigin(targetUrl)) {
 			probe(targetUrl, generation);
 		} else dial(targetUrl, generation);
+	}
+
+	/** @param {string} targetUrl */
+	function sameOrigin(targetUrl) {
+		try {
+			return new URL(targetUrl).origin === location.origin.replace(/^http/, 'ws');
+		} catch {
+			// Leave invalid URLs to the normal connection error path.
+			return false;
+		}
 	}
 
 	/** @param {string} targetUrl @param {number} generation */

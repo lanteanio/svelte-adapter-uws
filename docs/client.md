@@ -514,8 +514,10 @@ ws.close();
 Firefox delays repeated WebSocket handshakes after connection failures.
 After a failed handshake to the page's own origin, the client in Firefox
 checks reachability with a credential-free `HEAD /healthz` on the next
-scheduled retry. Any HTTP response, even a 404, is enough to open the
-socket. A refused request follows the usual retry schedule and counts
+scheduled retry. This includes a root URL with or without the trailing
+slash, such as `wss://example.com` and `wss://example.com/`. Any HTTP
+response, even a 404, is enough to open the socket. A refused request
+follows the usual retry schedule and counts
 against `maxReconnectAttempts`. A stalled request gives way to the socket
 after one second. If HTTP is blocked, the client tries the socket directly
 on the first retry at least 30 seconds after the failure or on its last
