@@ -714,7 +714,7 @@ function createTopicPlane(connection, link) {
 	 * @param {boolean} [json]
 	 */
 	function dispatchEvent(msg, json) {
-		recordFrameReceipt(msg);
+		recordFrameReceipt?.(msg);
 		const wsEvent = frames.read(msg, json);
 		latestEvent = wsEvent;
 		if (eventsSubscribed) eventsStore.set(wsEvent);

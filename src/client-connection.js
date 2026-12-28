@@ -21,30 +21,30 @@ const WIRE_RELOAD_INTERVAL_MS = 60000;
 // reply and live frames decides which state wins. Keep that bookkeeping
 // private, including for unrelated events that happen to carry a states array.
 const frameReceiptWatchers = new Map();
-let frameReceipt = 0;
+export let frameReceipt = 0;
 const syncReplyReceipts = new WeakMap();
+// The topic plane can ship without Smooth. Install its receiver only while
+// a channel is waiting, so other clients can drop the roster bookkeeping.
+export let recordFrameReceipt;
 
 export function watchFrameReceipts(topic) {
-	const watcher = frameReceiptWatchers.get(topic) ?? { count: 0 };
+	let watcher = frameReceiptWatchers.get(topic) ?? { count: 0 };
 	frameReceiptWatchers.set(topic, watcher);
 	watcher.count++;
-	let active = true;
+	recordFrameReceipt = receiveFrame;
 	return () => {
-		if (!active) return;
-		active = false;
+		if (!watcher) return;
 		if (--watcher.count === 0) frameReceiptWatchers.delete(topic);
+		watcher = null;
+		if (!frameReceiptWatchers.size) recordFrameReceipt = undefined;
 	};
 }
 
-export function currentFrameReceipt() {
-	return frameReceiptWatchers.size > 0 ? frameReceipt : undefined;
-}
-
 export function syncReplyReceipt(reply) {
-	if (reply === null || typeof reply !== 'object') return undefined;
-	const receipt = syncReplyReceipts.get(reply) ?? syncReplyReceipts.get(reply.states) ?? syncReplyReceipts.get(reply.states?.[0]);
+	const { states, topic } = reply;
+	const receipt = syncReplyReceipts.get(reply) ?? syncReplyReceipts.get(states) ?? syncReplyReceipts.get(states?.[0]);
 	if (receipt !== undefined) return receipt;
-	const headers = frameReceiptWatchers.get(reply.topic)?.[Array.isArray(reply.states) ? 'empty' : 'bare'];
+	const headers = frameReceiptWatchers.get(topic)?.[Array.isArray(states) ? 'empty' : 'bare'];
 	if (!headers) return;
 	// A status event can have the same header as an RPC response. Prefer
 	// the response, even if a later status event copied every field.
@@ -56,36 +56,32 @@ function matchHeader(header, reply) {
 }
 
 function markSyncReply(reply, frame) {
-	if (reply === null || typeof reply !== 'object' ||
-		(!Array.isArray(reply.states) && !(typeof reply.topic === 'string' && typeof reply.you === 'string'))) return;
+	const states = reply?.states;
+	const array = Array.isArray(states);
+	if (!array && typeof reply?.you !== 'string') return;
 	syncReplyReceipts.set(reply, frameReceipt);
 	// A wrapper can copy both the reply and its array. The first row is
 	// still shared. An empty roster has no row, so remember just its header
 	// until the last outstanding sync for this topic finishes.
-	if (Array.isArray(reply.states)) syncReplyReceipts.set(reply.states, frameReceipt);
-	const first = reply.states?.[0];
+	if (array) syncReplyReceipts.set(states, frameReceipt);
+	const first = states?.[0];
 	if (first && typeof first === 'object') syncReplyReceipts.set(first, frameReceipt);
-	else if (!reply.states?.length) {
+	else if (!states?.length) {
 		const watcher = frameReceiptWatchers.get(reply.topic);
 		if (!watcher) return;
-		const headers = watcher[Array.isArray(reply.states) ? 'empty' : 'bare'] ??= {};
+		const headers = watcher[array ? 'empty' : 'bare'] ??= {};
 		const slot = frame.topic === '__rpc' || frame.data.reply === reply || frame.event === 'reply' ? 'response' : 'event';
 		headers[slot] = { you: reply.you, t: reply.t, ack: reply.ack, receipt: frameReceipt };
 	}
 }
 
-export function recordFrameReceipt(frame) {
-	if (frameReceiptWatchers.size === 0) return;
+function receiveFrame(frame) {
 	frameReceipt++;
 	const data = frame?.data;
 	if (data === null || typeof data !== 'object') return;
 	markSyncReply(data.reply, frame);
 	markSyncReply(data.data, frame);
 	markSyncReply(data, frame);
-}
-
-function recordBinaryFrameReceipt() {
-	if (frameReceiptWatchers.size > 0) frameReceipt++;
 }
 
 /**
@@ -1620,7 +1616,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 				const { data } = rawEvent;
 				if (data instanceof ArrayBuffer) {
 					if (data.byteLength > MESSAGE_LIMIT) dropOversized(data.byteLength, frames?.topicOf(data));
-					else if (!link.clock?.onBinary(data)) { recordBinaryFrameReceipt(); receiver?.binary(data); }
+					else if (!link.clock?.onBinary(data)) { recordFrameReceipt?.(); receiver?.binary(data); }
 					return;
 				}
 				// Reject oversized messages to prevent main-thread blocking.
