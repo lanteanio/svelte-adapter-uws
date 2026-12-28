@@ -304,8 +304,10 @@ Notes on the slow parts:
   the target file. Its `ready` event can precede the scan of `src`. With
   `watch.cwd` set, check the path relative to that directory.
 - With the native addon installed, `npm test` builds the fixture variants
-  declared in `test/fixture/variants.js` once, serially, before any worker
-  starts. On a cold tree that is one `vite build` per variant and it dominates
+  declared in `test/fixture/variants.js` once before the tests start. It runs
+  up to three builds at a time, at most one per available CPU. When Node
+  reports a memory limit, each GiB allows one concurrent build, with a
+  minimum of one. On a cold tree that is one `vite build` per variant and it dominates
   the wall time. A filtered run (`npx vitest run test/utils.test.js`) pre-builds
   only the variants those files need, so single-file iteration stays fast.
 - Install the browsers before the first browser run. On Linux the command also

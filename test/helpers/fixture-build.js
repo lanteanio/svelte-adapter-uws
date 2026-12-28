@@ -20,6 +20,14 @@ import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { FIXTURE_VARIANTS, variantOut } from '../fixture/variants.js';
 
+// A cold build can use more than 700 MiB alongside Vitest and npm.
+// Allow one GiB per build when the OS reports a memory limit. A limit
+// of zero means that Node found no constraint.
+export function fixtureBuildCount(variants, cpus, memoryLimit) {
+	const memorySlots = memoryLimit > 0 ? Math.max(1, Math.floor(memoryLimit / 2 ** 30)) : 3;
+	return Math.min(variants, cpus, memorySlots, 3);
+}
+
 const fixtureDir = fileURLToPath(new URL('../fixture', import.meta.url));
 const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
 const viteCli = join(fixtureDir, 'node_modules', 'vite', 'bin', 'vite.js');

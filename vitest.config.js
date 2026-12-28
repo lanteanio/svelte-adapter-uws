@@ -62,7 +62,7 @@ export default defineConfig({
 		// singular `test/fixture/**` below does not cover `test/fixtures/` - the
 		// same one-letter gap that once let that profile commit its build output.
 		exclude: ['source/**', '**/node_modules/**', 'bench/**', 'test/e2e/**', 'test/fixture/**', 'test/fixtures/**'],
-		// Build the fixture variants once, serially, before any worker starts.
+		// Build the fixture variants once, in bounded groups, before tests start.
 		// Without this every suite that needs a build races the others for one
 		// on-disk lock, and the losers sleep-poll through somebody else's
 		// `vite build` - which on a loaded machine turns into a failure that

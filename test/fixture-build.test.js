@@ -3,7 +3,17 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { FIXTURE_VARIANTS } from './fixture/variants.js';
-import { computeSourceDigest } from './helpers/fixture-build.js';
+import { computeSourceDigest, fixtureBuildCount } from './helpers/fixture-build.js';
+
+it('fits cold builds inside the memory and CPU limits without losing the last worker', () => {
+	const GiB = 2 ** 30;
+	expect(fixtureBuildCount(136, 4, 2 * GiB)).toBe(2);
+	expect(fixtureBuildCount(136, 4, 2 * GiB - 1)).toBe(1);
+	expect(fixtureBuildCount(136, 4, GiB / 2)).toBe(1);
+	expect(fixtureBuildCount(136, 4, 0)).toBe(3);
+	expect(fixtureBuildCount(136, 2, 8 * GiB)).toBe(2);
+	expect(fixtureBuildCount(1, 4, 8 * GiB)).toBe(1);
+});
 
 it('hashes adapter build sources and ignores generated fixture output', () => {
 	const root = mkdtempSync(join(tmpdir(), 'adapter-fixture-digest-'));

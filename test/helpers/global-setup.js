@@ -7,6 +7,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { Worker } from 'node:worker_threads';
 import { FIXTURE_VARIANTS } from '../fixture/variants.js';
+import { fixtureBuildCount } from './fixture-build.js';
 import { hasUWS } from './real-runtime.js';
 
 const testDir = new URL('../', import.meta.url);
@@ -100,7 +101,7 @@ export default async function setup() {
 	}
 
 	if (names.length === 0) return;
-	const count = Math.min(names.length, availableParallelism(), 3);
+	const count = fixtureBuildCount(names.length, availableParallelism(), process.constrainedMemory());
 	const groups = Array.from({ length: count }, () => []);
 	names.forEach((name, index) => groups[index % count].push(name));
 	const results = await Promise.allSettled(groups.map(buildGroup));
