@@ -769,7 +769,12 @@ export function createSmoothChannel(options) {
 			// A synchronized roster has no placement until its first update.
 			// Once placed, only the current cell can remove the entity.
 			const current = cellOf.get(key);
-			if (current === undefined ? !merged.has(key) : current !== cellKey) return;
+			if (current === undefined ? !merged.has(key) : current !== cellKey) {
+				// The peer may first appear in the sync reply already on the wire.
+				// Preserve an unknown-cell removal until that roster is applied.
+				if (current === undefined && syncChanges !== null) syncChanges.set(key, { remove: true, t, receipt: currentFrameReceipt() });
+				return;
+			}
 			cellOf.delete(key);
 			ingestRemove(key, recvMono, t);
 		}

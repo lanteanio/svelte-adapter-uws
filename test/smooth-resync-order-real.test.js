@@ -109,7 +109,7 @@ describe('smooth roster ordering on a live socket', () => {
 
 	const entry = (key, x) => ({ key, state: { x, y: 0 } });
 	for (const mode of ['fresh', 'soft']) for (const transportStyle of ['direct', 'async', 'copy', 'rpc']) {
-		for (const scenario of ['before', 'depart', 'newerOwn', 'disconnect', 'batch']) {
+		for (const scenario of ['before', 'depart', 'newerOwn', 'disconnect', 'batch', 'cellPaused', 'cellUnpaused', 'cellPrior']) {
 			it(`${mode} ${transportStyle} ${scenario}`, async () => {
 				useCells = Number(scenario.startsWith('cell'));
 				rpcReply = transportStyle === 'rpc';

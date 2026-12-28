@@ -899,6 +899,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A live Smooth resync now applies the socket's actual receive order: updates
   and removals before the reply yield to its roster, even through an awaited
   RPC reply.
+- A cell-batch departure buffered behind a live Smooth sync reply now removes
+  a peer first named by that reply. The corresponding witness update still
+  reaches the channel in the same frame.
 - The waiting-room browser tests build their own copies of both servers.
   Rebuilding the same fixtures with Vitest no longer removes their entry
   files. The browser launchers also handle a literal `#` in a directory name.
