@@ -892,7 +892,7 @@ export function createSmoothChannel(options) {
 		synced = false;
 		syncInFlight = true;
 		syncChanges = tapUnsub === null ? null : new Map();
-		const stopReceipts = syncChanges === null ? null : watchFrameReceipts();
+		const stopReceipts = syncChanges === null ? null : watchFrameReceipts(wireTopic.slice(SMOOTH_TOPIC_PREFIX.length));
 		stopSyncReceipts = stopReceipts;
 		syncRetryAt = Infinity;
 		const sendMono = monotonicNow();

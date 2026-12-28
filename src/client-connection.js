@@ -18,44 +18,54 @@ export const SOCKET_OPEN = 1;
 const WIRE_RELOAD_INTERVAL_MS = 60000;
 
 // While a Smooth channel waits for a new roster, the receive order of its
-// reply and live frames decides which state wins. Store the order on the reply
-// object without changing the application-visible wire value.
-let frameReceiptWatchers = 0;
+// reply and live frames decides which state wins. Keep that bookkeeping
+// private, including for unrelated events that happen to carry a states array.
+const frameReceiptWatchers = new Map();
 let frameReceipt = 0;
 const syncReplyReceipts = new WeakMap();
-const SYNC_REPLY_RECEIPT = Symbol.for('adapter-uws.sync-reply-receipt');
 
-export function watchFrameReceipts() {
-	frameReceiptWatchers++;
+export function watchFrameReceipts(topic) {
+	const watcher = frameReceiptWatchers.get(topic) ?? { count: 0 };
+	frameReceiptWatchers.set(topic, watcher);
+	watcher.count++;
 	let active = true;
 	return () => {
 		if (!active) return;
 		active = false;
-		frameReceiptWatchers--;
+		if (--watcher.count === 0) frameReceiptWatchers.delete(topic);
 	};
 }
 
 export function currentFrameReceipt() {
-	return frameReceiptWatchers > 0 ? frameReceipt : undefined;
+	return frameReceiptWatchers.size > 0 ? frameReceipt : undefined;
 }
 
 export function syncReplyReceipt(reply) {
 	if (reply === null || typeof reply !== 'object') return undefined;
-	return syncReplyReceipts.get(reply) ?? reply[SYNC_REPLY_RECEIPT];
+	const receipt = syncReplyReceipts.get(reply) ?? syncReplyReceipts.get(reply.states) ?? syncReplyReceipts.get(reply.states?.[0]);
+	if (receipt !== undefined) return receipt;
+	const empty = frameReceiptWatchers.get(reply.topic)?.empty;
+	if (empty && empty.you === reply.you && empty.t === reply.t && empty.ack === reply.ack) return empty.receipt;
 }
 
 function markSyncReply(reply) {
 	if (reply === null || typeof reply !== 'object' ||
 		(!Array.isArray(reply.states) && !(typeof reply.topic === 'string' && typeof reply.you === 'string'))) return;
 	syncReplyReceipts.set(reply, frameReceipt);
-	// An RPC wrapper may shallow-copy the roster while folding later frames into
-	// it. An enumerable symbol follows that copy without entering JSON or keys.
-	try { Object.defineProperty(reply, SYNC_REPLY_RECEIPT, { value: frameReceipt, enumerable: true, configurable: true }); }
-	catch { /* The WeakMap still covers an immutable reply returned as-is. */ }
+	// A wrapper can copy both the reply and its array. The first row is
+	// still shared. An empty roster has no row, so remember just its header
+	// until the last outstanding sync for this topic finishes.
+	if (Array.isArray(reply.states)) syncReplyReceipts.set(reply.states, frameReceipt);
+	const first = reply.states?.[0];
+	if (first && typeof first === 'object') syncReplyReceipts.set(first, frameReceipt);
+	else if (!reply.states?.length) {
+		const watcher = frameReceiptWatchers.get(reply.topic);
+		if (watcher) watcher.empty = { you: reply.you, t: reply.t, ack: reply.ack, receipt: frameReceipt };
+	}
 }
 
 export function recordFrameReceipt(frame) {
-	if (frameReceiptWatchers === 0) return;
+	if (frameReceiptWatchers.size === 0) return;
 	frameReceipt++;
 	const data = frame?.data;
 	if (data === null || typeof data !== 'object') return;
@@ -65,7 +75,7 @@ export function recordFrameReceipt(frame) {
 }
 
 function recordBinaryFrameReceipt() {
-	if (frameReceiptWatchers > 0) frameReceipt++;
+	if (frameReceiptWatchers.size > 0) frameReceipt++;
 }
 
 /**

@@ -109,20 +109,22 @@ describe('smooth roster ordering on a live socket', () => {
 
 	const entry = (key, x) => ({ key, state: { x, y: 0 } });
 	for (const mode of ['fresh', 'soft']) for (const transportStyle of ['direct', 'async', 'copy', 'rpc']) {
-		for (const scenario of ['before', 'depart', 'newerOwn', 'disconnect', 'batch', 'cellPaused', 'cellUnpaused', 'cellPrior']) {
+		for (const scenario of ['before', 'depart', 'newerOwn', 'disconnect', 'batch', 'public', 'empty', 'cellPaused', 'cellUnpaused', 'cellPrior']) {
 			it(`${mode} ${transportStyle} ${scenario}`, async () => {
 				useCells = Number(scenario.startsWith('cell'));
 				rpcReply = transportStyle === 'rpc';
 				connection = client.connect({ url: 'ws://127.0.0.1:' + server.address().port, maxReconnectAttempts: 0 });
 				await client.ready();
 				let nextReqId = 0;
+				let received;
 				const pending = new Map();
 				unsubscribe = client.on(rpcReply ? '__rpc' : 'sync-reply:roster').subscribe((event) => {
 					const value = event?.data;
 					const resolve = pending.get(value?.reqId);
 					if (resolve) {
 						pending.delete(value.reqId);
-						resolve(rpcReply ? value.data : value.reply);
+						received = rpcReply ? value.data : value.reply;
+						resolve(received);
 					}
 				});
 				const decoded = [];
@@ -162,7 +164,33 @@ describe('smooth roster ordering on a live socket', () => {
 				if (mode === 'fresh') channel.resync();
 				else { visibility(true); visibility(false); }
 				await waitFor(() => requests.length === 2);
-				if (scenario === 'batch') {
+				if (scenario === 'public') {
+					const payloads = [{ states: ['pending', 'active'], id: 2 }, { states: ['closed'], id: 3 }];
+					const events = [];
+					const off = client.on('example-app').subscribe((event) => {
+						if (event?.data) events.push(event.data);
+					});
+					try {
+						for (const data of payloads) sendJson({ topic: 'example-app', event: 'status', data });
+						const frame = replyFrame(requests[1], [entry('me', 88)]);
+						sendJson(frame);
+						await waitFor(() => decoded.includes(88));
+						expect(events).toHaveLength(2);
+						const sent = rpcReply ? frame.data.data : frame.data.reply;
+						for (const [value, original] of [[events[0], payloads[0]], [events[1], payloads[1]],
+							[received, sent], [received.states, sent.states], [received.states[0], sent.states[0]]]) {
+							expect(Reflect.ownKeys(value)).toEqual(Reflect.ownKeys(original));
+						}
+						expect(events).toStrictEqual(payloads);
+						expect(Object.assign(events[0], events[1])).toStrictEqual(payloads[1]);
+					} finally { off(); }
+				} else if (scenario === 'empty') {
+					sendFrame('update', 'guest', { x: 3, y: 0 });
+					await waitFor(() => states().guest === 3);
+					sendReply(requests[1], []);
+					await waitFor(() => pending.size === 0);
+					expect(keys()).toEqual([]);
+				} else if (scenario === 'batch') {
 					sendJson({ type: 'batch', events: [
 						{ topic: '__smooth:roster', event: 'update', data: { key: 'bob', data: { x: 3, y: 0 } }, t: Date.now() },
 						replyFrame(requests[1], [entry('me', 0), entry('bob', 88)]),

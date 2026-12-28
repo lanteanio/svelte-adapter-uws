@@ -898,7 +898,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whether the channel rebuilds after `resync()` or resumes on a surviving socket.
 - A live Smooth resync now applies the socket's actual receive order: updates
   and removals before the reply yield to its roster, even through an awaited
-  RPC reply.
+  RPC reply. Tracking the order leaves application events and sync replies
+  unchanged, including their own keys when copied with `Object.assign`.
 - A cell-batch departure buffered behind a live Smooth sync reply now removes
   a peer first named by that reply. The corresponding witness update still
   reaches the channel in the same frame.
