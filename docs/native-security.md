@@ -102,7 +102,11 @@ seconds. A pause takes effect once the current read pass is over, and that pass 
 on for as long as the kernel keeps a full native read buffer of data waiting, so what
 a paused request holds beyond its queue depends on socket buffer sizes and the
 sender. On Windows it can be the whole body, up to its limit (see
-[the proxy](./deployment.md#the-proxy)). Size route budgets for the allowed concurrent uploads and the application
+[the proxy](./deployment.md#the-proxy)). For example, with 16 simultaneous 8 MiB
+uploads over direct TLS on Windows loopback, the server queued all 128 MiB before
+the application read anything. When each client sent 128 KiB first and offered the
+rest after that read pass, each queue held at most 128 KiB until the application
+read it. Size route budgets for the allowed concurrent uploads and the application
 parser's own memory.
 
 An answer never leaves its connection open behind a request body that has not

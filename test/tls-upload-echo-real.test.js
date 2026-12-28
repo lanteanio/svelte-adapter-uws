@@ -43,24 +43,33 @@ const client = `
 	})();
 `;
 
-// Starts uploads of 8 MiB side by side and reports how many were answered. uSockets
-// reads on for as long as each read fills its 512 KiB, and a client on the same
-// Windows machine always fills them. So there it sends in small parts.
+// A pause takes effect after a native read pass. A single write on Windows
+// loopback can fill every 512 KiB read until the whole 8 MiB is queued.
+// Supply twice the stream's high-water mark, then offer the rest at once.
 const waiting = `
-	const { parentPort, workerData: { count, parts, ...options } } = require('node:worker_threads');
+	const { parentPort, workerData: { count, prefix, ...options } } = require('node:worker_threads');
 	const { request } = require('node:https');
 	const upload = Buffer.alloc(8 * 1024 * 1024, 7);
+	const ready = [];
+	parentPort.once('message', () => {
+		for (const req of ready) req.end(upload.subarray(prefix));
+		parentPort.postMessage(ready.length);
+	});
 	Promise.all(Array.from({ length: count }, (_, i) => new Promise((resolve) => {
 		const req = request({ ...options, path: options.path + i, agent: false, rejectUnauthorized: false }, (res) => {
 			let size = 0;
-			res.on('data', (chunk) => { size += chunk.length; });
+			let intact = true;
+			res.on('data', (chunk) => {
+				if (!chunk.equals(upload.subarray(size, size + chunk.length))) intact = false;
+				size += chunk.length;
+			});
 			res.on('error', () => resolve(0));
-			res.on('end', () => resolve(size));
+			res.on('end', () => resolve(res.statusCode === 200 && intact ? size : 0));
 		});
 		req.on('error', () => resolve(0));
-		if (!parts) return req.end(upload);
-		const next = (at) => at < upload.length ? req.write(upload.subarray(at, at + 65536), () => setTimeout(next, 1, at + 65536)) : req.end();
-		next(0);
+		req.write(upload.subarray(0, prefix), () => {
+			if (ready.push(req) === count) parentPort.postMessage('primed');
+		});
 	}))).then((sizes) => parentPort.postMessage(sizes));
 `;
 
@@ -95,31 +104,46 @@ describe.runIf(hasUWS && openssl)('an upload over direct TLS', () => {
 
 	it('waits at the client while the app does not read it', async () => {
 		const count = 16;
-		const reads = globalThis.__delayedBodyReads = new Map();
+		const queue = 64 * 1024;
+		const prefix = 2 * queue;
+		const reads = globalThis.__bodyBudgetRequests = new Map();
 		setFlagsFromString('--expose-gc');
 		const gc = runInNewContext('gc');
-		// Without what the uploads before left to be collected.
-		const memory = () => { gc(); return process.memoryUsage().arrayBuffers / 1024 / 1024; };
+		// Collect earlier uploads once. Repeating a full GC in each sample
+		// can hold the application past the ten-second pause limit.
+		gc();
+		const memory = () => process.memoryUsage().arrayBuffers / 1024 / 1024;
 		const before = memory();
 		const worker = new Worker(waiting, { eval: true, workerData: {
-			count, parts: process.platform === 'win32', host: '127.0.0.1', port: server.port, path: '/delayed-body-read?id=', method: 'POST',
+			count, prefix, host: '127.0.0.1', port: server.port, path: '/body-budget/large/video?hold&measure&mirror&id=', method: 'POST',
 			headers: { origin: `https://127.0.0.1:${server.port}`, 'content-type': 'application/octet-stream', 'content-length': 8 * 1024 * 1024 }
 		} });
 		try {
-			const answered = once(worker, 'message');
+			expect(await once(worker, 'message')).toEqual(['primed']);
 			await expect.poll(() => reads.size, { timeout: 20000 }).toBe(count);
-			// The clients could send all of it in this time.
+			// Let the server finish the pass that brought the first bytes.
+			await new Promise(resolve => setImmediate(resolve));
+			worker.postMessage('send');
+			expect(await once(worker, 'message')).toEqual([count]);
+			const answered = once(worker, 'message');
+			// All 16 clients have offered their full bodies. The app still waits.
 			let most = 0;
 			for (let i = 0; i < 40; i++) {
 				await new Promise((resolve) => setTimeout(resolve, 25));
 				most = Math.max(most, memory() - before);
 			}
-			// The queue of 64 KiB and what one read brings, not one read more for each.
-			expect(most).toBeLessThan(count);
 			for (const read of reads.values()) read.release();
 			expect((await answered)[0]).toEqual(Array(count).fill(8 * 1024 * 1024));
+			// Each reader counts the bytes immediately available at release,
+			// before any new socket input. Check each queue as well as total memory.
+			for (const read of reads.values()) {
+				expect(read.queued).toBeGreaterThanOrEqual(queue);
+				expect(read.queued).toBeLessThanOrEqual(prefix);
+			}
+			expect(most).toBeLessThan(count);
 		} finally {
-			delete globalThis.__delayedBodyReads;
+			for (const read of reads.values()) if (!read.finished) read.release?.();
+			delete globalThis.__bodyBudgetRequests;
 			await worker.terminate();
 		}
 	}, 60000);

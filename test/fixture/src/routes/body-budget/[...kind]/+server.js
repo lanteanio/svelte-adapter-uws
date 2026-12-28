@@ -1,7 +1,7 @@
 // What the request stream already holds: chunks a read hands back without
 // waiting for the network. The reads run in microtasks, so no socket input
 // can arrive while they are counted.
-async function drainQueued(reader) {
+async function drainQueued(reader, chunks = null) {
 	let queued = 0;
 	for (;;) {
 		let ready = false;
@@ -13,6 +13,7 @@ async function drainQueued(reader) {
 		const { done, value } = await read;
 		if (done) return { queued, read: null };
 		queued += value.byteLength;
+		chunks?.push(value);
 	}
 }
 
@@ -228,16 +229,18 @@ export async function POST({ request, url }) {
 		if (url.searchParams.has('hold')) await new Promise(resolve => { state.release = resolve; });
 		if (url.searchParams.has('measure')) {
 			const reader = request.body.getReader();
-			const { queued, read } = await drainQueued(reader);
+			const chunks = url.searchParams.has('mirror') ? [] : null;
+			const { queued, read } = await drainQueued(reader, chunks);
 			state.queued = queued;
 			let total = queued;
 			for (let next = read; next; ) {
 				const { done, value } = await next;
 				if (done) break;
 				total += value.byteLength;
+				chunks?.push(value);
 				next = reader.read();
 			}
-			return new Response(String(total));
+			return new Response(chunks ? Buffer.concat(chunks, total) : String(total));
 		}
 		if (url.searchParams.has('ignore')) {
 			return answer(new Response('ignored', url.searchParams.has('connhdr') ? { headers: { connection: 'keep-alive' } } : undefined));
