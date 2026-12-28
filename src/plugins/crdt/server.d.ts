@@ -45,6 +45,8 @@ export interface CrdtWireData {
  *
  * @param options - Only `binary` is read.
  */
+export function createCrdtWireCodec(options?: { binary?: true }): CrdtWireCodec;
+export function createCrdtWireCodec(options: { binary: false }): null;
 export function createCrdtWireCodec(options?: { binary?: boolean }): CrdtWireCodec | null;
 
 /**

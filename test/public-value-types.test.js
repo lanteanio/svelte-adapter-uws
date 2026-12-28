@@ -53,7 +53,12 @@ connect({ retryDenied: ['INTERNAL_ERROR', 'INTERNAL_ERROR'] });
 connect({ url, refreshOnUnauthorized: false });
 import { createCrdtWireCodec } from 'svelte-adapter-uws/plugins/crdt';
 // As the platform declares it, without the types of SvelteKit in this program.
-const codec = createCrdtWireCodec()!;
+const codec = createCrdtWireCodec();
+const enabled: typeof codec = createCrdtWireCodec({ binary: true });
+const disabled: null = createCrdtWireCodec({ binary: false });
+declare const binary: boolean;
+// @ts-expect-error A runtime option may disable the codec.
+const uncertain: typeof codec = createCrdtWireCodec({ binary });
 const wire: { encode: (event: string, data: unknown, state?: unknown) => Uint8Array | null } = codec;
 // @ts-expect-error The platform can send more than strings.
 const narrow: typeof codec.encode = (event: string, data: string) => null;
