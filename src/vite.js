@@ -278,10 +278,16 @@ function watchLegacySsrUrls(server, state) {
 		}
 		return ensure.call(this, url, ssr, ...args);
 	}
-	if (typeof ensure === 'function' && !Object.hasOwn(graph, 'ensureEntryFromUrl') &&
+	// Vite 5's ModuleGraph is a base class. A plugin subclass can redirect
+	// even a warm URL through an inherited method at any of the three steps.
+	const prototype = Object.getPrototypeOf(graph);
+	if (prototype && Object.getPrototypeOf(prototype) === Object.prototype &&
+		typeof ensure === 'function' && !Object.hasOwn(graph, 'ensureEntryFromUrl') &&
 		!Object.hasOwn(graph, '_ensureEntryFromUrl') && !Object.hasOwn(graph, '_getUnresolvedUrlToModule') &&
 		typeof graph._ssrUnresolvedUrlToModuleMap?.get === 'function') {
-		graph.ensureEntryFromUrl = ensureEntryFromUrl;
+		// A later plugin can copy this graph's fields into a subclass. Keep
+		// the method non-enumerable so it cannot hide the subclass resolver.
+		Object.defineProperty(graph, 'ensureEntryFromUrl', { value: ensureEntryFromUrl, writable: true, configurable: true });
 	}
 	server.ssrLoadModule = ssrLoadModule;
 	state.closeLegacyUrlWatch = () => {

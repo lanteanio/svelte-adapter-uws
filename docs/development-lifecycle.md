@@ -136,7 +136,9 @@ pass through that retry loop. An edit can still interrupt a warm import.
 For a plain URL that Vite 5 already knows, the adapter reuses the server
 graph entry. Vite still checks the module after resolving the URL, so an
 edit can invalidate it while the import is waiting. Query strings, client
-requests and custom graph lookups go through Vite's normal resolver.
+requests and per-instance overrides go through Vite's normal resolver.
+A plugin that supplies a subclass of Vite's module graph keeps control of
+URL resolution even after both sides of a redirect have loaded.
 
 On Vite 5, a superseded unfinished import blocks authentication and upgrades
 with 503 until it settles. The adapter then reloads current source and discards

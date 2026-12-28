@@ -450,6 +450,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   less. Imports interrupted by an edit still recover from circular dependencies.
 - For repeated server imports of the same URL on Vite 5, the adapter can
   reuse the module graph entry without an extra asynchronous lookup.
+  [Custom module graph subclasses](docs/development-lifecycle.md) still
+  resolve each import, so a plugin can redirect an already loaded URL.
 - The Vite `watch.cwd` test now waits for both files to appear in the
   watcher before saving them, so a slow initial scan cannot miss the edit.
 - The server logs once per process that a connection has reached `maxTopicsPerConnection`

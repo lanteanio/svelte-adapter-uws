@@ -379,6 +379,40 @@ export function open(ws) { state.count++; ws.send(JSON.stringify({ version, id, 
 
 const modes = Number(version.split('.')[0]) >= 6 ? ['legacy', 'runner'] : ['legacy'];
 for (const mode of modes) describe('startup file reconciliation in ' + mode, { timeout: 60_000 }, () => {
+	if (vite5) for (const [method, enforce] of [
+		['ensureEntryFromUrl', 'pre'], ['_ensureEntryFromUrl', 'pre'],
+		['_getUnresolvedUrlToModule', 'pre'], ['ensureEntryFromUrl', 'post']
+	]) {
+		it('keeps inherited ' + method + ' redirects in a ' + enforce + ' plugin on Vite 5', async () => {
+			const url = '/src/shared.js';
+			const other = '/src/unrelated.js';
+			let redirect = false;
+			const plugin = {
+				name: 'redirect-server-import', enforce,
+				configureServer(server) {
+					const graph = server.moduleGraph;
+					class RedirectGraph extends graph.constructor {
+						[method](id, ssr, ...args) {
+							return super[method](redirect && ssr && id === url ? other : id, ssr, ...args);
+						}
+					}
+					server.moduleGraph = Object.assign(new RedirectGraph(graph.resolveId), graph);
+				}
+			};
+			const f = await fixture({ mode, startup: 'unchanged', dropBackend: false,
+				sharedPlugin: [plugin, uws({ allowedOrigins: '*' })] });
+			try {
+				const shared = await f.server.ssrLoadModule(url);
+				const unrelated = await f.server.ssrLoadModule(other);
+				assert.notEqual(unrelated, shared);
+				redirect = true;
+				assert.equal(await f.server.ssrLoadModule(url), unrelated);
+				redirect = false;
+				assert.equal(await f.server.ssrLoadModule(url), shared);
+			} finally { await f.close(); }
+		});
+	}
+
 	if (vite5) it('respects a resolver installed after a Vite 5 module has loaded', async () => {
 		const f = await fixture({ mode, startup: 'unchanged', dropBackend: false });
 		const graph = f.server.moduleGraph;
