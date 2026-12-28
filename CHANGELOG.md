@@ -691,7 +691,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   enters, leaves, returns, sends a plain position or introduces a field.
   Later entries can use the new field name in the same pass. When the
   same entities update the same fields, it reuses their field lists.
-- A new entity at the end of a Smooth group can reuse an ID from a full
+- A new entity anywhere in a Smooth group can reuse an ID from a full
   dictionary without making the client read the earlier entries again.
 - An installed `setOperationalEventSink` now receives startup, readiness,
   TLS renewal, cluster and shutdown messages as structured `info` events.

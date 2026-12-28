@@ -225,7 +225,8 @@ describe('batched update frame (OP_UPDATE_BATCH)', () => {
 
 			function remove(kind) {
 				let stamp = 0;
-				const limit = ['eviction', 'general', 'replacement'].includes(kind) ? 3 : undefined;
+				const replacement = kind === 'replacement' || kind === 'early';
+				const limit = kind === 'general' ? 4 : replacement || kind === 'eviction' ? 3 : undefined;
 				const encoder = new SmoothEncodeDict(() => ++stamp, limit);
 				const dict = new SmoothDecodeDict(limit);
 				const frame = updates => encodeSmooth('update-batch', { updates }, encoder);
@@ -233,6 +234,7 @@ describe('batched update frame (OP_UPDATE_BATCH)', () => {
 				for (let i = 0; i < 4; i++) {
 					const updates = [point('a', i), point('b', i)];
 					if (limit) updates.push(point('c', i));
+					if (limit === 4) updates.push(point('d', i));
 					assert.deepEqual(decodeSmooth(frame(updates), dict).data.updates, updates);
 				}
 				const streams = dict.slots.get('a');
@@ -240,10 +242,10 @@ describe('batched update frame (OP_UPDATE_BATCH)', () => {
 				const x = dict.slots.get('b').get('x');
 				let updates = [{ key: 'a', remove: true }, point('b', 4)];
 				if (kind === 'new field') updates[1].data.brandNew = 1;
-				// Reassign an ID before the final row to exercise the general reader.
-				if (kind === 'general') updates = [{ key: 'a', remove: true }, point('d', 4), point('c', 4)];
-				// A replacement at the end can keep both earlier streams.
+				// Two ID assignments still exercise the general reader.
+				if (kind === 'general') updates = [{ key: 'a', remove: true }, point('e', 4), point('f', 4), point('d', 4)];
 				if (kind === 'replacement') updates = ['b', 'c', 'd'].map(key => point(key, 4));
+				if (kind === 'early') updates = ['b', 'd', 'c'].map(key => point(key, 4));
 				const single = kind === 'single' || kind === 'eviction';
 				const data = single ? { key: kind === 'eviction' ? 'd' : 'a' } : { updates };
 				const bytes = single ? encodeSmooth('remove', data, encoder) : frame(updates);
@@ -252,13 +254,14 @@ describe('batched update frame (OP_UPDATE_BATCH)', () => {
 				assert.equal(dict.slots.get('a'), streams);
 				assert.equal(dict.lastNum.get('a'), fields.deref());
 				assert.equal(dict.slots.get('b').get('x'), x);
-				if (limit) assert.deepEqual([...dict.byId.values()], ['a', 'b', 'c']);
+				if (limit) assert.deepEqual([...dict.byId.values()], ['a', 'b', 'c', 'd'].slice(0, limit));
 				assert.deepEqual(decodeSmooth(bytes, dict).data, data);
 				if (kind === 'general') {
-					assert.equal(dict.byId.get(1), 'd');
+					assert.equal(dict.byId.get(1), 'e');
+					assert.equal(dict.byId.get(2), 'f');
 					assert.equal(dict.slots.has('b'), false);
 				}
-				if (kind === 'replacement') {
+				if (replacement) {
 					assert.equal(dict.byId.get(0), 'd');
 					assert.equal(dict.slots.get('b').get('x'), x);
 					const next = ['b', 'c', 'd'].map(key => point(key, 5));
@@ -269,13 +272,36 @@ describe('batched update frame (OP_UPDATE_BATCH)', () => {
 				return { kind, streams, fields };
 			}
 
-			const held = ['group', 'new field', 'general', 'single', 'eviction', 'replacement'].map(remove);
+			const held = ['group', 'new field', 'general', 'single', 'eviction', 'replacement', 'early'].map(remove);
 			await new Promise(setImmediate);
 			global.gc();
 			assert.deepEqual(held.filter(row => row.fields.deref()).map(row => row.kind), []);
 			for (const { streams } of held) assert.ok(streams.has('x'));
 		`;
 		execFileSync(process.execPath, ['--expose-gc', '--input-type=module', '--eval', script], { windowsHide: true });
+	});
+
+	it('resolves a later reference to the new owner of a reassigned ID', () => {
+		let stamp = 0;
+		const encoder = new SmoothEncodeDict(() => ++stamp, 3);
+		const dict = new SmoothDecodeDict(3);
+		const point = (key, n) => ({ key, data: { x: n, y: n + 1, hp: 100 } });
+		const frame = updates => encodeSmooth('update-batch', { updates }, encoder);
+		for (let i = 0; i < 4; i++) {
+			const updates = ['a', 'b', 'c'].map(key => point(key, i));
+			expect(decodeSmooth(frame(updates), dict).data.updates).toEqual(updates);
+		}
+		const rows = [point('b', 4), point('d', 4), { key: 'c', remove: true }];
+		const bytes = frame(rows);
+		// D takes ID zero. Point the final removal at that ID instead of C.
+		expect([...bytes.subarray(5, 10)]).toEqual([OP_STATE_DELTA, 0, 0, 1, 100]);
+		expect([...bytes.subarray(16, 18)]).toEqual([4, 4]);
+		bytes[17] = 2;
+		expect(decodeSmooth(bytes, dict).data.updates).toEqual([rows[0], rows[1], { key: 'd', remove: true }]);
+		expect(dict.byId.get(0)).toBe('d');
+		expect(dict.slots.has('a')).toBe(false);
+		expect(dict.slots.has('d')).toBe(false);
+		expect(dict.slots.has('c')).toBe(true);
 	});
 
 	it('mixed sub-forms round-trip in one frame sharing one stamp', () => {

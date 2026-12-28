@@ -1727,8 +1727,8 @@ const noStreams = { list: [], fields: [] };
 /**
  * Read a group of distinct entities in one pass. Known streams change in place
  * and are restored on failure; everything else waits for the last bit. Return
- * undefined for a group that needs the general decoder (an id reused
- * before the last row, limited room, a repeated entity or a binary state), null
+ * undefined for a group that needs the general decoder (a reference
+ * to a reassigned id, limited room, a repeated entity or a binary state), null
  * for a malformed payload.
  * @param {ByteReader} r
  * @param {SmoothDecodeDict} dict
@@ -1746,10 +1746,13 @@ function readKnownBatch(r, dict, count) {
 	let opened;
 	let assigned;
 	let displaced;
+	let reusedRef = -1;
 	let stagedFields;
 	for (let i = 0; i < count; i++) {
 		const sub = r.u8();
 		const ref = r.varint();
+		// A second reference to the reassigned id needs the staged dictionary.
+		if (ref === reusedRef) return;
 		let order = rows[i];
 		let key;
 		if (order?.ref === ref) {
@@ -1769,12 +1772,11 @@ function readKnownBatch(r, dict, count) {
 				r.pos--;
 				key = readStagedKey(r, dict, assigned ??= createStagedKeys());
 				if (assigned.addedCount * 2 !== assigned.list.length) {
-					// Only the last row can reuse an id without changing how later
-					// references resolve. Make room only for a fresh stream map.
-					if (i + 1 !== count || opened || assigned.list.length !== 2 || sub !== OP_STATE_DELTA) return;
+					// One assignment can replace an unused entity with a fresh stream map.
+					if (opened || assigned.list.length !== 2 || sub !== OP_STATE_DELTA) return;
+					reusedRef = assigned.list[0] + 2;
 					displaced = dict.byId.get(assigned.list[0]);
 					if (!dict.slots.has(displaced) || dict.baseline.has(key)) return;
-					for (const prior of updates) if (prior.key === displaced) return;
 				}
 			} else {
 				key = dict.byId.get(ref - 2);
@@ -1793,7 +1795,8 @@ function readKnownBatch(r, dict, count) {
 			if (streams) order = numericOrders.get(streams);
 			else {
 				// The streams of a new entity stay out of the dictionary until the end.
-				if (opened?.has(key) || (displaced === undefined && dict.baseline.size + count > dict.maxEntries)) return;
+				const replacing = displaced !== undefined && !opened;
+				if (opened?.has(key) || (!replacing && dict.baseline.size + count > dict.maxEntries)) return;
 				(opened ??= new Set()).add(key);
 			}
 			if (!order) {
@@ -1846,6 +1849,9 @@ function readKnownBatch(r, dict, count) {
 		const data = head ? buildDeltaBase(base, head.litPairs, head.remFields) : { ...base };
 		rows[i] = head ? { list: order.list, fields, head, streams } : order;
 		updates[i] = { key, data };
+	}
+	if (displaced !== undefined) {
+		for (const row of updates) if (row.key === displaced) return;
 	}
 	if (!readStreams(new BitReader(r._buf, r.pos), rows, updates)) return null;
 	if (assigned) commitStagedKeys(dict, assigned);
