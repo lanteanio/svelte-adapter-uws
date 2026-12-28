@@ -30,8 +30,10 @@ const WORKER_BOOT_TIMEOUT_MS = 60000;
 /**
  * The originating-side relay coalescer, one per worker. Wired into
  * createTestServer as `__onPublish`. It mirrors handler/relay.js: single publishes
- * of one turn coalesce into a single `publish-batch` (setTimer(0) here, an
- * immediate in production); a fast-path publishBatched travels as its own
+ * of one turn coalesce into a single `publish-batch`. The simulation uses
+ * `setTimer(flush, 0)` and calls `unref()` when available. Production keeps
+ * its `setImmediate` referenced so an otherwise idle worker runs the flush
+ * before it can sleep or exit. A fast-path publishBatched travels as its own
  * `publish-batched` frame (matching the separate production IPC type), between
  * the publishes before and after it. The flush hands the frames to the bus, which
  * models the primary forward.

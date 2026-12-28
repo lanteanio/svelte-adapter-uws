@@ -617,7 +617,9 @@ if (!origin && !host_header && !protocol_header && !is_tls) {
 // level - N publishes from N socket handlers in the same iteration produce N
 // batches instead of one. `setImmediate` lands in libuv's check phase, right
 // after the poll phase has dispatched every ready socket message, and does
-// not add the 1 ms minimum of a timer.
+// not add the 1 ms minimum of a timer. The immediate stays referenced so a
+// batch queued by a timer or immediate callback keeps an otherwise idle
+// worker awake until the flush runs.
 
 
 // - Platform (exposed to SvelteKit via event.platform) ----------------------

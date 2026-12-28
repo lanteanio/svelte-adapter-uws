@@ -68,6 +68,8 @@ Setting `CLUSTER_MODE=reuseport` on non-Linux platforms is an error (SO_REUSEPOR
 
 `platform.publish()` is automatically relayed across all workers via the primary thread, so subscribers on any worker receive the message. This is built in - no external pub/sub needed. The relay is batched: a SvelteKit action that calls `publish()` multiple times sends one batch per event-loop turn instead of one message per call. The other workers receive the events of one worker in the order of its calls, whichever publish method each call used.
 
+The relay keeps its pending `setImmediate` referenced. An otherwise idle worker can flush events published by a timer or an immediate callback without waiting for more traffic.
+
 The built-in relay provides cluster-wide **fan-out**, not a multi-origin sequence authority.
 
 In a multi-worker runtime, publish calls therefore must either omit the promise with `{ seq:false }`, or carry an externally allocated positive seq with `{ relay:false }` while that external ordered source performs the fan-out (a caller that publishes through a wrapper performing that fan-out passes the seq without `relay` and leaves it to the wrapper; see its documentation).

@@ -1400,8 +1400,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With several workers, `publishBatched` no longer overtakes a `publish`,
   `batch` or `relayCoalesced` made before it. Clients on the other workers kept
   the older value.
-- Events published from a timer or an immediate leave for the other workers at
-  once. On a quiet worker they waited up to a second for the next timer.
+- The relay keeps its `setImmediate` referenced so a quiet worker flushes events
+  published from a timer or an immediate callback. Those events used to wait
+  up to a second for the next timer.
 - When the network drops before the server's `welcome` arrives, the client
   reconnects on `online` even while the old socket is still closing. It used to
   report `open` on that socket and never dialed again.
