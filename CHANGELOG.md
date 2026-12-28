@@ -901,8 +901,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   RPC reply. Tracking the order leaves application events and sync replies
   unchanged, including their own keys when copied with `Object.assign`.
 - A cell-batch departure buffered behind a live Smooth sync reply now removes
-  a peer first named by that reply. The corresponding witness update still
-  reaches the channel in the same frame.
+  a peer first named by that reply or placed in another cell before it.
+  A newer placement still protects a peer from a stale departure. Other
+  updates in the same batch still reach the channel.
 - The waiting-room browser tests build their own copies of both servers.
   Rebuilding the same fixtures with Vitest no longer removes their entry
   files. The browser launchers also handle a literal `#` in a directory name.

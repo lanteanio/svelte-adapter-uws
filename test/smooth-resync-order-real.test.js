@@ -109,7 +109,7 @@ describe('smooth roster ordering on a live socket', () => {
 
 	const entry = (key, x) => ({ key, state: { x, y: 0 } });
 	for (const mode of ['fresh', 'soft']) for (const transportStyle of ['direct', 'async', 'copy', 'rpc']) {
-		for (const scenario of ['before', 'depart', 'newerOwn', 'disconnect', 'batch', 'public', 'empty', 'cellPaused', 'cellUnpaused', 'cellPrior']) {
+		for (const scenario of ['before', 'depart', 'newerOwn', 'disconnect', 'batch', 'public', 'empty', 'cellPaused', 'cellUnpaused', 'cellPrior', 'cellOrder']) {
 			it(`${mode} ${transportStyle} ${scenario}`, async () => {
 				useCells = Number(scenario.startsWith('cell'));
 				rpcReply = transportStyle === 'rpc';
@@ -159,7 +159,14 @@ describe('smooth roster ordering on a live socket', () => {
 				await waitFor(() => channel.self === 'me' && keys().length === 2);
 				expect(keys()).toEqual(['bob', 'departing']);
 
-				const paused = scenario === 'cellPaused' || scenario === 'cellPrior';
+				function place(key, x) {
+					return sendJson({ topic: '__smoothcell:roster#1,0', event: 'update', data: { key, data: { x, y: 0 } }, t: Date.now() });
+				}
+				if (scenario === 'cellOrder') {
+					place('departing', 4);
+					await waitFor(() => states().departing === 4);
+				}
+				const paused = scenario === 'cellPaused' || scenario === 'cellPrior' || scenario === 'cellOrder';
 				if (paused) reader.pause();
 				if (mode === 'fresh') channel.resync();
 				else { visibility(true); visibility(false); }
@@ -221,6 +228,26 @@ describe('smooth roster ordering on a live socket', () => {
 					await waitFor(() => pending.size === 0 && decoded.includes(88));
 					await pause(50);
 					expect(states().departing).toBe(88);
+				} else if (scenario === 'cellOrder') {
+					const peers = ['departing', 'early', 'late', 'base', 'moved', 'bad'];
+					let buffered = reader._socket.readableLength;
+					buffered += place('early', 5);
+					buffered += place('base', 6);
+					buffered += sendReply(requests[1], [entry('me', 0), ...peers.map((key, i) => entry(key, 88 + i))]);
+					buffered += place('late', 7);
+					buffered += place('moved', 8);
+					buffered += place('bad', 123);
+					buffered += sendFrame('update', 'base', { x: 9, y: 0 });
+					buffered += sendFrame('update', 'moved', { x: 10, y: 0 });
+					buffered += sendJson({ topic: '__smoothcell:roster#0,0', event: 'cell-batch', data: {
+						t: Date.now(), entries: [...peers.map((key) => ({ key, remove: true })), { key: 'witness', data: { x: 77, y: 0 } }]
+					} });
+					await waitFor(() => reader._socket.readableLength >= buffered);
+					reader.resume();
+					await waitFor(() => decoded.includes(88) && decoded.includes(77));
+					// Only a valid placement after the roster can defeat a removal from another cell.
+					expect(states()).toEqual({ late: 7, moved: 10, witness: 77 });
+					expect(decoded.sort((a, b) => a - b)).toEqual([0, 0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 77, 88, 89, 90, 91, 92, 93, 123]);
 				} else {
 					let buffered = reader._socket.readableLength;
 					const victim = scenario === 'cellPrior' ? 'departing' : 'guest';

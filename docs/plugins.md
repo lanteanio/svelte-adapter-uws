@@ -1707,6 +1707,8 @@ Pull mode schedules no frame loop or fallback command timer. Keep sampling even 
 
 **Mechanics:** The client tracks receive order privately. Replies and application events keep their original keys, including when you copy them with `Object.assign`. If you also copy the `states` array, keep its row objects and the reply’s topic, caller, timestamp and acknowledgement fields.
 
+**Mechanics:** A new roster clears earlier cell placements. Until a valid cell update places a peer again, a removal from any cell can remove that peer. A later placement protects it from removals sent to its previous cell. An update on the base topic changes state without changing the placement.
+
 **Mechanics:** While the connection is open, the channel repeats a failed `sync()` on its own, first after about a second and then with growing pauses of up to about 15 seconds. A rejection with the `code` `'FORBIDDEN'`, `'UNAUTHENTICATED'` or `'OUTDATED'` is final until the next connection or an explicit `resync()`.
 
 **Required action:** Show `channel.refused` to the user, or observe it with `channel.onRefused(cb)`. It is `{ code, message }` as soon as the server refuses a `sync()`, for example because the room is full, and `null` again after the next one that works. Refuse with `OUTDATED` when the page was built with another `apply` than the server runs, and ask the user to reload. A `sync()` that got no answer is no refusal: reject it without a `code` or with `TIMEOUT`, `DISCONNECTED` or `CONNECTION_CLOSED`.

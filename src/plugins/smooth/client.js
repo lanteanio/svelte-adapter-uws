@@ -633,12 +633,18 @@ export function createSmoothChannel(options) {
 
 	// One authority update (a single frame, or one entry of a batched frame).
 	// `data` is the state as it came, packed or not; `t` is the server stamp.
-	function ingestUpdate(key, data, t, recvMono) {
+	function ingestUpdate(key, data, t, recvMono, cellKey) {
 		if (typeof key !== 'string') return;
 		const s = unpackState(data);
 		if (s === UNPACK_FAILED) return;
+		if (cellKey !== undefined) cellOf.set(key, cellKey);
 		const wasRemote = selfKey === null || key !== selfKey;
-		if (syncChanges !== null) syncChanges.set(key, { state: s, t, recvMono, cellKey: cellOf.get(key), wasRemote, receipt: currentFrameReceipt() });
+		if (syncChanges !== null) {
+			const receipt = currentFrameReceipt();
+			// A base update changes the state without placing it in a new cell.
+			const placement = cellKey !== undefined ? { cellKey, receipt } : cellOf.size ? syncChanges.get(key)?.placement : undefined;
+			syncChanges.set(key, { state: s, t, recvMono, placement, wasRemote, receipt });
+		}
 		// An own-key update never enters the remote set (no ghost twin).
 		// While commands are in flight the acknowledgement is the
 		// reconciliation carrier and the frame is dropped; with nothing
@@ -763,16 +769,20 @@ export function createSmoothChannel(options) {
 	function ingestCellEntry(event, key, data, t, cellKey, recvMono) {
 		if (destroyed || typeof key !== 'string') return;
 		if (event === 'update') {
-			cellOf.set(key, cellKey);
-			ingestUpdate(key, data, t, recvMono);
+			ingestUpdate(key, data, t, recvMono, cellKey);
 		} else if (event === 'remove') {
 			// A synchronized roster has no placement until its first update.
 			// Once placed, only the current cell can remove the entity.
 			const current = cellOf.get(key);
 			if (current === undefined ? !merged.has(key) : current !== cellKey) {
-				// The peer may first appear in the sync reply already on the wire.
-				// Preserve an unknown-cell removal until that roster is applied.
-				if (current === undefined && syncChanges !== null) syncChanges.set(key, { remove: true, t, receipt: currentFrameReceipt() });
+				// The roster clears earlier placements. A removal that looks stale
+				// now can still apply if the reply arrived after the last placement.
+				if (syncChanges !== null) {
+					const change = syncChanges.get(key);
+					const removal = { remove: true, t, receipt: currentFrameReceipt() };
+					if (change?.placement) change.otherCellRemoval = removal;
+					else syncChanges.set(key, removal);
+				}
 				return;
 			}
 			cellOf.delete(key);
@@ -844,7 +854,8 @@ export function createSmoothChannel(options) {
 	let syncInFlight = false;
 	// Retain the last decoded change per peer while a bound channel waits for
 	// its roster. Frames following the reply can arrive before its promise runs.
-	/** @type {Map<string, { state: any, t: number | undefined, recvMono: number, cellKey: string | undefined, wasRemote: boolean, receipt: number | undefined } | { remove: true, t: number | undefined, receipt: number | undefined }> | null} */
+	/** @typedef {{ remove: true, t: number | undefined, receipt: number | undefined }} Removal */
+	/** @type {Map<string, { state: any, t: number | undefined, recvMono: number, placement?: { cellKey: string, receipt: number }, otherCellRemoval?: Removal, wasRemote: boolean, receipt: number | undefined } | Removal> | null} */
 	let syncChanges = null;
 	/** @type {(() => void) | null} */
 	let stopSyncReceipts = null;
@@ -934,6 +945,13 @@ export function createSmoothChannel(options) {
 				const receipt = syncReplyReceipt(reply);
 				if (receipt !== undefined && syncChanges !== null) {
 					for (const [key, change] of syncChanges) {
+						if (change.placement && change.placement.receipt <= receipt) {
+							change.placement = undefined;
+							if (change.otherCellRemoval?.receipt > receipt) {
+								syncChanges.set(key, change.otherCellRemoval);
+								continue;
+							}
+						}
 						if (change.receipt !== undefined && change.receipt <= receipt) syncChanges.delete(key);
 					}
 				}
@@ -975,7 +993,7 @@ export function createSmoothChannel(options) {
 							own = change.state;
 						} else {
 							merged.set(key, change.state);
-							if (change.cellKey !== undefined) cellOf.set(key, change.cellKey);
+							if (change.placement) cellOf.set(key, change.placement.cellKey);
 							if (!soft || !change.wasRemote) smoother.ingestUpdate(key, change.state, change.t, change.recvMono);
 						}
 					}
