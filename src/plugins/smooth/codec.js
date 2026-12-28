@@ -1746,6 +1746,7 @@ function readKnownBatch(r, dict, count) {
 	let opened;
 	let assigned;
 	let displaced;
+	let vacant = 0;
 	let stagedFields;
 	for (let i = 0; i < count; i++) {
 		const sub = r.u8();
@@ -1774,7 +1775,9 @@ function readKnownBatch(r, dict, count) {
 					// Each fresh stream map needs a distinct, unused entity to replace.
 					if (assigned.addedCount || sub !== OP_STATE_DELTA) return;
 					const old = dict.byId.get(assigned.list[assigned.list.length - 2]);
-					if (!dict.slots.has(old) || dict.baseline.has(key)) return;
+					if (dict.baseline.has(key)) return;
+					// A previous removal can leave an id without a baseline to release.
+					if (!dict.baseline.has(old) && dict.baseline.size + ++vacant > dict.maxEntries) return;
 					(displaced ??= new Set()).add(old);
 					if (displaced.size * 2 !== assigned.list.length) return;
 				}
@@ -1857,7 +1860,7 @@ function readKnownBatch(r, dict, count) {
 	if (!readStreams(new BitReader(r._buf, r.pos), rows, updates)) return null;
 	if (assigned) commitStagedKeys(dict, assigned);
 	if (displaced) {
-		for (const key of displaced) if (dict.slots.has(key)) clearKeyState(dict, key);
+		for (const key of displaced) if (dict.baseline.has(key)) clearKeyState(dict, key);
 	}
 	if (stagedFields) commitStagedKeys(dict.fields, stagedFields);
 	for (let i = 0; i < count; i++) {

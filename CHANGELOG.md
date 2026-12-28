@@ -695,6 +695,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   even on the first repeat after an existing field resumes changing.
 - Several new entities in a Smooth group can reuse IDs from a full
   dictionary without making the client read the earlier entries again.
+  This also works for IDs left by removals when the new states fit.
 - An installed `setOperationalEventSink` now receives startup, readiness,
   TLS renewal, cluster and shutdown messages as structured `info` events.
   Without a sink the runtime keeps its existing console output.

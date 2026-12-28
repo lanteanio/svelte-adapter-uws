@@ -748,6 +748,56 @@ describe('smooth stateful dictionary bounds', () => {
 		expect(decDefault.baseline.size).toBe(DEFAULT_MAX_ENTRIES);
 	});
 
+	it('drops the old literal state even when the ID eviction hook records it', () => {
+		const encoder = new SmoothEncodeDict(() => 1000, 3);
+		const dict = new SmoothDecodeDict(3);
+		const displaced = [];
+		dict.onEvict = name => displaced.push(name);
+		const read = updates => {
+			const bytes = encodeSmooth('update-batch', { updates }, encoder);
+			expect(decodeSmooth(bytes, dict).data.updates).toEqual(updates);
+		};
+		const point = key => ({ key, data: { hp: 10 } });
+		read([{ key: 'a', data: { label: 'a' } }, point('b'), point('c')]);
+		expect(dict.slots.has('a')).toBe(false);
+		read([point('b'), point('d'), point('c')]);
+		expect(displaced).toEqual(['a']);
+		expect([...dict.baseline.keys()]).toEqual(['b', 'c', 'd']);
+		expect([...dict.lastNum.keys()]).toEqual(['b', 'c', 'd']);
+	});
+
+	it('reuses IDs left by removals only when the new baselines fit', () => {
+		const encoder = new SmoothEncodeDict(() => 1000, 3);
+		const dict = new SmoothDecodeDict(3);
+		const crowded = new SmoothDecodeDict(3);
+		const group = (keys, hp) => encodeSmooth('update-batch', {
+			updates: keys.map(key => ({ key, data: { hp } }))
+		}, encoder);
+		const frames = [
+			group(['a', 'b', 'c'], 100),
+			encodeSmooth('remove', { key: 'a' }, encoder),
+			encodeSmooth('remove', { key: 'b' }, encoder)
+		];
+		for (const frame of frames) {
+			expect(decodeSmooth(frame, dict)).not.toBeNull();
+			expect(decodeSmooth(frame, crowded)).not.toBeNull();
+		}
+		const next = group(['c', 'd', 'e'], 99);
+		// An inline name occupies a baseline without taking either free ID.
+		expect(decodeSmooth(inlineDeltaFrame('extra', 'hp', 55), crowded)).not.toBeNull();
+		expect(decodeSmooth(next, crowded)).toBeNull();
+		expect([...crowded.byId.values()]).toEqual(['a', 'b', 'c']);
+		expect([...crowded.baseline.keys()]).toEqual(['c', 'extra']);
+		expect(crowded.slots.get('c').get('hp')).toEqual(dict.slots.get('c').get('hp'));
+
+		const hp = dict.slots.get('c').get('hp');
+		expect(decodeSmooth(next.subarray(0, -1), dict)).toBeNull();
+		expect([...dict.byId.values()]).toEqual(['a', 'b', 'c']);
+		expect(decodeSmooth(next, dict).data.updates).toEqual(['c', 'd', 'e'].map(key => ({ key, data: { hp: 99 } })));
+		expect([...dict.byId.values()]).toEqual(['d', 'e', 'c']);
+		expect(dict.slots.get('c').get('hp')).toBe(hp);
+	});
+
 	it('stays in lockstep across single-entity and update-batch LRU eviction with symmetric dicts', () => {
 		const enc = new SmoothEncodeDict(scriptedTime([1000, 1016, 1032, 1048, 1064, 1080]), 2);
 		const dec = new SmoothDecodeDict(2);

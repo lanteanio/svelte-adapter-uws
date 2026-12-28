@@ -283,7 +283,6 @@ describe('batched update frame (OP_UPDATE_BATCH)', () => {
 					const updates = [point('a', i), point('b', i)];
 					if (limit) updates.push(point('c', i));
 					if (limit === 4) updates.push(point('d', i));
-					if (kind === 'general') updates[2] = { key: 'c', data: [i] };
 					assert.deepEqual(decodeSmooth(frame(updates), dict).data.updates, updates);
 				}
 				const streams = dict.slots.get('a');
@@ -292,8 +291,8 @@ describe('batched update frame (OP_UPDATE_BATCH)', () => {
 				let updates = [{ key: 'a', remove: true }, point('b', 4)];
 				if (kind === 'new field') updates[1].data.brandNew = 1;
 				if (multiple) updates = ['b', 'd', 'e', 'f'].map(key => point(key, 4));
-				// C has no streams to replace, so its reassignment needs the general reader.
-				if (kind === 'general') updates = [{ key: 'a', remove: true }, point('e', 4), point('f', 4), point('d', 4)];
+				// The plain state at E makes this group use the general reader.
+				if (kind === 'general') updates = [{ key: 'a', remove: true }, { key: 'e', data: [4] }, point('f', 4), point('d', 4)];
 				if (kind === 'replacement') updates = ['b', 'c', 'd'].map(key => point(key, 4));
 				if (kind === 'early') updates = ['b', 'd', 'c'].map(key => point(key, 4));
 				const single = kind === 'single' || kind === 'eviction';

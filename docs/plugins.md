@@ -1794,7 +1794,9 @@ A removal in a group or a standalone frame clears the cached order only
 after the full frame passes these checks. Reassigning the entity's ID
 also clears the order. Several new entities can take the IDs of entities
 absent from the group. The client can keep the other streams in place
-even if more rows follow.
+even if more rows follow. When a removal left an ID without a state,
+the decoder checks that the new state still fits. Inline keys can occupy
+space without taking an ID.
 If a later row refers to a reassigned ID, the decoder resolves it against
 the new assignment. If a displaced entity returns, its first update
 supplies a fresh set of fields.
