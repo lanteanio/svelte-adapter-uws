@@ -650,6 +650,7 @@ export function createSmoothChannel(options) {
 		lastFrameAt = recvMono;
 		merged.set(key, s);
 		smoother.ingestUpdate(key, s, t, recvMono);
+		if (syncChanges !== null) syncChanges.set(key, { state: s, t, recvMono, cellKey: cellOf.get(key) });
 		revision++;
 	}
 
@@ -658,6 +659,7 @@ export function createSmoothChannel(options) {
 		lastFrameAt = recvMono;
 		merged.delete(key);
 		smoother.ingestRemove(key);
+		if (syncChanges !== null) syncChanges.set(key, null);
 		revision++;
 	}
 
@@ -831,6 +833,10 @@ export function createSmoothChannel(options) {
 	let synced = false;
 	let hasRoster = false;
 	let syncInFlight = false;
+	// Retain the last decoded change per peer while a bound channel waits for
+	// its roster. Frames following the reply can arrive before its promise runs.
+	/** @type {Map<string, { state: any, t: number | undefined, recvMono: number, cellKey: string | undefined } | null> | null} */
+	let syncChanges = null;
 	// When to ask again after a failed sync. A permanent refusal leaves it at
 	// Infinity: only a new connection or an explicit resync() asks again.
 	let syncRetryAt = Infinity;
@@ -860,6 +866,7 @@ export function createSmoothChannel(options) {
 			if (syncInFlight && hasRoster) {
 				binding++;
 				syncInFlight = false;
+				syncChanges = null;
 			}
 			hasRoster = false;
 		}
@@ -871,6 +878,7 @@ export function createSmoothChannel(options) {
 		}
 		synced = false;
 		syncInFlight = true;
+		syncChanges = tapUnsub === null ? null : new Map();
 		syncRetryAt = Infinity;
 		const sendMono = monotonicNow();
 		/** @type {any} */
@@ -929,10 +937,25 @@ export function createSmoothChannel(options) {
 				cellOf.clear();
 				if (stampT !== undefined) smoother.clock.seed(stampT, sendMono, recvMono);
 				const { own, bulk } = applyCatalog(states);
-				if (soft) smoother.compact(merged);
-				if (bulk.length > 0) {
-					smoother.ingest({ event: 'bulk', data: bulk, t: stampT }, recvMono);
+				const catalogBulk = syncChanges === null ? bulk : bulk.filter((entry) => !syncChanges.has(entry.key));
+				if (catalogBulk.length > 0) {
+					smoother.ingest({ event: 'bulk', data: catalogBulk, t: stampT }, recvMono);
 				}
+				if (syncChanges !== null) {
+					for (const [key, change] of syncChanges) {
+						if (change === null) {
+							merged.delete(key);
+							cellOf.delete(key);
+							if (!soft) smoother.ingestRemove(key);
+						} else {
+							merged.set(key, change.state);
+							if (change.cellKey !== undefined) cellOf.set(key, change.cellKey);
+							if (!soft) smoother.ingestUpdate(key, change.state, change.t, change.recvMono);
+						}
+					}
+					syncChanges = null;
+				}
+				if (soft) smoother.compact(merged);
 				// Arm the ease AFTER the rings exist so each entity eases toward the
 				// position the new basis renders, not a guess made before the rebuild.
 				if (easeFrom !== null) smoother.armResumeEase(easeFrom, resumeEaseMs);
@@ -960,6 +983,7 @@ export function createSmoothChannel(options) {
 			.finally(() => {
 				if (destroyed || current !== binding) return;
 				syncInFlight = false;
+				syncChanges = null;
 				if (outQueue.length > 0 || !synced) scheduleFlush();
 				// Last, because the callback may call resync() at once.
 				if (refusal !== null) setRefused(refusal.code, String(refusal.message ?? ''));
@@ -1114,6 +1138,7 @@ export function createSmoothChannel(options) {
 		binding++;
 		synced = false;
 		syncInFlight = false;
+		syncChanges = null;
 		syncRetryAt = Infinity;
 		syncFailures = 0;
 		if (s === 'open') resync(hasRoster ? 'soft' : 'fresh');
@@ -1468,6 +1493,7 @@ export function createSmoothChannel(options) {
 		destroy() {
 			if (destroyed) return;
 			destroyed = true;
+			syncChanges = null;
 			detachCells();
 			cellOf.clear();
 			if (tapUnsub !== null) tapUnsub();

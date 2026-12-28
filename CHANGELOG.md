@@ -893,6 +893,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The direct TLS upload test now checks each unread request queue and the server's
   memory after the first read pass. A Windows client on the same machine can send a
   whole upload in that pass, before a pause can take effect.
+- A Smooth channel keeps peers that arrive during a live resync and keeps later
+  departures removed. The sync roster no longer replaces those newer changes,
+  whether the channel rebuilds after `resync()` or resumes on a surviving socket.
 - The waiting-room browser tests build their own copies of both servers.
   Rebuilding the same fixtures with Vitest no longer removes their entry
   files. The browser launchers also handle a literal `#` in a directory name.
