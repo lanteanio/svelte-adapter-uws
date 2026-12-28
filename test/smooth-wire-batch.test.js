@@ -211,8 +211,14 @@ describe('batched update frame (OP_UPDATE_BATCH)', () => {
 		expect(read(4, 99)).toBe(OP_STATE_DELTA);
 		expect(reads).toBeGreaterThan(0);
 		reads = 0;
+		// The numeric head is complete. Its next repeat can use the row
+		// directly, without looking up the entity's field names again.
+		const orders = dict.lastNum;
+		let lookups = 0;
+		Object.defineProperty(dict, 'lastNum', { get() { lookups++; return orders; } });
 		expect(read(5, 98)).toBe(OP_STATE_DELTA_SAME);
 		expect(reads).toBe(0);
+		expect(lookups).toBe(0);
 	});
 
 	it.each([false, true])('reuses live streams and releases rejected ones (known field name = %s)', (known) => {
