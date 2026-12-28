@@ -456,6 +456,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   server no longer visits every item to merge deletions before writing the bytes.
 - On a first sync after an edit, the CRDT authority no longer encodes the whole
   document twice in the same format to answer a client with an empty state vector.
+- When a tab is missing a small CRDT edit, the authority can send just that
+  edit without encoding the whole document to compare sizes.
 - Replacing one ordinary map value in a CRDT document is faster. The authority
   checks the update directly instead of decoding it twice.
 - A client update that would take a CRDT document within a few hundred bytes of

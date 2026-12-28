@@ -441,6 +441,51 @@ describe('the size of a document after an update, told before it is applied', ()
 		}
 	});
 
+	it('writes only the missing item when a tab catches up with a large board', async () => {
+		const editor = editorOf(7, state);
+		const peer = editorOf(8, state);
+		const authority = await open(state);
+		const vector = Y.encodeStateVector(peer);
+		const update = sent(editor, () => editor.getText('t').insert(7, 'x'));
+		expect(authority.admitUpdate('t', update).applied).toBe(true);
+		const expected = Y.encodeStateAsUpdate(editor, vector);
+		const written = vi.spyOn(Y.UpdateEncoderV1.prototype, 'writeInfo');
+		try {
+			const delta = authority.diff('t', vector);
+			expect(delta).toEqual(expected);
+			expect(written).toHaveBeenCalledTimes(1);
+			Y.applyUpdate(peer, delta);
+			const whole = Y.encodeStateAsUpdate(editor);
+			expect(Y.encodeStateAsUpdate(peer)).toEqual(whole);
+			expect(authority.documentBytes('t')).toBe(whole.length);
+			expect(authority.diff('t')).toEqual(whole);
+		} finally {
+			written.mockRestore();
+			authority.destroy();
+		}
+	});
+
+	it('still sends the shorter full update when a split string fits the byte budget', async () => {
+		const editor = editorOf(1_000_000_000);
+		const peer = editorOf(editor.clientID);
+		const whole = sent(editor, () => editor.getText('t').insert(0, 'abcdef'));
+		peer.getText('t').insert(0, 'ab');
+		peer.clientID = 8;
+		const vector = Y.encodeStateVector(peer);
+		const expanded = Y.encodeStateAsUpdate(editor, vector);
+		expect(expanded.length).toBeGreaterThan(whole.length);
+		const authority = await open(Uint8Array.of(0, 0));
+		try {
+			expect(authority.admitUpdate('t', whole).applied).toBe(true);
+			const reply = authority.diff('t', vector);
+			expect(reply).toEqual(whole);
+			Y.applyUpdate(peer, reply);
+			expect(peer.getText('t').toString()).toBe('abcdef');
+		} finally {
+			authority.destroy();
+		}
+	});
+
 	it.each([false, true])('holds a document no longer than the bytes it is stored in after replacements (saved: %s)', async (save) => {
 		const start = editorOf(1000);
 		start.transact(() => {

@@ -5685,6 +5685,12 @@ export function createCrdtAuthority(options = {}) {
 								return delta;
 							}
 						} else {
+							// A full v1 update writes at least one info byte per struct.
+							// With nothing left to merge, a smaller delta already fits
+							// without encoding the whole document for the comparison.
+							const store = rec.doc.store;
+							if (!rec.mergeDeletes && !store.pendingStructs && !store.pendingDs &&
+								delta.byteLength <= maxDocumentBytes && delta.byteLength <= countStructs(rec.doc)) return delta;
 							const full = refreshExactBytes(rec).encoded;
 							if (delta.byteLength <= full.byteLength && delta.byteLength <= maxDocumentBytes) {
 								return delta;
