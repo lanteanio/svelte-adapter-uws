@@ -127,6 +127,12 @@ often than the ticks also has unchanged ticks while it moves. Without the
 repeat, viewers go past the stop by up to `extrapolateMs` before they return
 to it, and report the room as stalled after `stallMs`.
 
+The limit is a duration. For example, an entity moving at 600 pixels per
+second can appear 48 pixels past its stop when the render time is 80 ms
+ahead of the last received sample. After a pause, the first frame can
+still show that motion if it runs before the viewer reads the repeat.
+Once the repeat arrives, the viewer eases back to the stop over 150 ms.
+
 ## Handle callback failures
 
 **Mechanics:** After an `apply` or `onMissing` failure, `drain()` finishes the other

@@ -897,6 +897,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   visitor broke off were counted, so error shares read too high.
 - The queue example that sets `maxPendingTotal` also sets `maxSize`. Without it one key
   could take every waiting place, and pushes for all other keys were refused.
+- The smooth authority guide explains how the first frame after a pause
+  can show motion past a stop while the last repeated position awaits delivery.
 - The guide for `ctx.rng` in smooth entities says that the page knows its numbers in
   advance and that dice, loot or damage belong on the server.
 - A page that shows cursors or members only after the server has put it in the room with
