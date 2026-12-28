@@ -18,13 +18,15 @@ import { findOpenssl, loopbackCertificate } from './helpers/openssl.js';
 import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 
 const openssl = findOpenssl();
+// Both workers check order as well as length, including across chunk boundaries.
+const pattern = 'Buffer.from(Uint32Array.from({ length: 2 * 1024 * 1024 }, (_, i) => Math.imul(i, 2654435761)).buffer)';
 
 // Sends ten uploads of 8 MiB, one after the other, and reports each answer. A
 // thread of its own: the client reads while the server works.
 const client = `
 	const { parentPort, workerData } = require('node:worker_threads');
 	const { request } = require('node:https');
-	const upload = Buffer.from(Uint32Array.from({ length: 2 * 1024 * 1024 }, (_, i) => Math.imul(i, 2654435761)).buffer);
+	const upload = ${pattern};
 	const echo = () => new Promise((resolve) => {
 		const req = request({ ...workerData, agent: false, rejectUnauthorized: false }, (res) => {
 			const chunks = [];
@@ -49,7 +51,7 @@ const client = `
 const waiting = `
 	const { parentPort, workerData: { count, prefix, ...options } } = require('node:worker_threads');
 	const { request } = require('node:https');
-	const upload = Buffer.alloc(8 * 1024 * 1024, 7);
+	const upload = ${pattern};
 	const ready = [];
 	parentPort.once('message', () => {
 		for (const req of ready) req.end(upload.subarray(prefix));
@@ -102,7 +104,7 @@ describe.runIf(hasUWS && openssl)('an upload over direct TLS', () => {
 		}
 	}, 60000);
 
-	it('waits at the client while the app does not read it', async () => {
+	it('waits at the client or in the socket while the app does not read it', async () => {
 		const count = 16;
 		const queue = 64 * 1024;
 		const prefix = 2 * queue;
