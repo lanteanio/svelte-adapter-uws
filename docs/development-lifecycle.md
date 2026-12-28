@@ -97,8 +97,9 @@ A property created by init stays on the retiring platform even if another
 writer makes it nonconfigurable. The adapter can replace the platform
 without deleting that property. If a shutdown hook needs to remove it,
 `Reflect.deleteProperty(platform, key)` returns `false` when deletion is
-forbidden. If the hook throws, Vite development logs the shutdown
-diagnostic and the original error separately. The replacement can still start.
+forbidden. If the hook throws, the default development logger prints the
+shutdown diagnostic and the original error separately. A custom event sink
+receives the diagnostic instead. The replacement can still start.
 
 Use the platform passed to each hook or the current request platform. Timers and
 other retained work keep their old platform reference and must stop in shutdown.
