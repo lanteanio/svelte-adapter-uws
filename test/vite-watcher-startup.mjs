@@ -467,6 +467,27 @@ for (const mode of modes) describe('startup file reconciliation in ' + mode, { t
 		});
 	}
 
+	if (vite5) it('uses the native Vite 5 resolver when a plugin binds invalidation and prevents extensions', async () => {
+		const f = await fixture({
+			mode, startup: 'unchanged', dropBackend: false,
+			beforePreload({ moduleGraph: graph }) {
+				graph.invalidateModule = graph.invalidateModule.bind(graph);
+				Object.preventExtensions(graph);
+			}
+		});
+		try {
+			const graph = f.server.moduleGraph;
+			assert.equal(Object.hasOwn(graph, 'ensureEntryFromUrl'), false);
+			const url = '/src/shared.js';
+			const shared = await f.server.ssrLoadModule(url);
+			assert.notEqual(await f.server.ssrLoadModule('/src/unrelated.js'), shared);
+			assert.equal(await f.server.ssrLoadModule(url), shared);
+			assert.deepEqual((await f.connect()).state, await f.http());
+			graph.invalidateModule(await graph.getModuleByUrl(url, true));
+			assert.notEqual(await f.server.ssrLoadModule(url), shared);
+		} finally { await f.close(); }
+	});
+
 	if (vite5) it('respects a resolver installed after a Vite 5 module has loaded', async () => {
 		const f = await fixture({ mode, startup: 'unchanged', dropBackend: false });
 		const graph = f.server.moduleGraph;

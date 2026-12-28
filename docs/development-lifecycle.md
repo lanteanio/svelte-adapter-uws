@@ -137,6 +137,8 @@ For a plain URL that Vite 5 already knows, the adapter reuses the server
 graph entry. Vite still checks the module after resolving the URL, so an
 edit can invalidate it while the import is waiting. Query strings, client
 requests and per-instance overrides go through Vite's normal resolver.
+The adapter also keeps Vite's resolver if a plugin has bound the graph's
+invalidation method and prevented extensions on the graph.
 A plugin can redirect an already loaded URL through a module graph
 subclass or by replacing a method on the existing graph prototype.
 This works both during server setup and in a plugin's post hook. A

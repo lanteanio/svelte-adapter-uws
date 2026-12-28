@@ -297,7 +297,7 @@ function watchLegacySsrUrls(server, state) {
 	// Vite 5's ModuleGraph is a base class. A plugin subclass can redirect
 	// even a warm URL through an inherited method at any of the three steps.
 	if (ensure && resolveEntry && lookup && Object.getPrototypeOf(prototype) === Object.prototype &&
-		!Object.hasOwn(graph, 'ensureEntryFromUrl') &&
+		Object.isExtensible(graph) && !Object.hasOwn(graph, 'ensureEntryFromUrl') &&
 		!Object.hasOwn(graph, '_ensureEntryFromUrl') && !Object.hasOwn(graph, '_getUnresolvedUrlToModule') &&
 		typeof graph._ssrUnresolvedUrlToModuleMap?.get === 'function') {
 		// A later plugin can copy this graph's fields into a subclass. Keep
