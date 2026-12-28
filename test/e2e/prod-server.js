@@ -12,10 +12,12 @@ if (!port) {
 process.env.PORT = port;
 process.env.HOST = '127.0.0.1';
 
-// Import the built server (starts listening on import)
+// The built entry waits for initialization after binding its socket.
+process.send?.({ browserStage: 'importing and initializing the built server' });
 await import('../fixture/build/index.js');
 
 process.stdin.resume();
 process.stdin.on('end', () => {
 	process.exit(0);
 });
+process.send?.({ browserStage: 'ready' });

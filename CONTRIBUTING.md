@@ -318,6 +318,12 @@ Notes on the slow parts:
   you test on a desktop with media, because it cannot be muted from outside.
 - The e2e setup starts the development and production servers even when
   you select a single project. Install the native uWS addon for the built server.
+  Each launcher has three minutes to start. The log shows its process ID,
+  port and elapsed time as Vite loads, creates the server and starts listening,
+  then as the built server loads and runs its initialization hook. A printed
+  address can precede that hook. Both launchers signal readiness directly.
+  On timeout the last stage and the end of the child output identify where
+  startup stopped, even if the child has printed nothing.
 - Run `npm run test:e2e -- --project waiting` for the waiting-room pages.
   The two variants build under a temporary `test/fixture/build-browser-*`
   directory so rebuilding the same variants with Vitest cannot replace

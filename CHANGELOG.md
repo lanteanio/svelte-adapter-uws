@@ -881,6 +881,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The Vite lifecycle check now verifies that each live socket runs its own
   unsubscribe hook and that a delayed close hook cannot remove a topic again.
+- Browser tests now report each server's startup stage and wait for the
+  production initialization hook. A slow Vite import on a busy Windows
+  machine can take longer than the previous 30-second startup limit.
 - The waiting-room browser tests build their own copies of both servers.
   Rebuilding the same fixtures with Vitest no longer removes their entry
   files. The browser launchers also handle a literal `#` in a directory name.

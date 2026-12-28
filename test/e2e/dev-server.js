@@ -1,6 +1,5 @@
 // Starts the Vite dev server programmatically.
 // Exits cleanly when stdin closes (Playwright teardown), ensuring V8 coverage is flushed.
-import { createServer } from 'vite';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FIXTURE_VARIANTS } from '../fixture/variants.js';
@@ -21,6 +20,9 @@ if (!port) {
 // generated variants after the unit suite. Those outputs are not HMR inputs.
 const buildDirectories = new Set(['.svelte-kit-fixture', ...Object.values(FIXTURE_VARIANTS).map(variant => variant.out)]);
 
+process.send?.({ browserStage: 'importing Vite' });
+const { createServer } = await import('vite');
+process.send?.({ browserStage: 'creating the Vite server' });
 const server = await createServer({
 	configFile: path.join(fixtureDir, 'vite.config.js'),
 	root: fixtureDir,
@@ -31,6 +33,7 @@ const server = await createServer({
 		watch: { ignored: file => buildDirectories.has(path.relative(fixtureDir, file).split(path.sep)[0]) }
 	}
 });
+process.send?.({ browserStage: 'binding the Vite listener' });
 await server.listen();
 server.printUrls();
 
@@ -39,3 +42,4 @@ process.stdin.on('end', async () => {
 	await server.close();
 	process.exit(0);
 });
+process.send?.({ browserStage: 'ready' });
