@@ -168,7 +168,7 @@ describe('batched update frame (OP_UPDATE_BATCH)', () => {
 		expect(decodeSmooth(valid, dec).data.updates).toEqual(last);
 	});
 
-	it('shares a new field across rows without replacing live streams or retaining rejected ones', () => {
+	it.each([false, true])('reuses live streams and releases rejected ones (known field name = %s)', (known) => {
 		const codec = new URL('../src/plugins/smooth/codec.js', import.meta.url).href;
 		const script = `
 			import assert from 'node:assert/strict';
@@ -179,7 +179,11 @@ describe('batched update frame (OP_UPDATE_BATCH)', () => {
 			const encoder = new SmoothEncodeDict(() => ++stamp);
 			const frame = updates => encodeSmooth('update-batch', { updates }, encoder);
 			const rows = n => ['a', 'b'].map((key, i) => ({ key, data: { x: n + i, y: n * 2, hp: 100 } }));
-			const frames = [1, 2, 3].map(n => frame(rows(n)));
+			const frames = [1, 2, 3].map(n => {
+				const updates = rows(n);
+				if (${known}) updates[1].data.shared = n;
+				return frame(updates);
+			});
 			const changed = rows(4);
 			changed[0].data.shared = 10;
 			changed[1].data.shared = 11;
@@ -207,7 +211,7 @@ describe('batched update frame (OP_UPDATE_BATCH)', () => {
 			assert.equal(count(), live);
 			assert.deepEqual(decodeSmooth(bytes, dict).data.updates, changed);
 			assert.equal(dict.slots.get('a').get('x'), x);
-			assert.equal(count(), live + 2);
+			assert.equal(count(), live + ${known ? 1 : 2});
 			assert.equal(warm.slots.get('b').has('shared'), true);
 		`;
 		execFileSync(process.execPath, ['--input-type=module', '--eval', script], { windowsHide: true, stdio: 'pipe' });

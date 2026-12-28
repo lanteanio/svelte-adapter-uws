@@ -1783,7 +1783,9 @@ alongside field changes. When an entity introduces a field, other entities
 in the group can use its name immediately. The client can reuse existing
 numeric streams and applies the group only after reading the complete frame.
 A truncated value, a nonfinite coordinate, extra bytes or nonzero padding
-leave the previous state and field dictionaries unchanged.
+leave the previous state and field dictionaries unchanged. The decoder
+discards new streams from a rejected group even when another entity
+already uses the same field name.
 The decoder reuses the field order when a known entity sends the same
 fields in the same row of consecutive groups. A removal in a group or a
 standalone frame clears the cached order only after the full frame passes
