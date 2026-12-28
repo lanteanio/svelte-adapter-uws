@@ -687,8 +687,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Smooth client releases an entity's cached field list on removal
   or dictionary eviction, even if the old streams are still in use.
 - The Smooth client can use the fast group decoder even when an entity
-  enters, leaves, returns or sends a plain position. When the same
-  entities update the same fields, it reuses their field lists.
+  enters, leaves, returns, sends a plain position or introduces a field.
+  Later entries can use the new field name in the same pass. When the
+  same entities update the same fields, it reuses their field lists.
 - An installed `setOperationalEventSink` now receives startup, readiness,
   TLS renewal, cluster and shutdown messages as structured `info` events.
   Without a sink the runtime keeps its existing console output.

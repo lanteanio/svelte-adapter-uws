@@ -1779,9 +1779,11 @@ use their existing schema 1 capabilities. Update all workers and browser
 assets together when moving from an earlier prerelease.
 
 A Smooth group can include new entities, removals and plain positions
-alongside field changes. The client applies the group only after reading
-the complete frame. A truncated value, a nonfinite coordinate, extra bytes
-or nonzero padding leave the previous state and field dictionaries unchanged.
+alongside field changes. When an entity introduces a field, other entities
+in the group can use its name immediately. The client can reuse existing
+numeric streams and applies the group only after reading the complete frame.
+A truncated value, a nonfinite coordinate, extra bytes or nonzero padding
+leave the previous state and field dictionaries unchanged.
 The decoder reuses the field order when a known entity sends the same
 fields in the same row of consecutive groups. A removal in a group or a
 standalone frame clears the cached order only after the full frame passes
