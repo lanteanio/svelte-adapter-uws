@@ -885,6 +885,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Vite 5 now respects a plugin's redirect of an already loaded server module
   when it copies the graph's property descriptors to a subclass.
+- Strict TypeScript imports of `WebSocket` in the development checkout now
+  use SvelteKit 3's typed `cookie` dependency. The root override had forced
+  the untyped 0.7 release on SvelteKit.
 - The Vite lifecycle check now verifies that each live socket runs its own
   unsubscribe hook and that a delayed close hook cannot remove a topic again.
 - Browser tests now report each server's startup stage and wait for the
