@@ -347,14 +347,71 @@ it('keeps unresolved empty headers across other syncs without keeping a history 
 	expect(connection.recordFrameReceipt).toBeUndefined();
 });
 
-it('matches a copied custom sync before a status event with the same bare header', async () => {
+it('keeps a shared reply after one channel resumes, and an unresolved reply when another channel stops', async () => {
+	const connection = await import('../src/client-connection.js');
+	const { watchFrameReceipts, syncReplyReceipt } = connection;
+	const topic = 'shared';
+	function receive(t) {
+		connection.recordFrameReceipt({ topic: '__rpc', event: 'reply', data: { data: { topic, t, states: [] } } });
+		return connection.frameReceipt;
+	}
+	const stop = watchFrameReceipts(topic);
+	let done = watchFrameReceipts(topic);
+	try {
+		const shared = receive(5);
+		expect(syncReplyReceipt({ topic, t: 5, states: [] })).toBe(shared);
+		done();
+		done = watchFrameReceipts(topic);
+		receive(6);
+		expect(syncReplyReceipt({ topic, t: 5, states: [] })).toBe(shared);
+	} finally {
+		stop();
+		done();
+	}
+
+	const first = watchFrameReceipts(topic);
+	const second = watchFrameReceipts(topic);
+	try {
+		const a = receive(10);
+		const b = receive(11);
+		expect(syncReplyReceipt({ topic, t: 10, states: [] })).toBe(a);
+		first();
+		receive(12);
+		expect(syncReplyReceipt({ topic, t: 11, states: [] })).toBe(b);
+	} finally {
+		first();
+		second();
+	}
+
+	let a = watchFrameReceipts(topic);
+	let b = watchFrameReceipts(topic);
+	try {
+		for (const t of [20, 21, 22]) {
+			const stamp = receive(t);
+			expect(syncReplyReceipt({ topic, t, states: [] })).toBe(stamp);
+			a();
+			a = b;
+			b = watchFrameReceipts(topic);
+		}
+		const delayed = connection.frameReceipt;
+		receive(23);
+		expect(syncReplyReceipt({ topic, t: 22, states: [] })).toBe(delayed);
+	} finally {
+		a();
+		b();
+	}
+});
+
+it.each(['sync', 'reply'])('matches a copied custom %s between status events', async (event) => {
 	const connection = await import('../src/client-connection.js');
 	const reply = { topic: 'custom', t: 1010, ack: 0 };
 	const stop = connection.watchFrameReceipts(reply.topic);
 	try {
-		connection.recordFrameReceipt({ topic: 'app', event: 'sync', data: reply });
+		connection.recordFrameReceipt({ topic: 'app', event: 'status', data: { ...reply, t: 1009 } });
+		connection.recordFrameReceipt({ topic: 'app', event, data: reply });
 		const at = connection.frameReceipt;
 		connection.recordFrameReceipt({ topic: 'app', event: 'status', data: { ...reply } });
+		connection.recordFrameReceipt({ topic: 'app', event: 'status', data: { ...reply, t: 1011 } });
 		expect(connection.syncReplyReceipt(reply)).toBe(at);
 		expect(connection.syncReplyReceipt({ ...reply })).toBe(at);
 	} finally {

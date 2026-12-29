@@ -28,12 +28,15 @@ const syncReplyReceipts = new WeakMap();
 export let recordFrameReceipt;
 
 export function watchFrameReceipts(topic, pending = 1) {
-	let watcher = frameReceiptWatchers.get(topic) ?? { count: 0 };
+	let watcher = frameReceiptWatchers.get(topic) ?? { count: 0, active: [] };
 	frameReceiptWatchers.set(topic, watcher);
+	const request = { after: frameReceipt, pending };
+	watcher.active.unshift(request);
 	watcher.count += pending;
 	recordFrameReceipt = receiveFrame;
 	return () => {
 		if (!watcher) return;
+		watcher.active.splice(watcher.active.indexOf(request), 1);
 		watcher.count -= pending;
 		if (!watcher.count) frameReceiptWatchers.delete(topic);
 		watcher = null;
@@ -48,8 +51,8 @@ export function syncReplyReceipt(reply) {
 	const headers = frameReceiptWatchers.get(topic)?.[Array.isArray(states) ? 'empty' : 'bare'];
 	if (!headers) return receipt;
 	// Prefer the RPC over application events, even a status carrying a
-	// nested reply or an event named 'reply'. Mark settled headers for reuse
-	// when another frame arrives. Two channels can share one reply.
+	// nested reply or an event named 'reply'. A lookup need not be the last
+	// one: two channels can share a reply and resume at different times.
 	return matchHeader(headers.rpc, reply, receipt) ?? matchHeader(headers.response, reply, receipt)
 		?? matchHeader(headers.event, reply, receipt) ?? receipt;
 }
@@ -81,13 +84,26 @@ function markSyncReply(reply, frame) {
 		const watcher = frameReceiptWatchers.get(reply.topic);
 		if (!watcher) return;
 		const headers = watcher[array ? 'empty' : 'bare'] ??= {};
-		const slot = frame.topic === '__rpc' ? 'rpc' : frame.data.reply === reply && frame.event === 'reply' ? 'response' : 'event';
-		const list = headers[slot] ??= [];
-		if (list.length > watcher.count) list.length = watcher.count;
-		const free = list.findIndex((h) => h.settled);
-		list[free < 0 ? list.length : free] = {
-			you: reply.you, t: reply.t, ack: reply.ack, receipt: frameReceipt, settled: false
-		};
+		const response = frame.event === 'sync' || frame.event === 'reply';
+		const slot = frame.topic === '__rpc' ? 'rpc' : response ? 'response' : 'event';
+		let list = headers[slot] ??= [];
+		if (list.length > watcher.count) {
+			// Reserve candidates for the newest watches first. A reply
+			// predating a watch cannot have answered its request. Prefer
+			// unsettled replies, then an earlier shared reply.
+			const candidates = list.sort((a, b) => a.settled - b.settled || a.receipt - b.receipt);
+			list = headers[slot] = [];
+			for (const request of watcher.active) {
+				let left = request.pending;
+				for (let i = 0; i < candidates.length && left; i++) {
+					if (candidates[i].receipt <= request.after) continue;
+					list.push(candidates[i]);
+					candidates.splice(i--, 1);
+					left--;
+				}
+			}
+		}
+		list.push({ you: reply.you, t: reply.t, ack: reply.ack, receipt: frameReceipt, settled: false });
 	}
 }
 
