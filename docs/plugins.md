@@ -1697,7 +1697,7 @@ Pull mode schedules no frame loop or fallback command timer. Keep sampling even 
 
 **Why:** Reconciliation replays commands. The first-time guard prevents duplicate effects, while the command-seeded RNG makes the client replay and authority choose the same values. The client's key remains `null` until its first sync announces its identity.
 
-**Limits:** The page knows the numbers of `ctx.rng` before it sends a command, because it has to predict with them. A changed page can send only the commands whose draw it likes. Use them for spread or sparks. Draw dice, loot, damage or cards on the server, outside `apply`, and send the result.
+**Limits:** The page knows the numbers of `ctx.rng` before it sends a command, because it has to predict with them. A changed page can send only the commands whose draw it likes. Use them for spread or sparks. Draw dice, loot, damage or cards on the server, outside `apply`, and send the result. With `svelte-realtime`, draw in `onTick`, `onHit` or a `live()` function.
 
 **Required action:** Monitor both `onOverflow(cb)` and `onStall(cb)`. Overflow means the local prediction window stopped receiving acknowledgements; stall means no authority frame arrived for `stallMs` (default 1000) on a still-open socket while a remote entity was moving. A room in which everybody is known to rest is not stalled. That needs numeric `x` and `y`: while an entity without them is in the room, any silence past `stallMs` is reported. A server that repeats unchanged positions on every tick makes them read as rest, so an outage right after such a repeat is not reported.
 

@@ -924,7 +924,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The smooth authority guide explains how the first frame after a pause
   can show motion past a stop while the last repeated position awaits delivery.
 - The guide for `ctx.rng` in smooth entities says that the page knows its numbers in
-  advance and that dice, loot or damage belong on the server.
+  advance. With `svelte-realtime`, draw dice, loot or damage on the server in
+  `onTick`, `onHit` or a `live()` function.
 - A page that shows cursors or members only after the server has put it in the room with
   `cursors.attach` or `presence.join` sees the people at once. It saw nobody for up to
   30 seconds. `platform.checkSubscribe` takes the channel of a plugin as `tap`.
