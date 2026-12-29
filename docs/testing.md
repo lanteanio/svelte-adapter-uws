@@ -517,7 +517,8 @@ still receive a whole write into its operating system's socket buffer.
 The test fills it repeatedly, then asks a second connection on the same
 worker to check the viewer's queued bytes. The two moves must each cause
 a new skip. After reading resumes, the viewer must jump from the first
-position to the latest one.
+position to the latest one. A viewer on the mover's worker must receive
+all three positions in order.
 
 E2e tests start a real SvelteKit app (`test/fixture/`) with the adapter installed via `file:../..`. Playwright runs three projects.
 

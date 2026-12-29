@@ -201,6 +201,8 @@ beforeAll(() => { if (hasUWS) expect(buildFixtureOnce('cursorcluster')).toBe(tru
 		far.socket.resume();
 		await expect.poll(() => far.at.get(mover.key), { timeout: 5000 }).toBe(3);
 		expect(far.frames).toEqual([[1], [3]]);
+		// Waiting for the witness between moves also separates the local flushes.
+		await expect.poll(() => near.frames).toEqual([[1], [2], [3]]);
 		expect(near.at.get(mover.key)).toBe(3);
 	}, 30_000);
 
