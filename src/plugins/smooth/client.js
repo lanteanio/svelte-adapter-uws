@@ -503,13 +503,10 @@ export function createSmoothChannel(options) {
 	let wasOverflowed = false;
 	/** The resolved wire topic, learned from the first sync reply. */
 	let wireTopic = null;
+	/** @type {string | undefined} */
+	let rosterTopic;
 	/** @type {(() => void) | null} */
 	let tapUnsub = null;
-	// The inbound tap's subscribe synchronously replays the topic store's
-	// current value; a discrete event that landed before the tap bound would
-	// otherwise fire stale on bind, so server-event delivery is gated until the
-	// tap is live (continuous update/ack/remove frames tolerate the replay).
-	let tapLive = false;
 
 	/** @type {Array<{ id: number, cmd: any }>} */
 	let outQueue = [];
@@ -727,7 +724,7 @@ export function createSmoothChannel(options) {
 			// A discrete event the topic store replays at subscribe time (a
 			// one-shot that landed before the tap bound) is stale: the tap is not
 			// yet live, so it is dropped rather than fired out of its moment.
-			if (!tapLive) return;
+			if (!tapUnsub) return;
 			// The authority's broadcast of a discrete one-shot event. The owner's
 			// own events are author-excluded server-side (their optimistic copy
 			// was delivered locally when the command was issued), so a frame
@@ -832,6 +829,16 @@ export function createSmoothChannel(options) {
 	let syncChanges = null;
 	/** @type {(() => void) | null} */
 	let stopSyncReceipts = null;
+
+	// Release the watch as soon as its binding ends, even when the
+	// transport never answers. An old promise cannot release its successor.
+	function resetPending() {
+		syncInFlight = false;
+		syncChanges = null;
+		stopSyncReceipts?.();
+		stopSyncReceipts = null;
+	}
+
 	// When to ask again after a failed sync. A permanent refusal leaves it at
 	// Infinity: only a new connection or an explicit resync() asks again.
 	let syncRetryAt = Infinity;
@@ -860,10 +867,7 @@ export function createSmoothChannel(options) {
 		if (!soft) {
 			if (syncInFlight && hasRoster) {
 				binding++;
-				syncInFlight = false;
-				syncChanges = null;
-				stopSyncReceipts?.();
-				stopSyncReceipts = null;
+				resetPending();
 			}
 			hasRoster = false;
 		}
@@ -875,29 +879,32 @@ export function createSmoothChannel(options) {
 		}
 		synced = false;
 		syncInFlight = true;
-		syncChanges = tapUnsub === null ? null : new Map();
-		const stopReceipts = syncChanges === null ? null : watchFrameReceipts(wireTopic.slice(SMOOTH_TOPIC_PREFIX.length), ++pendingSyncs);
-		stopSyncReceipts = stopReceipts;
+		const liveTap = tapUnsub;
+		if (liveTap) {
+			syncChanges = new Map();
+			stopSyncReceipts = watchFrameReceipts(rosterTopic, ++pendingSyncs);
+		}
 		syncRetryAt = Infinity;
 		const sendMono = monotonicNow();
 		/** @type {any} */
 		let refusal = null;
 		Promise.resolve()
-			.then(() => !destroyed && current === binding ? transport.sync() : null)
+			.then(() => current === binding ? transport.sync() : null)
 			.then((reply) => {
-				const receipt = reply && typeof reply === 'object' ? syncReplyReceipt(reply) : undefined;
-				if (destroyed || current !== binding) return;
-				if (reply === null || typeof reply !== 'object') throw smoothError('sync answered without a catalog');
+				const receipt = reply && syncReplyReceipt(reply);
+				if (current !== binding) return;
+				if (!reply || typeof reply !== 'object') throw smoothError('sync answered without a catalog');
 				const recvMono = monotonicNow();
-				if (tapUnsub === null && typeof reply.topic === 'string') {
+				const named = typeof reply.topic === 'string';
+				if (!tapUnsub && named) {
 					// First successful sync names the wire topic; the tap binds
 					// once and survives reconnects (topic stores are name-keyed).
 					// The subscribe replays the store's current value synchronously
-					// while `tapLive` is still false, so any event buffered before
+					// while `tapUnsub` is still null, so any event buffered before
 					// the bind is dropped; it goes live for every later frame.
-					wireTopic = SMOOTH_TOPIC_PREFIX + reply.topic;
+					rosterTopic = reply.topic;
+					wireTopic = SMOOTH_TOPIC_PREFIX + rosterTopic;
 					tapUnsub = on(wireTopic).subscribe(ingest);
-					tapLive = true;
 				}
 				const previousSelf = selfKey;
 				if (typeof reply.you === 'string') selfKey = reply.you;
@@ -905,7 +912,7 @@ export function createSmoothChannel(options) {
 				// Cells mode: register this channel's cell-frame sink under its topic
 				// name so the module-level sink routes `__smoothcell:<name>#` frames
 				// here. Idempotent across reconnects (name-keyed).
-				const cells = (reply.cells === 1 || reply.cells === true) && typeof reply.topic === 'string';
+				const cells = (reply.cells === 1 || reply.cells === true) && named;
 				if (!cells || reply.topic !== smoothName) detachCells();
 				if (cells) {
 					stopCellEvents ??= listenForCellEvents();
@@ -989,7 +996,7 @@ export function createSmoothChannel(options) {
 				// so its ingress command route is now registered. Converge the
 				// ingress binding if the first announce (sent on connect) raced ahead
 				// of that lazy load; a no-op once the binding is already live.
-				if (ingressHandle !== null && !ingressHandle.live()) ingressHandle.reannounce();
+				if (ingressHandle && !ingressHandle.live()) ingressHandle.reannounce();
 				synced = current === binding;
 				if (synced) hasRoster = true;
 				syncFailures = 0;
@@ -997,21 +1004,18 @@ export function createSmoothChannel(options) {
 			})
 			.catch((error) => {
 				// A failed sync leaves the channel on its current basis.
-				if (destroyed || current !== binding) return;
+				if (current !== binding) return;
 				const code = error?.code;
 				if (!FINAL_REFUSALS.includes(code)) syncRetryAt = monotonicNow() + nextReconnectDelay(1000, 15000, syncFailures++);
 				if (typeof code === 'string' && !UNANSWERED.includes(code)) refusal = error;
 			})
 			.finally(() => {
-				if (stopReceipts) pendingSyncs--;
-				stopReceipts?.();
-				if (stopSyncReceipts === stopReceipts) stopSyncReceipts = null;
-				if (destroyed || current !== binding) return;
-				syncInFlight = false;
-				syncChanges = null;
+				if (liveTap) pendingSyncs--;
+				if (current !== binding) return;
+				resetPending();
 				if (outQueue.length > 0 || !synced) scheduleFlush();
 				// Last, because the callback may call resync() at once.
-				if (refusal !== null) setRefused(refusal.code, String(refusal.message ?? ''));
+				if (refusal) setRefused(refusal.code, String(refusal.message ?? ''));
 			});
 	}
 
@@ -1162,10 +1166,7 @@ export function createSmoothChannel(options) {
 		prevStatus = s;
 		binding++;
 		synced = false;
-		syncInFlight = false;
-		syncChanges = null;
-		stopSyncReceipts?.();
-		stopSyncReceipts = null;
+		resetPending();
 		syncRetryAt = Infinity;
 		syncFailures = 0;
 		if (s === 'open') resync(hasRoster ? 'soft' : 'fresh');
@@ -1520,12 +1521,11 @@ export function createSmoothChannel(options) {
 		destroy() {
 			if (destroyed) return;
 			destroyed = true;
-			syncChanges = null;
-			stopSyncReceipts?.();
-			stopSyncReceipts = null;
+			binding++;
+			resetPending();
 			detachCells();
 			cellOf.clear();
-			if (tapUnsub !== null) tapUnsub();
+			tapUnsub?.();
 			clockSyncUnsub();
 			statusUnsub();
 			leaveFrames?.();
