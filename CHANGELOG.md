@@ -906,6 +906,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   copied empty roster with a distinct reply header.
   The client builds the interpolation batch in the same pass that decodes
   the roster and leaves out rows superseded by later frames.
+  A decoder that starts a fresh sync during refocus no longer loses updates
+  for that request. Destroying the channel from the decoder stops the
+  current roster and releases the subscription even during its first replay.
   Browser builds that omit Smooth can drop the roster tracking code.
 - A cell-batch departure buffered behind a live Smooth sync reply now removes
   a peer first named by that reply or placed in another cell before it.

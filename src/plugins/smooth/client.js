@@ -615,7 +615,6 @@ export function createSmoothChannel(options) {
 
 	const UNPACK_FAILED = {};
 	function unpackState(s, catalog = false) {
-		if (!(s instanceof BinaryState) && wireState === null) return s;
 		try {
 			// A catalog comes from the RPC, never the binary frame decoder.
 			if (!catalog && s instanceof BinaryState) {
@@ -623,6 +622,8 @@ export function createSmoothChannel(options) {
 				s = decodeBinary(s.bytes);
 			}
 			if (wireState !== null) s = wireState.unpack(s);
+			// A decoder can destroy its channel, including during store replay.
+			if (destroyed) return UNPACK_FAILED;
 			return s;
 		} catch {
 			return UNPACK_FAILED; // malformed packed state: drop the frame
@@ -632,7 +633,7 @@ export function createSmoothChannel(options) {
 	// One authority update (a single frame, or one entry of a batched frame).
 	// `data` is the state as it came, packed or not; `t` is the server stamp.
 	function ingestUpdate(key, data, t, recvMono, cellKey) {
-		if (typeof key !== 'string') return;
+		if (destroyed || typeof key !== 'string') return;
 		const s = unpackState(data);
 		if (s === UNPACK_FAILED) return;
 		if (cellKey !== undefined) cellOf.set(key, cellKey);
@@ -896,7 +897,7 @@ export function createSmoothChannel(options) {
 				if (!reply || typeof reply !== 'object') throw smoothError('sync answered without a catalog');
 				const recvMono = monotonicNow();
 				const named = typeof reply.topic === 'string';
-				if (!tapUnsub && named) {
+				if (named && !tapUnsub) {
 					// First successful sync names the wire topic; the tap binds
 					// once and survives reconnects (topic stores are name-keyed).
 					// The subscribe replays the store's current value synchronously
@@ -904,7 +905,10 @@ export function createSmoothChannel(options) {
 					// the bind is dropped; it goes live for every later frame.
 					rosterTopic = reply.topic;
 					wireTopic = SMOOTH_TOPIC_PREFIX + rosterTopic;
-					tapUnsub = on(wireTopic).subscribe(ingest);
+					const off = on(wireTopic).subscribe(ingest);
+					// Replay can end this binding before subscribe returns.
+					if (current !== binding) return off();
+					tapUnsub = off;
 				}
 				const previousSelf = selfKey;
 				if (typeof reply.you === 'string') selfKey = reply.you;
@@ -959,6 +963,9 @@ export function createSmoothChannel(options) {
 				for (const s of states) {
 					if (typeof s?.key !== 'string') continue;
 					const st = unpackState(s.state, true);
+					// Even a failing unpack can start a replacement sync. Its
+					// buffered changes belong to that request alone.
+					if (current !== binding) return;
 					if (st === UNPACK_FAILED) continue;
 					if (s.key === selfKey) {
 						own = st;

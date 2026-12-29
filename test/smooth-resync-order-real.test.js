@@ -111,7 +111,8 @@ describe('smooth roster ordering on a live socket', () => {
 	for (const mode of ['fresh', 'soft']) for (const transportStyle of ['direct', 'async', 'copy', 'rpc']) {
 		for (const scenario of [
 			'before', 'depart', 'newerOwn', 'disconnect', 'batch', 'public', 'empty', 'bare',
-			'emptyOverlap', 'emptyOverlapStatus', 'cellPaused', 'cellUnpaused', 'cellPrior', 'cellOrder'
+			'emptyOverlap', 'emptyOverlapStatus', 'cellPaused', 'cellUnpaused', 'cellPrior', 'cellOrder',
+			...(mode === 'fresh' ? ['destroyReplay'] : ['destroyDecode', 'restartDecode'])
 		]) {
 			it(`${mode} ${transportStyle} ${scenario}`, async () => {
 				useCells = Number(scenario.startsWith('cell'));
@@ -130,6 +131,17 @@ describe('smooth roster ordering on a live socket', () => {
 						resolve(received);
 					}
 				});
+				let releaseReplay;
+				if (scenario === 'destroyReplay') {
+					// Keep the topic's first update for the synchronous subscription replay.
+					let first;
+					releaseReplay = client.on('__smooth:roster').subscribe((event) => { first = event; });
+					if (rpcReply) sendJson({ topic: '__smooth:roster', event: 'update-batch', data: { updates: [
+						{ key: 'pre', data: { x: 123, y: 0 } }, { key: 'other', data: { x: 45, y: 0 } }
+					] } });
+					else sendFrame('update', 'pre', { x: 123, y: 0 });
+					await waitFor(() => first);
+				}
 				const decoded = [];
 				const { createSmoothChannel } = await import('../src/plugins/smooth/client.js');
 				channel = createSmoothChannel({
@@ -153,11 +165,35 @@ describe('smooth roster ordering on a live socket', () => {
 					},
 					wire: { state: { pack: (value) => value, unpack: (value) => {
 						decoded.push(value.x);
+						if (value.x === 123 && (scenario === 'restartDecode' || scenario.startsWith('destroy'))) {
+							if (scenario === 'restartDecode') channel.resync();
+							else channel.destroy();
+							if (transportStyle === 'async' || rpcReply) return value;
+						}
 						if (value.x === 123) throw new Error('invalid packed state');
 						return value;
 					} } }
 				});
 				await waitFor(() => requests.length === 1);
+				if (releaseReplay) {
+					sendReply(requests[0], [entry('me', 42), entry('bob', 1)]);
+					await waitFor(() => decoded.includes(123));
+					releaseReplay();
+					let arrived;
+					const off = client.on('witness').subscribe((event) => { arrived = event; });
+					sendFrame('update', 'guest', { x: 77, y: 0 });
+					sendJson({ topic: 'witness', event: 'end', data: {} });
+					await waitFor(() => arrived);
+					off();
+					// Releasing the last subscriber must also release the cached guest.
+					let replay;
+					client.on('__smooth:roster').subscribe((event) => { replay = event; })();
+					expect(replay).toBeNull();
+					expect(decoded).toEqual([123]);
+					expect(channel.predicted.x).toBe(0);
+					expect(channel.stats().remoteCount).toBe(0);
+					return;
+				}
 				sendReply(requests[0], [entry('me', 0), entry('bob', 1), entry('departing', 2)]);
 				await waitFor(() => channel.self === 'me' && keys().length === 2);
 				expect(keys()).toEqual(['bob', 'departing']);
@@ -179,7 +215,24 @@ describe('smooth roster ordering on a live socket', () => {
 				if (mode === 'fresh') channel.resync();
 				else { visibility(true); visibility(false); }
 				await waitFor(() => requests.length === (overlap ? 3 : 2));
-				if (scenario === 'public') {
+				if (scenario === 'restartDecode' || scenario === 'destroyDecode') {
+					sendReply(requests[1], [entry('bob', 123), entry('other', 45)]);
+					await waitFor(() => decoded.includes(123));
+					if (scenario === 'destroyDecode') {
+						expect(channel.stats().remoteCount).toBe(0);
+						expect(decoded).toEqual([0, 1, 2, 123]);
+						return;
+					}
+					await waitFor(() => requests.length === 3);
+					sendJson({ type: 'batch', events: [
+						{ topic: '__smooth:roster', event: 'update', data: { key: 'early', data: { x: 3, y: 0 } }, t: Date.now() },
+						replyFrame(requests[2], [entry('bob', 88)]),
+						{ topic: '__smooth:roster', event: 'update', data: { key: 'guest', data: { x: 77, y: 0 } }, t: Date.now() }
+					] });
+					await waitFor(() => pending.size === 0 && decoded.includes(88));
+					expect(states()).toEqual({ bob: 88, guest: 77 });
+					expect(decoded).toEqual([0, 1, 2, 123, 3, 77, 88]);
+				} else if (scenario === 'public') {
 					const payloads = [{ states: ['pending', 'active'], id: 2 }, { states: ['closed'], id: 3 }];
 					const events = [];
 					const off = client.on('example-app').subscribe((event) => {

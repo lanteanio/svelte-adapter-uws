@@ -1709,6 +1709,8 @@ Pull mode schedules no frame loop or fallback command timer. Keep sampling even 
 
 **Empty replies:** Keep the original `states` array, or the original reply object if it omits `states`, when channels share an answer, headers repeat, replies can arrive after a timeout, or application events look like sync replies. An empty copy has no row to identify it. The client cannot distinguish identical headers, and it keeps a limited set of headers based on how many syncs overlap. A delayed copy can therefore lose its place when other channels keep syncing.
 
+**Mechanics:** If `wire.state.unpack` calls `resync()` while the channel is restoring a roster after refocus, the channel stops decoding that reply. The replacement request keeps its own incoming updates, even if the decoder throws. Calling `destroy()` from the decoder also releases the topic subscription, including during the first replay of a cached update.
+
 **Mechanics:** A new roster clears earlier cell placements. Until a valid cell update places a peer again, a removal from any cell can remove that peer. A later placement protects it from removals sent to its previous cell. An update on the base topic changes state without changing the placement.
 
 **Mechanics:** While the connection is open, the channel repeats a failed `sync()` on its own, first after about a second and then with growing pauses of up to about 15 seconds. A rejection with the `code` `'FORBIDDEN'`, `'UNAUTHENTICATED'` or `'OUTDATED'` is final until the next connection or an explicit `resync()`.
