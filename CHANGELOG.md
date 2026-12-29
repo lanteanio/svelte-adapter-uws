@@ -330,6 +330,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Maintainers can run the nightly browser and proxy checks against `dev`
+  while the default branch still carries 0.5. [Contributing](./CONTRIBUTING.md)
+  explains how to enable and remove the temporary workflow.
 - The [installation guide](./docs/installation.md#install-without-access-to-github) says
   how to install without access to GitHub, and the [platform guide](./docs/platform.md)
   why HTTP requests in flight have no built-in ceiling and how to set one.

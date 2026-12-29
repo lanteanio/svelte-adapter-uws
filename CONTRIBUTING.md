@@ -400,6 +400,24 @@ The nine jobs in the test workflow cover these checks:
   forms, WebSockets, the visitor's address, streaming, uploads and reconnects
   through it. The image tags move, so the nightly run meets new proxy releases.
 
+While the default branch still carries 0.5, the nightly browser and proxy jobs
+can test `dev` without changing the 0.5 test or release workflows. The template
+in `scripts/nightly-dev.yml` is inactive on `dev`. To enable it, first make
+sure the hosted `dev` branch contains the matching test commands. In a clean
+checkout of the default `main` branch, with the reviewed template on local
+`dev`, run these commands in Bash.
+
+```bash
+git archive dev:scripts nightly-dev.yml | tar -xk -C .github/workflows
+git status --short
+```
+
+Check that only `.github/workflows/nightly-dev.yml` is new. Deliver just that
+file to the default branch. Run `nightly-dev` manually there once and check that
+all four browsers and the proxy job checked out `dev`. The schedule runs at
+03:23 UTC. Remove the temporary workflow when the default branch gains the
+regular schedule in `test.yml`, so only one nightly run remains.
+
 **`npm run verify:pr` is not the hosted gate.** It runs `verify:suite` and
 `verify:sim`. For failures in the respawner, promtool, audit, support-floor,
 Kit 2 development, Kit 3, browsers or proxies job, use the job-specific instructions above.
