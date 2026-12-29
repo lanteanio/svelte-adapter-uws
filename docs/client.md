@@ -518,10 +518,13 @@ scheduled retry. This includes a root URL with or without the trailing
 slash, such as `wss://example.com` and `wss://example.com/`. Any HTTP
 response, even a 404, is enough to open the socket. A refused request
 follows the usual retry schedule and counts
-against `maxReconnectAttempts`. A stalled request gives way to the socket
-after one second. If HTTP is blocked, the client tries the socket directly
-on the first retry at least 30 seconds after the failure or on its last
-allowed retry, whichever comes first.
+against `maxReconnectAttempts`. The first stalled request gives way to the
+socket after one second. A connection refusal on Windows can take longer
+than that. If probes keep timing out, the client counts that second toward
+the next retry delay and avoids queuing a handshake on every timeout.
+If HTTP stays blocked, the client tries the socket directly on the first
+retry at least 30 seconds after a failed handshake or on its last allowed
+retry, whichever comes first.
 
 The first connection, other origins, other browsers, custom URL resolvers,
 auth preflight and alternate transports keep their usual connection path.

@@ -1202,6 +1202,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	// Delay escalation is independent of the number of actual retries.
 	let backoffAttempt = 0;
 	let probeUntil = 0;
+	let stalledProbe = false;
 	let intentionallyClosed = false;
 	// Set when the server permanently rejects us (terminal close code) or when
 	// retries are exhausted. Distinct from intentionallyClosed (user-initiated).
@@ -1549,21 +1550,17 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		// Firefox queues increasingly long delays inside new WebSocket after
 		// failed handshakes. Use HTTP to notice recovery between attempts.
 		// Keep a direct attempt for the last retry and for WS-only policies.
-		if (probeUntil && !openTransport && !authPreflight && !urlResolver && attempt < maxReconnectAttempts &&
-			typeof window !== 'undefined' && /Firefox\//.test(window.navigator?.userAgent || '') &&
-			typeof AbortController === 'function' && sameOrigin(targetUrl)) {
-			probe(targetUrl, generation);
-		} else dial(targetUrl, generation);
-	}
-
-	/** @param {string} targetUrl */
-	function sameOrigin(targetUrl) {
 		try {
-			return new URL(targetUrl).origin === location.origin.replace(/^http/, 'ws');
+			if (probeUntil && !openTransport && !authPreflight && !urlResolver && attempt < maxReconnectAttempts &&
+				/Firefox\//.test(navigator.userAgent) &&
+				typeof AbortController === 'function' &&
+				new URL(targetUrl).origin === window.location.origin.replace(/^http/, 'ws')) {
+				return probe(targetUrl, generation);
+			}
 		} catch {
-			// Leave invalid URLs to the normal connection error path.
-			return false;
+			// Leave invalid URLs and non-browser callers to the regular dial path.
 		}
+		dial(targetUrl, generation);
 	}
 
 	/** @param {string} targetUrl @param {number} generation */
@@ -1571,32 +1568,37 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		const controller = new AbortController();
 		resolveInFlight = resolveAbort = controller;
 		socketAttemptTimer = setTimer(() => {
+			// A fetch wrapper can ignore the abort signal.
+			finish(undefined, true);
 			controller.abort();
-			finish(true);
 		}, 1000);
-		let reachable = true;
+		let reachable;
 		try {
 			// Any status proves reachability. Never send a socket URL, cookie
 			// or referrer to the probe, even on a redirect.
-			await fetch(location.origin + '/healthz', {
+			reachable = await fetch(location.origin + '/healthz', {
 				method: 'HEAD', credentials: 'omit', cache: 'no-store', redirect: 'manual',
 				referrerPolicy: 'no-referrer', signal: controller.signal
 			});
 		} catch {
-			reachable = false;
+			// A refused or aborted fetch has no HTTP response.
 		}
 		finish(reachable);
 
-		/** @param {boolean} answered */
-		function finish(answered) {
+		/** @param {Response | undefined} answered @param {boolean} [stalled] */
+		function finish(answered, stalled = false) {
 			if (resolveInFlight !== controller || !currentAttempt(generation)) return;
 			resolveInFlight = resolveAbort = null;
 			clearSocketAttemptTimer();
-			if (answered || monotonicNow() >= probeUntil) dial(targetUrl, generation);
-			else {
+			// Windows can take longer to report a refusal than the probe deadline.
+			// Try the socket once on a stall, then give HTTP time to recover.
+			if (answered || (stalled && !stalledProbe) || monotonicNow() >= probeUntil) {
+				stalledProbe = stalled;
+				dial(targetUrl, generation);
+			} else {
 				reconnectAttemptReserved = false;
 				statusStore.set('disconnected');
-				if (currentAttempt(generation)) scheduleReconnect();
+				if (currentAttempt(generation)) scheduleReconnect(undefined, undefined, undefined, stalled ? 1000 : 0);
 			}
 		}
 	}
@@ -1662,6 +1664,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 			reconnectAttemptReserved = false;
 			resetBackoff();
 			probeUntil = 0;
+			stalledProbe = false;
 			lastCloseCode = 0;
 			lastCloseReason = '';
 			lastWireMismatch = undefined;
@@ -1945,8 +1948,9 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	 * @param {number} [overrideDelayMs] a pre-rolled delay that does not advance the backoff
 	 * @param {number} [floorMs] the least delay the server asked for (Retry-After)
 	 * @param {number} [refetchDelayMs] an explicit bounded delay for a refetch retry
+	 * @param {number} [probeMs] time already spent waiting for a stalled HTTP probe
 	 */
-	function scheduleReconnect(overrideDelayMs, floorMs, refetchDelayMs) {
+	function scheduleReconnect(overrideDelayMs, floorMs, refetchDelayMs, probeMs = 0) {
 		if (paused() || reconnectTimer !== null) return;
 		if (attempt >= maxReconnectAttempts) {
 			exhaustReconnect();
@@ -1970,7 +1974,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 			backoffAttempt++;
 			reconnectAttemptReserved = true;
 		}
-		armReconnectTimer(delay);
+		armReconnectTimer(Math.max(0, delay - probeMs));
 	}
 
 	/** @param {number} delay */

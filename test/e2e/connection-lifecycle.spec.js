@@ -19,6 +19,7 @@ async function startProxy(targetPort) {
 	let refused = 0;
 	let rootUpgrades = 0;
 	let rejectUpgrade = false;
+	let stall = false;
 	let reachable = true;
 	const server = net.createServer((client) => {
 		client.on('error', () => {});
@@ -43,7 +44,7 @@ async function startProxy(targetPort) {
 			if (head.startsWith('HEAD ')) {
 				probes.push(head);
 				// Leave the second probe unanswered to exercise its deadline.
-				if (probes.length === 2) return;
+				if (stall || probes.length === 2) return;
 				client.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
 				return;
 			}
@@ -84,7 +85,9 @@ async function startProxy(targetPort) {
 		sockets, probes,
 		get refused() { return refused; },
 		get rootUpgrades() { return rootUpgrades; },
-		refuseUpgrades() {
+		refuseUpgrades(stallProbes = false) {
+			stall = stallProbes;
+			this.dropHttp();
 			rejectUpgrade = true;
 			for (const { client, isWs } of pairs) if (isWs) client.destroy();
 		},
@@ -97,7 +100,7 @@ async function startProxy(targetPort) {
 				if (!pair.isWs) { pair.client.destroy(); pair.upstream?.destroy(); }
 			}
 		},
-		restore() { reachable = true; rejectUpgrade = false; },
+		restore() { reachable = true; rejectUpgrade = false; stall = false; },
 		async close() {
 			this.cut();
 			await new Promise((resolve) => server.close(resolve));
@@ -187,6 +190,25 @@ test('a full same-origin socket URL without a path recovers like the default end
 	expect(proxy.rootUpgrades).toBe(2);
 	if (browserName === 'firefox') expect(proxy.probes.length).toBeGreaterThan(0);
 	else expect(proxy.probes).toHaveLength(0);
+});
+
+test('repeated slow probes do not queue a Firefox socket after every deadline', async ({ page, browserName }) => {
+	test.skip(browserName !== 'firefox', 'Only Firefox probes a failed handshake');
+	await page.addInitScript(() => {
+		// Forward real requests through a wrapper that drops the abort signal.
+		const request = window.fetch.bind(window);
+		window.fetch = (input, init) => request(input, { ...init, signal: undefined });
+		window.__retryOptions = { reconnectInterval: 100, maxReconnectInterval: 200 };
+	});
+	await page.goto(proxy.url);
+	await expectLive(page, 'initial');
+	proxy.refuseUpgrades(true);
+	// The first stalled probe lets one socket through. A slow connection
+	// refusal must not keep adding to the browser's own handshake backoff.
+	await expect.poll(() => proxy.probes.length, { timeout: 10000 }).toBeGreaterThanOrEqual(3);
+	expect(proxy.refused).toBe(2);
+	proxy.restore();
+	await expectLive(page, 'after-slow-probes', 5000);
 });
 
 test('a different socket origin retries directly after a handshake failure', async ({ page, baseURL }) => {
