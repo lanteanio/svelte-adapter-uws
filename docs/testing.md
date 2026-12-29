@@ -501,6 +501,13 @@ Use these commands to set up and check the checkout.
 
 Unit tests cover store patterns, adapter options, plugin logic, client behavior, and the WebSocket test harness. They run in vitest with the `vmForks` pool.
 
+With `REQUIRE_UWS=1`, run `npx vitest run test/cursor-out-of-view-real.test.js`
+to check what new viewers receive. A viewer who joins while a cursor move
+is queued gets the last sent position in the snapshot, then the update.
+After another viewer receives that update, a new snapshot must already
+contain the new position. The test records the snapshot separately because
+the live position can change before the test reads it.
+
 Two seeded tests print the number of frames they exercised. Run
 `npx vitest run test/event-equivalence.test.js test/codec-equivalence.test.js`
 to repeat them. The delivery test uses real WebSockets and compares each

@@ -911,6 +911,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `undefined` in it.
 - A cursor tracker with `viewport` or `backpressure` that is no longer used leaves nothing
   behind. Without `CLUSTER_WORKERS` each one left a small entry until the process ended.
+- The cursor test checks snapshots both before and after a queued move
+  goes out. Opening a connection can take longer than the flush interval.
 - `SIGTERM` and `SIGINT` stop a server while the `init` hook of `hooks.ws` never finishes. It used
   to stay until it was killed, a cluster until `SHUTDOWN_TIMEOUT`. Now `init` gets up to 5 seconds,
   then the server stops with exit code 0 and leaves out the `shutdown` and `dispose` hooks. A
