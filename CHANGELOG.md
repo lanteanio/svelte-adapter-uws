@@ -67,8 +67,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   when it was deleted, which costs the square of its length - seconds for a list of a
   hundred thousand items. Such a delete is now merged in one pass over the list, also when
   it deletes a container with the list in it, when the user of the page made it, or when a
-  sync brings it. A `Y.Doc` of your own, filled with `applySyncAnswer`, still merges the way
-  Yjs does.
+  sync brings it. Reading `doc.gc` during format cleanup leaves the deleted text available
+  to other observers. A `Y.Doc` of your own, filled with `applySyncAnswer`, still merges
+  the way Yjs does.
   See [deletes over a long list](./docs/plugins.md#byte-budgets-and-atomic-admission).
 - A client that may write to a CRDT document could keep a worker busy for seconds with
   edits to one map key, and again whenever the document was opened. That work now counts

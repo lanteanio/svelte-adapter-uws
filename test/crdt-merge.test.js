@@ -209,6 +209,8 @@ describe('who reads what a wide delete removed', () => {
 			other.getText('t').delete(3, 6 * PAIRS - 6);
 			let edit;
 			doc.on('afterTransaction', (transaction) => { edit ??= transaction; });
+			// Reading the setting during format cleanup must leave the deleted content intact.
+			doc.on('beforeTransaction', () => { expect(doc.gc).toBe(true); });
 			// Yjs opens this transaction to look at what was deleted.
 			doc.on('beforeTransaction', ({ origin }) => {
 				if (origin === null) Y.iterateDeletedStructs(edit, edit.deleteSet, (item) => { seen.push(item.content.constructor.name, content(/** @type {any} */ (item))); });
