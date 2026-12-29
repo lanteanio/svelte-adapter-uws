@@ -408,7 +408,7 @@ checkout of the default `main` branch, with the reviewed template on local
 `dev`, run these commands in Bash.
 
 ```bash
-git archive dev:scripts nightly-dev.yml | tar -xk -C .github/workflows
+git archive dev -- scripts/nightly-dev.yml | tar -xk --strip-components=1 -C .github/workflows
 git status --short
 ```
 
