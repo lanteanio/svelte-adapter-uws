@@ -55,6 +55,7 @@ export function syncReplyReceipt(reply) {
 	// nested reply or an event named 'reply'. A lookup need not be the last
 	// one: two channels can share a reply and resume at different times.
 	return matchHeader(headers.rpc, reply, receipt) ?? matchHeader(headers.response, reply, receipt)
+		?? matchHeader(headers.sync, reply, receipt) ?? matchHeader(headers.reply, reply, receipt)
 		?? matchHeader(headers.event, reply, receipt) ?? receipt;
 }
 
@@ -85,8 +86,11 @@ function markSyncReply(reply, frame) {
 		const watcher = frameReceiptWatchers.get(reply.topic);
 		if (!watcher) return;
 		const headers = watcher[array ? 'empty' : 'bare'] ??= {};
-		const response = frame.event === 'sync' || frame.event === 'reply';
-		const slot = frame.topic === '__rpc' ? 'rpc' : response ? 'response' : 'event';
+		// A flat application event named 'reply' is not the envelope
+		// carrying the response to a custom sync request.
+		let slot = 'event';
+		if (frame.topic === '__rpc') slot = 'rpc';
+		else if (frame.event === 'sync' || frame.event === 'reply') slot = frame.data === reply ? frame.event : 'response';
 		let list = headers[slot] ??= [];
 		const oldest = watcher.active[watcher.active.length - 1];
 		if (list.length > oldest.peak) {

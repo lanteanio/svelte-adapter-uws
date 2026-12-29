@@ -230,6 +230,7 @@ describe('smooth roster ordering on a live socket', () => {
 					});
 					try {
 						sendJson({ type: 'batch', events: [
+							{ topic: 'example-app', event: 'reply', data: { ...header, t: header.t - 1 } },
 							{ topic: '__smooth:roster', event: 'update', data: { key: 'early', data: { x: 3, y: 0 } }, t: Date.now() },
 							frame,
 							{ topic: '__smooth:roster', event: 'update', data: { key: 'guest', data: { x: 77, y: 0 } }, t: Date.now() },
@@ -237,9 +238,10 @@ describe('smooth roster ordering on a live socket', () => {
 							{ topic: 'example-app', event: 'status', data: header },
 							{ topic: 'example-app', event: 'status', data: { reply: header } },
 							{ topic: 'example-app', event: 'reply', data: header },
+							{ topic: 'example-app', event: 'reply', data: { ...header, t: header.t + 1 } },
 							{ topic: '__rpc', event: 'result', data: { reqId: 99, data: { topic: 'roster', you: 'other' } } }
 						] });
-						await waitFor(() => pending.size === 0 && seen.length === 4);
+						await waitFor(() => pending.size === 0 && seen.length === 6);
 						expect(states()).toEqual({ guest: 77 });
 						expect(decoded).toEqual([0, 1, 2, 3, 77]);
 					} finally { off(); }

@@ -154,9 +154,9 @@ export interface SmoothChannelTransport<Command = any> {
 	 * Return the reply object received from the client event directly or by a
 	 * shallow copy. A live resync uses its receive order to preserve only frames
 	 * that followed the reply, including when this Promise has extra awaits.
-	 * For shared empty replies, identical headers or late replies after a
-	 * timeout, preserve the original states array or, if absent, the original
-	 * reply object.
+	 * For shared empty replies, lookalike application events, identical
+	 * headers or late replies after a timeout, preserve the original states
+	 * array or, if absent, the original reply object.
 	 */
 	sync(): Promise<{
 		topic?: string;
