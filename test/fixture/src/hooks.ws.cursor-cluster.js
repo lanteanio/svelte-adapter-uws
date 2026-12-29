@@ -20,6 +20,15 @@ export function message(ws, ctx) {
 	const { msg, platform } = ctx;
 	if (msg?.type === 'where') return platform.send(ws, 'rpc', 'where', threadId);
 	if (msg?.type === 'stats') return platform.send(ws, 'rpc', 'stats', pick(msg.topic).stats());
+	if (msg?.type === 'pressure') {
+		const queued = [];
+		platform.forEachSubscriber('__cursor:' + msg.topic, (peer) => {
+			if (peer !== ws) queued.push(platform.bufferedAmount(peer));
+		});
+		return platform.send(ws, 'rpc', 'pressure', {
+			queued, limit: backpressure.maxBufferedBytes, bpSkips: pick(msg.topic).stats().bpSkips
+		});
+	}
 	if (msg?.type === 'fill') {
 		for (let i = 0; i < 400 && platform.bufferedAmount(ws) <= backpressure.maxBufferedBytes; i++) platform.send(ws, 'junk', 'junk', junk);
 		return;

@@ -100,6 +100,16 @@ beforeAll(() => { if (hasUWS) expect(buildFixtureOnce('cursorcluster')).toBe(tru
 	}
 	const roomFor = (tracker) => `${tracker}-${workers}-${rooms++}`;
 
+	async function fillPausedViewer(far, witness) {
+		far.socket.pause();
+		// The kernel can take a whole fill after the send returns. Give it
+		// several turns to drain while the viewer is already paused.
+		for (let i = 0; i < 20; i++) {
+			far.send({ type: 'fill' });
+			await witness.ask('stats');
+		}
+	}
+
 	it('sends the viewers on every worker the same', async () => {
 		const [[viewer, all, mover], ...others] = await crowd(roomFor('view'), 3);
 		const viewers = [viewer, ...others.map(([person]) => person)];
@@ -178,16 +188,19 @@ beforeAll(() => { if (hasUWS) expect(buildFixtureOnce('cursorcluster')).toBe(tru
 		const people = [near, far, witness];
 		mover.move(1);
 		for (const person of people) await expect.poll(() => person.at.get(mover.key)).toBe(1);
-		far.send({ type: 'fill' });
-		far.socket.pause();
-		await witness.ask('stats');
+		await fillPausedViewer(far, witness);
+		// The witness shares its worker with just the paused viewer.
+		const { queued, limit, bpSkips } = await witness.ask('pressure');
+		expect(queued).toHaveLength(1);
+		expect(queued[0]).toBeGreaterThan(limit);
 		for (const x of [2, 3]) {
 			mover.move(x);
 			await expect.poll(() => witness.at.get(mover.key)).toBe(x);
 		}
-		expect((await witness.ask('stats')).bpSkips).toBeGreaterThan(0);
+		expect((await witness.ask('stats')).bpSkips).toBe(bpSkips + 2);
 		far.socket.resume();
 		await expect.poll(() => far.at.get(mover.key), { timeout: 5000 }).toBe(3);
+		expect(far.frames).toEqual([[1], [3]]);
 		expect(near.at.get(mover.key)).toBe(3);
 	}, 30_000);
 
@@ -197,12 +210,7 @@ beforeAll(() => { if (hasUWS) expect(buildFixtureOnce('cursorcluster')).toBe(tru
 			mover.move(1);
 			await expect.poll(() => mover.key && far.at.get(mover.key)).toBe(1);
 		}
-		far.socket.pause();
-		// Several times, the kernel takes a part of it.
-		for (let i = 0; i < 20; i++) {
-			far.send({ type: 'fill' });
-			await witness.ask('stats');
-		}
+		await fillPausedViewer(far, witness);
 		for (const mover of movers) for (const x of [2, 3]) {
 			mover.move(x);
 			await expect.poll(() => witness.at.get(mover.key)).toBe(x);
