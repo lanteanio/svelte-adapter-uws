@@ -1707,7 +1707,7 @@ Pull mode schedules no frame loop or fallback command timer. Keep sampling even 
 
 **Mechanics:** The client tracks receive order privately while a live channel waits for a roster. Apps that import only other plugins can omit this code from their bundles. Replies and application events keep their original keys, including when you copy them with `Object.assign`. If you also copy the `states` array, keep its row objects and the reply’s topic, caller, timestamp and acknowledgement fields. These fields distinguish copied empty rosters even when an older RPC answers last.
 
-**When sharing a reply:** If several channels share an empty answer or two answers have identical headers, return the original `states` array to each caller. If the answer omits `states`, return the original reply object. An empty copy has no row to identify it. The client keeps a limited set of headers based on how many syncs overlap, so a delayed copy can lose its place when other channels keep syncing.
+**Empty replies:** If several channels share an answer, two answers have identical headers or a transport can still deliver replies after a timeout, return the original `states` array to each caller. If the answer omits `states`, return the original reply object. An empty copy has no row to identify it. The client keeps a limited set of headers based on how many syncs overlap, so a delayed copy can lose its place when other channels keep syncing.
 
 **Mechanics:** A new roster clears earlier cell placements. Until a valid cell update places a peer again, a removal from any cell can remove that peer. A later placement protects it from removals sent to its previous cell. An update on the base topic changes state without changing the placement.
 

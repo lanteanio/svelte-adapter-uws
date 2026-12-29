@@ -88,27 +88,24 @@ function markSyncReply(reply, frame) {
 		const response = frame.event === 'sync' || frame.event === 'reply';
 		const slot = frame.topic === '__rpc' ? 'rpc' : response ? 'response' : 'event';
 		let list = headers[slot] ??= [];
-		if (list.length > watcher.count) {
+		const oldest = watcher.active[watcher.active.length - 1];
+		if (list.length > oldest.peak) {
 			// Reserve candidates for the newest watches first. A reply
 			// predating a watch cannot have answered its request. Prefer
 			// unsettled replies, then an earlier shared reply.
 			const candidates = list.sort((a, b) => a.settled - b.settled || a.receipt - b.receipt);
 			list = headers[slot] = [];
 			for (const request of watcher.active) {
-				let left = request.pending;
+				// Keep the full overlap for the longest wait: a late answer
+				// to a timed-out request and a shared reply can both look
+				// current after the other channels have finished.
+				let left = request === oldest ? oldest.peak - list.length : request.pending;
 				for (let i = 0; i < candidates.length && left; i++) {
 					if (candidates[i].receipt <= request.after) continue;
 					list.push(candidates[i]);
 					candidates.splice(i--, 1);
 					left--;
 				}
-			}
-			// A resolved RPC can also be the answer a slower channel awaits.
-			// Its window can outlive the other channels that shared the call.
-			const oldest = watcher.active[watcher.active.length - 1];
-			for (const h of candidates) {
-				if (list.length >= oldest.peak) break;
-				if (h.settled && h.receipt > oldest.after) list.push(h);
 			}
 		}
 		list.push({ you: reply.you, t: reply.t, ack: reply.ack, receipt: frameReceipt, settled: false });

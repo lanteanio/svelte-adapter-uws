@@ -340,7 +340,10 @@ it('keeps unresolved empty headers across other syncs without keeping a history 
 		}
 		const extra = Array.from({ length: 1000 }, (_, i) => receive(1000 + i));
 		expect(syncReplyReceipt(slow.copy)).toBe(slow.at);
-		expect(extra.filter(({ copy }) => syncReplyReceipt(copy) !== undefined)).toHaveLength(1);
+		// Peak overlap was three. Keep the slow reply, two more possible
+		// answers from that window and the latest candidate.
+		const retained = extra.filter(({ copy }) => syncReplyReceipt(copy) !== undefined);
+		expect(retained.map(({ copy }) => copy.t)).toEqual([1000, 1001, 1999]);
 	} finally {
 		stop();
 	}
@@ -419,33 +422,35 @@ it.each(['sync', 'reply'])('matches a copied custom %s between status events', a
 	}
 });
 
-it('retains a second shared reply after a third channel has already finished', async () => {
+it.each(['shared', 'timed out'])('retains a delayed reply across a %s request and later syncs', async (scenario) => {
 	const connection = await import('../src/client-connection.js');
 	const { watchFrameReceipts, syncReplyReceipt } = connection;
 	const topic = 'shared';
-	function receive(t) {
+	function receive(t, consume = true) {
 		connection.recordFrameReceipt({ topic: '__rpc', event: 'reply', data: { data: { topic, t, states: [] } } });
 		const at = connection.frameReceipt;
-		expect(syncReplyReceipt({ topic, t, states: [] })).toBe(at);
+		if (consume) expect(syncReplyReceipt({ topic, t, states: [] })).toBe(at);
 		return at;
 	}
 	const independent = watchFrameReceipts(topic);
 	const delayed = watchFrameReceipts(topic);
-	let fast = watchFrameReceipts(topic);
+	const shared = scenario === 'shared';
+	let fast = shared ? watchFrameReceipts(topic) : null;
 	try {
-		receive(1);
-		independent();
-		const shared = receive(2);
-		fast();
+		if (!shared) independent(); // the transport timed out before the reply
+		receive(1, shared);
+		if (shared) independent();
+		const expected = receive(2, shared);
+		fast?.();
 		for (let i = 3; i <= 100; i++) {
 			fast = watchFrameReceipts(topic);
 			receive(i);
 			fast();
 		}
-		expect(syncReplyReceipt({ topic, t: 2, states: [] })).toBe(shared);
+		expect(syncReplyReceipt({ topic, t: 2, states: [] })).toBe(expected);
 	} finally {
 		independent();
-		fast();
+		fast?.();
 		delayed();
 	}
 });
