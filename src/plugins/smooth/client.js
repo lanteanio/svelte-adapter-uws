@@ -617,10 +617,11 @@ export function createSmoothChannel(options) {
 	}
 
 	const UNPACK_FAILED = {};
-	function unpackState(s) {
+	function unpackState(s, catalog = false) {
 		if (!(s instanceof BinaryState) && wireState === null) return s;
 		try {
-			if (s instanceof BinaryState) {
+			// A catalog comes from the RPC, never the binary frame decoder.
+			if (!catalog && s instanceof BinaryState) {
 				if (!decodeBinary) return UNPACK_FAILED;
 				s = decodeBinary(s.bytes);
 			}
@@ -638,11 +639,10 @@ export function createSmoothChannel(options) {
 		const s = unpackState(data);
 		if (s === UNPACK_FAILED) return;
 		if (cellKey !== undefined) cellOf.set(key, cellKey);
-		const wasRemote = selfKey === null || key !== selfKey;
-		if (syncChanges !== null) {
+		if (syncChanges) {
 			// A base update changes the state without placing it in a new cell.
 			const cell = cellKey !== undefined ? { cellKey, receipt: frameReceipt } : cellOf.size ? syncChanges.get(key)?.cell : undefined;
-			syncChanges.set(key, { state: s, t, recvMono, cell, wasRemote, receipt: frameReceipt });
+			syncChanges.set(key, { state: s, t, recvMono, cell, receipt: frameReceipt });
 		}
 		// An own-key update never enters the remote set (no ghost twin).
 		// While commands are in flight the acknowledgement is the
@@ -650,7 +650,7 @@ export function createSmoothChannel(options) {
 		// pending it is adopted as authoritative continuation - the
 		// server moves command-less entities (onMissing) and those
 		// updates are the owner's only feedback.
-		if (!wasRemote) {
+		if (key === selfKey) {
 			if (predictor.rebase(s)) revision++;
 			return;
 		}
@@ -668,7 +668,7 @@ export function createSmoothChannel(options) {
 		lastFrameAt = recvMono;
 		merged.delete(key);
 		smoother.ingestRemove(key);
-		if (syncChanges !== null) syncChanges.set(key, { remove: true, receipt: frameReceipt });
+		syncChanges?.set(key, { remove: true, receipt: frameReceipt });
 		revision++;
 	}
 
@@ -690,7 +690,7 @@ export function createSmoothChannel(options) {
 				return;
 			}
 			if (res !== null) {
-				if (typeof d.t === 'number' && Number.isFinite(d.t)) {
+				if (Number.isFinite(d.t)) {
 					if (typeof res.sentMono === 'number') smoother.clock.seed(d.t, res.sentMono, recvMono);
 					else smoother.clock.sample(d.t, recvMono);
 					smoother.noteServerStamp(d.t);
@@ -776,7 +776,7 @@ export function createSmoothChannel(options) {
 			if (current === undefined ? !merged.has(key) : current !== cellKey) {
 				// The roster clears earlier placements. A removal that looks stale
 				// now can still apply if the reply arrived after the last placement.
-				if (syncChanges !== null) {
+				if (syncChanges) {
 					const change = syncChanges.get(key);
 					const removal = { remove: true, receipt: frameReceipt };
 					if (change?.cell) change.departure = removal;
@@ -817,34 +817,6 @@ export function createSmoothChannel(options) {
 		smoothName = null;
 	}
 
-	// Parse a sync reply's roster into the merged set plus a bulk ingest batch,
-	// pulling out the caller's own state (never a remote entity). Shared by the
-	// fresh and soft resync paths; unpacks through the wire codec and skips a
-	// malformed entry rather than aborting the whole roster.
-	function applyCatalog(states) {
-		let own;
-		const bulk = [];
-		for (let i = 0; i < states.length; i++) {
-			const s = states[i];
-			if (!s || typeof s.key !== 'string') continue;
-			let st = s.state;
-			if (wireState !== null) {
-				try {
-					st = wireState.unpack(st);
-				} catch {
-					continue; // malformed packed state: skip this entry
-				}
-			}
-			if (selfKey !== null && s.key === selfKey) {
-				own = st;
-				continue;
-			}
-			merged.set(s.key, st);
-			bulk.push({ key: s.key, data: st });
-		}
-		return { own, bulk };
-	}
-
 	// Commands belong to a socket whose sync established an entity. Neither
 	// an ingress binding nor a reply from the previous socket establishes it.
 	let binding = 0;
@@ -856,7 +828,7 @@ export function createSmoothChannel(options) {
 	// Retain the last decoded change per peer while a bound channel waits for
 	// its roster. Frames following the reply can arrive before its promise runs.
 	/** @typedef {{ remove: true, receipt: number, cell?: never, departure?: never }} Removal */
-	/** @type {Map<string, { state: any, t: number | undefined, recvMono: number, cell?: { cellKey: string, receipt: number }, departure?: Removal, wasRemote: boolean, receipt: number, remove?: false } | Removal> | null} */
+	/** @type {Map<string, { state: any, t: number | undefined, recvMono: number, cell?: { cellKey: string, receipt: number }, departure?: Removal, receipt: number, remove?: false } | Removal> | null} */
 	let syncChanges = null;
 	/** @type {(() => void) | null} */
 	let stopSyncReceipts = null;
@@ -927,6 +899,7 @@ export function createSmoothChannel(options) {
 					tapUnsub = on(wireTopic).subscribe(ingest);
 					tapLive = true;
 				}
+				const previousSelf = selfKey;
 				if (typeof reply.you === 'string') selfKey = reply.you;
 				lcEnabled = reply.lc === 1 || reply.lc === true;
 				// Cells mode: register this channel's cell-frame sink under its topic
@@ -943,13 +916,13 @@ export function createSmoothChannel(options) {
 						getRefEpochMs: () => peekServerNow() ?? now()
 					});
 				}
-				const stampT = typeof reply.t === 'number' && Number.isFinite(reply.t) ? reply.t : undefined;
-				if (receipt !== undefined && syncChanges !== null) {
+				const stampT = Number.isFinite(reply.t) ? reply.t : undefined;
+				if (receipt && syncChanges) {
 					for (const [key, change] of syncChanges) {
 						if (change.cell?.receipt > receipt) continue;
 						if (change.departure?.receipt > receipt) syncChanges.set(key, change.departure);
 						else if (change.receipt <= receipt) syncChanges.delete(key);
-						else if (change.cell) change.cell = undefined;
+						else change.cell = undefined;
 					}
 				}
 				const states = Array.isArray(reply.states) ? reply.states : [];
@@ -961,7 +934,7 @@ export function createSmoothChannel(options) {
 				// reset before seeding it.
 				let easeFrom = null;
 				if (!soft) {
-					if (resumeEaseMs > 0 && merged.size > 0 && lastFrameAt >= 0 && recvMono - lastFrameAt <= snapGapMs) {
+					if (resumeEaseMs > 0 && merged.size && lastFrameAt >= 0 && recvMono - lastFrameAt <= snapGapMs) {
 						easeFrom = smoother.renderedSnapshot();
 					}
 					smoother.reset();
@@ -971,27 +944,35 @@ export function createSmoothChannel(options) {
 				}
 				merged.clear();
 				cellOf.clear();
-				if (stampT !== undefined) smoother.clock.seed(stampT, sendMono, recvMono);
-				let { own, bulk } = applyCatalog(states);
-				const catalogBulk = syncChanges === null ? bulk : bulk.filter((entry) => !syncChanges.has(entry.key));
-				if (catalogBulk.length > 0) {
-					smoother.ingest({ event: 'bulk', data: catalogBulk, t: stampT }, recvMono);
+				if (stampT != null) smoother.clock.seed(stampT, sendMono, recvMono);
+				// Decode once in roster order. Keep the same iteration order for
+				// replaced peers, but never put superseded samples in the rings.
+				let own;
+				const bulk = [];
+				for (const s of states) {
+					if (typeof s?.key !== 'string') continue;
+					const st = unpackState(s.state, true);
+					if (st === UNPACK_FAILED) continue;
+					if (s.key === selfKey) {
+						own = st;
+						continue;
+					}
+					merged.set(s.key, st);
+					if (!syncChanges?.has(s.key)) bulk.push({ key: s.key, data: st });
 				}
-				if (syncChanges !== null) {
+				if (bulk.length) smoother.ingest({ event: 'bulk', data: bulk, t: stampT }, recvMono);
+				if (syncChanges) {
+					// Fresh rings and placements started empty. On soft resume
+					// compact() below removes every ring absent from the result.
 					for (const [key, change] of syncChanges) {
-						if (change.remove === true) {
+						if (change.remove) {
 							merged.delete(key);
-							cellOf.delete(key);
-							if (!soft) smoother.ingestRemove(key);
 						} else if (key === selfKey) {
-							merged.delete(key);
-							cellOf.delete(key);
-							if (soft && change.wasRemote) smoother.ingestRemove(key);
 							own = change.state;
 						} else {
 							merged.set(key, change.state);
 							if (change.cell) cellOf.set(key, change.cell.cellKey);
-							if (!soft || !change.wasRemote) smoother.ingestUpdate(key, change.state, change.t, change.recvMono);
+							if (!soft || key === previousSelf) smoother.ingestUpdate(key, change.state, change.t, change.recvMono);
 						}
 					}
 					syncChanges = null;
