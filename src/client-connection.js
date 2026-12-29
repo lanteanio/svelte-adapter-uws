@@ -30,9 +30,10 @@ export let recordFrameReceipt;
 export function watchFrameReceipts(topic, pending = 1) {
 	let watcher = frameReceiptWatchers.get(topic) ?? { count: 0, active: [] };
 	frameReceiptWatchers.set(topic, watcher);
-	const request = { after: frameReceipt, pending };
+	const request = { after: frameReceipt, pending, peak: 0 };
 	watcher.active.unshift(request);
 	watcher.count += pending;
+	for (const active of watcher.active) active.peak = Math.max(active.peak, watcher.count);
 	recordFrameReceipt = receiveFrame;
 	return () => {
 		if (!watcher) return;
@@ -75,8 +76,8 @@ function markSyncReply(reply, frame) {
 	syncReplyReceipts.set(reply, frameReceipt);
 	// A wrapper can copy both the reply and its array. The first row is
 	// still shared. Empty rosters have no row. A superseded sync may answer
-	// last, before the active promise runs. Keep one header per outstanding
-	// sync plus the latest candidate, even if a transport never settles.
+	// last, before the active promise runs. Bound each list by the peak
+	// number of overlapping syncs plus the latest candidate.
 	if (array) syncReplyReceipts.set(states, frameReceipt);
 	const first = states?.[0];
 	if (first && typeof first === 'object') syncReplyReceipts.set(first, frameReceipt);
@@ -101,6 +102,13 @@ function markSyncReply(reply, frame) {
 					candidates.splice(i--, 1);
 					left--;
 				}
+			}
+			// A resolved RPC can also be the answer a slower channel awaits.
+			// Its window can outlive the other channels that shared the call.
+			const oldest = watcher.active[watcher.active.length - 1];
+			for (const h of candidates) {
+				if (list.length >= oldest.peak) break;
+				if (h.settled && h.receipt > oldest.after) list.push(h);
 			}
 		}
 		list.push({ you: reply.you, t: reply.t, ack: reply.ack, receipt: frameReceipt, settled: false });

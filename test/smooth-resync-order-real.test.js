@@ -418,3 +418,34 @@ it.each(['sync', 'reply'])('matches a copied custom %s between status events', a
 		stop();
 	}
 });
+
+it('retains a second shared reply after a third channel has already finished', async () => {
+	const connection = await import('../src/client-connection.js');
+	const { watchFrameReceipts, syncReplyReceipt } = connection;
+	const topic = 'shared';
+	function receive(t) {
+		connection.recordFrameReceipt({ topic: '__rpc', event: 'reply', data: { data: { topic, t, states: [] } } });
+		const at = connection.frameReceipt;
+		expect(syncReplyReceipt({ topic, t, states: [] })).toBe(at);
+		return at;
+	}
+	const independent = watchFrameReceipts(topic);
+	const delayed = watchFrameReceipts(topic);
+	let fast = watchFrameReceipts(topic);
+	try {
+		receive(1);
+		independent();
+		const shared = receive(2);
+		fast();
+		for (let i = 3; i <= 100; i++) {
+			fast = watchFrameReceipts(topic);
+			receive(i);
+			fast();
+		}
+		expect(syncReplyReceipt({ topic, t: 2, states: [] })).toBe(shared);
+	} finally {
+		independent();
+		fast();
+		delayed();
+	}
+});
