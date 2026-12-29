@@ -30,10 +30,11 @@ export let recordFrameReceipt;
 export function watchFrameReceipts(topic, pending = 1) {
 	let watcher = frameReceiptWatchers.get(topic) ?? { count: 0, active: [] };
 	frameReceiptWatchers.set(topic, watcher);
-	const request = { after: frameReceipt, pending, peak: 0 };
+	// Each watch records [first excluded receipt, pending calls, peak overlap].
+	const request = [frameReceipt, pending, 0];
 	watcher.active.unshift(request);
 	watcher.count += pending;
-	for (const active of watcher.active) active.peak = Math.max(active.peak, watcher.count);
+	for (const active of watcher.active) active[2] = Math.max(active[2], watcher.count);
 	recordFrameReceipt = receiveFrame;
 	return () => {
 		if (!watcher) return;
@@ -48,26 +49,21 @@ export function watchFrameReceipts(topic, pending = 1) {
 export function syncReplyReceipt(reply) {
 	const { states, topic } = reply;
 	const receipt = syncReplyReceipts.get(reply) ?? syncReplyReceipts.get(states) ?? syncReplyReceipts.get(states?.[0]);
-	if (states?.length) return receipt;
-	const headers = frameReceiptWatchers.get(topic)?.[Array.isArray(states) ? 'empty' : 'bare'];
-	if (!headers) return receipt;
-	// Prefer the RPC over application events, even a status carrying a
-	// nested reply or an event named 'reply'. A lookup need not be the last
-	// one: two channels can share a reply and resume at different times.
-	return matchHeader(headers.rpc, reply, receipt) ?? matchHeader(headers.response, reply, receipt)
-		?? matchHeader(headers.sync, reply, receipt) ?? matchHeader(headers.reply, reply, receipt)
-		?? matchHeader(headers.event, reply, receipt) ?? receipt;
-}
-
-function matchHeader(list, reply, receipt) {
-	if (!list) return;
-	for (let i = 0; i < list.length; i++) {
-		const h = list[i];
-		if (receipt !== undefined ? h.receipt === receipt : h.you === reply.you && h.t === reply.t && h.ack === reply.ack) {
-			h.settled = true;
-			return h.receipt;
+	if (!states?.length) {
+		// 0 for an omitted roster, 1 for an empty array. Visit sources in
+		// priority order, with actual RPCs before lookalike application events.
+		for (const list of frameReceiptWatchers.get(topic)?.[+Array.isArray(states)] ?? []) {
+			if (list) for (const header of list) {
+				// [you, t, ack, receipt, settled]. A match can still be needed by
+				// another channel whose transport shared the same reply.
+				if (receipt ? header[3] === receipt : header[0] === reply.you && header[1] === reply.t && header[2] === reply.ack) {
+					header[4] = true;
+					return header[3];
+				}
+			}
 		}
 	}
+	return receipt;
 }
 
 function markSyncReply(reply, frame) {
@@ -85,34 +81,35 @@ function markSyncReply(reply, frame) {
 	else if (!states?.length) {
 		const watcher = frameReceiptWatchers.get(reply.topic);
 		if (!watcher) return;
-		const headers = watcher[array ? 'empty' : 'bare'] ??= {};
-		// A flat application event named 'reply' is not the envelope
-		// carrying the response to a custom sync request.
-		let slot = 'event';
-		if (frame.topic === '__rpc') slot = 'rpc';
-		else if (frame.event === 'sync' || frame.event === 'reply') slot = frame.data === reply ? frame.event : 'response';
+		const headers = watcher[+array] ??= [];
+		// Native RPC, custom envelope, flat sync, flat reply, other event.
+		const { event } = frame;
+		const slot = frame.topic === '__rpc' ? 0
+			: event === 'sync' || event === 'reply'
+				? frame.data !== reply ? 1 : event === 'sync' ? 2 : 3
+				: 4;
 		let list = headers[slot] ??= [];
-		const oldest = watcher.active[watcher.active.length - 1];
-		if (list.length > oldest.peak) {
+		const oldest = watcher.active.at(-1);
+		if (list.length > oldest[2]) {
 			// Reserve candidates for the newest watches first. A reply
 			// predating a watch cannot have answered its request. Prefer
 			// unsettled replies, then an earlier shared reply.
-			const candidates = list.sort((a, b) => a.settled - b.settled || a.receipt - b.receipt);
+			const candidates = list.sort((a, b) => a[4] - b[4] || a[3] - b[3]);
 			list = headers[slot] = [];
 			for (const request of watcher.active) {
 				// Keep the full overlap for the longest wait: a late answer
 				// to a timed-out request and a shared reply can both look
 				// current after the other channels have finished.
-				let left = request === oldest ? oldest.peak - list.length : request.pending;
+				const [after, pending] = request;
+				let left = request === oldest ? oldest[2] - list.length : pending;
 				for (let i = 0; i < candidates.length && left; i++) {
-					if (candidates[i].receipt <= request.after) continue;
-					list.push(candidates[i]);
-					candidates.splice(i--, 1);
+					if (candidates[i][3] <= after) continue;
+					list.push(candidates.splice(i--, 1)[0]);
 					left--;
 				}
 			}
 		}
-		list.push({ you: reply.you, t: reply.t, ack: reply.ack, receipt: frameReceipt, settled: false });
+		list.push([reply.you, reply.t, reply.ack, frameReceipt, 0]);
 	}
 }
 
