@@ -507,6 +507,8 @@ is queued gets the last sent position in the snapshot, then the update.
 After another viewer receives that update, a new snapshot must already
 contain the new position. The test records the snapshot separately because
 the live position can change before the test reads it.
+The viewer with a limited viewport waits for a pong on its own socket
+before the test checks that no further moves reached it.
 
 Two seeded tests print the number of frames they exercised. Run
 `npx vitest run test/event-equivalence.test.js test/codec-equivalence.test.js`

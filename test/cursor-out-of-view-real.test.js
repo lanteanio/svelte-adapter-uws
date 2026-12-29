@@ -2,6 +2,7 @@
 // others moved out of its sight, over live sockets.
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { once } from 'node:events';
 import { get } from 'svelte/store';
 import WebSocket from 'ws';
 import { hasUWS } from './helpers/real-runtime.js';
@@ -129,6 +130,11 @@ import { createCursor } from '../src/plugins/cursor/server.js';
 			expect(after.at.get(mover.key)).toBe(x);
 		}
 		expect(dirtyAtSnapshot).toEqual([1, 0, 1, 0]);
+		// The witness cannot tell us whether this socket has read all its frames.
+		const pong = once(viewer.socket, 'pong', { signal: AbortSignal.timeout(2000) });
+		viewer.socket.ping('after-flush');
+		const [echo] = await pong;
+		expect(echo.toString()).toBe('after-flush');
 		expect(viewer.frames).toEqual([[500], [5000]]);
 	});
 
