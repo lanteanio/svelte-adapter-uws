@@ -109,7 +109,10 @@ describe('smooth roster ordering on a live socket', () => {
 
 	const entry = (key, x) => ({ key, state: { x, y: 0 } });
 	for (const mode of ['fresh', 'soft']) for (const transportStyle of ['direct', 'async', 'copy', 'rpc']) {
-		for (const scenario of ['before', 'depart', 'newerOwn', 'disconnect', 'batch', 'public', 'empty', 'cellPaused', 'cellUnpaused', 'cellPrior', 'cellOrder']) {
+		for (const scenario of [
+			'before', 'depart', 'newerOwn', 'disconnect', 'batch', 'public', 'empty', 'bare',
+			'emptyOverlap', 'emptyOverlapStatus', 'cellPaused', 'cellUnpaused', 'cellPrior', 'cellOrder'
+		]) {
 			it(`${mode} ${transportStyle} ${scenario}`, async () => {
 				useCells = Number(scenario.startsWith('cell'));
 				rpcReply = transportStyle === 'rpc';
@@ -143,7 +146,7 @@ describe('smooth roster ordering on a live socket', () => {
 							if (transportStyle === 'async') return (async () => await request)();
 							if (transportStyle === 'copy' || transportStyle === 'rpc') return (async () => {
 								const basis = await request;
-								return { ...basis, states: [...basis.states] };
+								return basis.states ? { ...basis, states: [...basis.states] } : { ...basis };
 							})();
 							return request;
 						}
@@ -168,9 +171,14 @@ describe('smooth roster ordering on a live socket', () => {
 				}
 				const paused = scenario === 'cellPaused' || scenario === 'cellPrior' || scenario === 'cellOrder';
 				if (paused) reader.pause();
+				const overlap = scenario.startsWith('emptyOverlap');
+				if (overlap) {
+					visibility(true); visibility(false);
+					await waitFor(() => requests.length === 2);
+				}
 				if (mode === 'fresh') channel.resync();
 				else { visibility(true); visibility(false); }
-				await waitFor(() => requests.length === 2);
+				await waitFor(() => requests.length === (overlap ? 3 : 2));
 				if (scenario === 'public') {
 					const payloads = [{ states: ['pending', 'active'], id: 2 }, { states: ['closed'], id: 3 }];
 					const events = [];
@@ -191,9 +199,31 @@ describe('smooth roster ordering on a live socket', () => {
 						expect(events).toStrictEqual(payloads);
 						expect(Object.assign(events[0], events[1])).toStrictEqual(payloads[1]);
 					} finally { off(); }
-				} else if (scenario === 'empty') {
+				} else if (overlap) {
+					// Both promises settle after this batch. The older request answers
+					// last, after another peer joined the new, initially empty roster.
+					const current = replyFrame(requests[2], []);
+					const older = replyFrame(requests[1], []);
+					const header = rpcReply ? current.data.data : current.data.reply;
+					(rpcReply ? older.data.data : older.data.reply).t = header.t - 15;
+					const events = [
+						{ topic: '__smooth:roster', event: 'update', data: { key: 'early', data: { x: 3, y: 0 } }, t: header.t },
+						current,
+						{ topic: '__smooth:roster', event: 'update', data: { key: 'guest', data: { x: 77, y: 0 } }, t: header.t }
+					];
+					if (scenario === 'emptyOverlapStatus') events.push({ topic: 'example-app', event: 'status', data: header });
+					events.push(older);
+					sendJson({ type: 'batch', events });
+					await waitFor(() => pending.size === 0);
+					expect(states()).toEqual({ guest: 77 });
+					expect(decoded).toEqual([0, 1, 2, 3, 77]);
+				} else if (scenario === 'empty' || scenario === 'bare') {
 					const frame = replyFrame(requests[1], []);
 					const header = rpcReply ? frame.data.data : frame.data.reply;
+					if (scenario === 'bare') {
+						delete header.states;
+						delete header.you;
+					}
 					const seen = [];
 					const off = client.on('example-app').subscribe((event) => {
 						if (event?.data) seen.push(event.data);
@@ -205,10 +235,13 @@ describe('smooth roster ordering on a live socket', () => {
 							{ topic: '__smooth:roster', event: 'update', data: { key: 'guest', data: { x: 77, y: 0 } }, t: Date.now() },
 							{ topic: 'example-app', event: 'status', data: { ...header, states: undefined } },
 							{ topic: 'example-app', event: 'status', data: header },
+							{ topic: 'example-app', event: 'status', data: { reply: header } },
+							{ topic: 'example-app', event: 'reply', data: header },
 							{ topic: '__rpc', event: 'result', data: { reqId: 99, data: { topic: 'roster', you: 'other' } } }
 						] });
-						await waitFor(() => pending.size === 0 && seen.length === 2);
+						await waitFor(() => pending.size === 0 && seen.length === 4);
 						expect(states()).toEqual({ guest: 77 });
+						expect(decoded).toEqual([0, 1, 2, 3, 77]);
 					} finally { off(); }
 				} else if (scenario === 'batch') {
 					sendJson({ type: 'batch', events: [
@@ -281,5 +314,50 @@ describe('smooth roster ordering on a live socket', () => {
 				}
 			}, 15_000);
 		}
+	}
+});
+
+it('keeps unresolved empty headers across other syncs without keeping a history of all replies', async () => {
+	const connection = await import('../src/client-connection.js');
+	const { watchFrameReceipts, syncReplyReceipt } = connection;
+	const topic = 'shared';
+	function receive(t) {
+		const reply = { topic, t, ack: 0, states: [] };
+		connection.recordFrameReceipt({ topic: '__rpc', event: 'reply', data: { data: reply } });
+		return { copy: { ...reply, states: [] }, at: connection.frameReceipt };
+	}
+
+	const stop = watchFrameReceipts(topic);
+	try {
+		const slow = receive(0);
+		for (let i = 1; i <= 100; i++) {
+			const done = watchFrameReceipts(topic, 2);
+			const active = receive(i);
+			const older = receive(-i);
+			expect(syncReplyReceipt(older.copy)).toBe(older.at);
+			expect(syncReplyReceipt(active.copy)).toBe(active.at);
+			done();
+		}
+		const extra = Array.from({ length: 1000 }, (_, i) => receive(1000 + i));
+		expect(syncReplyReceipt(slow.copy)).toBe(slow.at);
+		expect(extra.filter(({ copy }) => syncReplyReceipt(copy) !== undefined)).toHaveLength(1);
+	} finally {
+		stop();
+	}
+	expect(connection.recordFrameReceipt).toBeUndefined();
+});
+
+it('matches a copied custom sync before a status event with the same bare header', async () => {
+	const connection = await import('../src/client-connection.js');
+	const reply = { topic: 'custom', t: 1010, ack: 0 };
+	const stop = connection.watchFrameReceipts(reply.topic);
+	try {
+		connection.recordFrameReceipt({ topic: 'app', event: 'sync', data: reply });
+		const at = connection.frameReceipt;
+		connection.recordFrameReceipt({ topic: 'app', event: 'status', data: { ...reply } });
+		expect(connection.syncReplyReceipt(reply)).toBe(at);
+		expect(connection.syncReplyReceipt({ ...reply })).toBe(at);
+	} finally {
+		stop();
 	}
 });

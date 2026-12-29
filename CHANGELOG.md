@@ -902,6 +902,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unchanged, including their own keys when copied with `Object.assign`.
   A status event with the same fields as an empty RPC roster no longer
   changes which peer updates survive a copy of that roster.
+  An older request that answers last no longer changes the order of a
+  copied empty roster with a distinct reply header.
   Browser builds that omit Smooth can drop the roster tracking code.
 - A cell-batch departure buffered behind a live Smooth sync reply now removes
   a peer first named by that reply or placed in another cell before it.

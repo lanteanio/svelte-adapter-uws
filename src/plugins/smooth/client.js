@@ -851,6 +851,8 @@ export function createSmoothChannel(options) {
 	let synced = false;
 	let hasRoster = false;
 	let syncInFlight = false;
+	// A soft sync can still answer after it was superseded on this socket.
+	let pendingSyncs = 0;
 	// Retain the last decoded change per peer while a bound channel waits for
 	// its roster. Frames following the reply can arrive before its promise runs.
 	/** @typedef {{ remove: true, receipt: number, cell?: never, departure?: never }} Removal */
@@ -902,7 +904,7 @@ export function createSmoothChannel(options) {
 		synced = false;
 		syncInFlight = true;
 		syncChanges = tapUnsub === null ? null : new Map();
-		const stopReceipts = syncChanges === null ? null : watchFrameReceipts(wireTopic.slice(SMOOTH_TOPIC_PREFIX.length));
+		const stopReceipts = syncChanges === null ? null : watchFrameReceipts(wireTopic.slice(SMOOTH_TOPIC_PREFIX.length), ++pendingSyncs);
 		stopSyncReceipts = stopReceipts;
 		syncRetryAt = Infinity;
 		const sendMono = monotonicNow();
@@ -911,6 +913,7 @@ export function createSmoothChannel(options) {
 		Promise.resolve()
 			.then(() => !destroyed && current === binding ? transport.sync() : null)
 			.then((reply) => {
+				const receipt = reply && typeof reply === 'object' ? syncReplyReceipt(reply) : undefined;
 				if (destroyed || current !== binding) return;
 				if (reply === null || typeof reply !== 'object') throw smoothError('sync answered without a catalog');
 				const recvMono = monotonicNow();
@@ -941,7 +944,6 @@ export function createSmoothChannel(options) {
 					});
 				}
 				const stampT = typeof reply.t === 'number' && Number.isFinite(reply.t) ? reply.t : undefined;
-				const receipt = syncReplyReceipt(reply);
 				if (receipt !== undefined && syncChanges !== null) {
 					for (const [key, change] of syncChanges) {
 						if (change.cell?.receipt > receipt) continue;
@@ -1020,6 +1022,7 @@ export function createSmoothChannel(options) {
 				if (typeof code === 'string' && !UNANSWERED.includes(code)) refusal = error;
 			})
 			.finally(() => {
+				if (stopReceipts) pendingSyncs--;
 				stopReceipts?.();
 				if (stopSyncReceipts === stopReceipts) stopSyncReceipts = null;
 				if (destroyed || current !== binding) return;

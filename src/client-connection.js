@@ -27,14 +27,15 @@ const syncReplyReceipts = new WeakMap();
 // a channel is waiting, so other clients can drop the roster bookkeeping.
 export let recordFrameReceipt;
 
-export function watchFrameReceipts(topic) {
+export function watchFrameReceipts(topic, pending = 1) {
 	let watcher = frameReceiptWatchers.get(topic) ?? { count: 0 };
 	frameReceiptWatchers.set(topic, watcher);
-	watcher.count++;
+	watcher.count += pending;
 	recordFrameReceipt = receiveFrame;
 	return () => {
 		if (!watcher) return;
-		if (--watcher.count === 0) frameReceiptWatchers.delete(topic);
+		watcher.count -= pending;
+		if (!watcher.count) frameReceiptWatchers.delete(topic);
 		watcher = null;
 		if (!frameReceiptWatchers.size) recordFrameReceipt = undefined;
 	};
@@ -43,26 +44,36 @@ export function watchFrameReceipts(topic) {
 export function syncReplyReceipt(reply) {
 	const { states, topic } = reply;
 	const receipt = syncReplyReceipts.get(reply) ?? syncReplyReceipts.get(states) ?? syncReplyReceipts.get(states?.[0]);
-	if (receipt !== undefined) return receipt;
+	if (states?.length) return receipt;
 	const headers = frameReceiptWatchers.get(topic)?.[Array.isArray(states) ? 'empty' : 'bare'];
-	if (!headers) return;
-	// A status event can have the same header as an RPC response. Prefer
-	// the response, even if a later status event copied every field.
-	return matchHeader(headers.response, reply) ?? matchHeader(headers.event, reply);
+	if (!headers) return receipt;
+	// Prefer the RPC over application events, even a status carrying a
+	// nested reply or an event named 'reply'. Mark settled headers for reuse
+	// when another frame arrives. Two channels can share one reply.
+	return matchHeader(headers.rpc, reply, receipt) ?? matchHeader(headers.response, reply, receipt)
+		?? matchHeader(headers.event, reply, receipt) ?? receipt;
 }
 
-function matchHeader(header, reply) {
-	if (header && header.you === reply.you && header.t === reply.t && header.ack === reply.ack) return header.receipt;
+function matchHeader(list, reply, receipt) {
+	if (!list) return;
+	for (let i = 0; i < list.length; i++) {
+		const h = list[i];
+		if (receipt !== undefined ? h.receipt === receipt : h.you === reply.you && h.t === reply.t && h.ack === reply.ack) {
+			h.settled = true;
+			return h.receipt;
+		}
+	}
 }
 
 function markSyncReply(reply, frame) {
 	const states = reply?.states;
 	const array = Array.isArray(states);
-	if (!array && typeof reply?.you !== 'string') return;
+	if (!array && typeof reply?.you !== 'string' && typeof reply?.topic !== 'string') return;
 	syncReplyReceipts.set(reply, frameReceipt);
 	// A wrapper can copy both the reply and its array. The first row is
-	// still shared. An empty roster has no row, so remember just its header
-	// until the last outstanding sync for this topic finishes.
+	// still shared. Empty rosters have no row. A superseded sync may answer
+	// last, before the active promise runs. Keep one header per outstanding
+	// sync plus the latest candidate, even if a transport never settles.
 	if (array) syncReplyReceipts.set(states, frameReceipt);
 	const first = states?.[0];
 	if (first && typeof first === 'object') syncReplyReceipts.set(first, frameReceipt);
@@ -70,8 +81,13 @@ function markSyncReply(reply, frame) {
 		const watcher = frameReceiptWatchers.get(reply.topic);
 		if (!watcher) return;
 		const headers = watcher[array ? 'empty' : 'bare'] ??= {};
-		const slot = frame.topic === '__rpc' || frame.data.reply === reply || frame.event === 'reply' ? 'response' : 'event';
-		headers[slot] = { you: reply.you, t: reply.t, ack: reply.ack, receipt: frameReceipt };
+		const slot = frame.topic === '__rpc' ? 'rpc' : frame.data.reply === reply && frame.event === 'reply' ? 'response' : 'event';
+		const list = headers[slot] ??= [];
+		if (list.length > watcher.count) list.length = watcher.count;
+		const free = list.findIndex((h) => h.settled);
+		list[free < 0 ? list.length : free] = {
+			you: reply.you, t: reply.t, ack: reply.ack, receipt: frameReceipt, settled: false
+		};
 	}
 }
 
