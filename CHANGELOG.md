@@ -883,6 +883,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The presence checks now verify both leaves when a delayed departure
+  shares a publish timer with another member's join.
 - Vite 5 now respects a plugin's redirect of an already loaded server module
   when it copies the graph's property descriptors to a subclass.
 - The Vite lifecycle check now verifies that each live socket runs its own
