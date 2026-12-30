@@ -202,6 +202,21 @@ test('a full same-origin socket URL without a path recovers like the default end
 	else expect(proxy.probes).toHaveLength(0);
 });
 
+test('Firefox retries the socket when fetch is unavailable', async ({ page, browserName }) => {
+	test.skip(browserName !== 'firefox', 'Only Firefox probes a failed handshake');
+	await page.addInitScript(() => {
+		window.__retryOptions = { reconnectInterval: 100, maxReconnectInterval: 200 };
+	});
+	await page.goto(proxy.url);
+	await expectLive(page, 'initial');
+	await page.evaluate(() => { delete window.fetch; });
+	proxy.refuseUpgrades();
+	await expect.poll(() => proxy.refused, { timeout: 5000 }).toBeGreaterThanOrEqual(2);
+	proxy.restore();
+	await expectLive(page, 'without-fetch', 5000);
+	expect(proxy.probes).toHaveLength(0);
+});
+
 test('Firefox keeps checking reachability when a different request is blocked', async ({ page, browserName }) => {
 	test.skip(browserName !== 'firefox', 'Only Firefox probes a failed handshake');
 	await page.addInitScript(() => {

@@ -523,8 +523,9 @@ socket after one second. A connection refusal on Windows can take longer
 than that. If probes keep timing out, the client counts that second toward
 the next retry delay and avoids queuing a handshake on every timeout.
 If Firefox reports that the page's Content Security Policy blocks the
-check, subsequent retries use the socket directly. For other HTTP failures,
-the client tries the socket directly on the first retry at least 30 seconds
+check, subsequent retries use the socket directly. The client also skips
+the check when `fetch` or `AbortController` is unavailable. For other HTTP
+failures, it tries the socket directly on the first retry at least 30 seconds
 after a failed handshake or on its last allowed retry, whichever comes first.
 
 The first connection, other origins, other browsers, custom URL resolvers,

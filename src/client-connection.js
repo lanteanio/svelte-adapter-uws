@@ -1555,7 +1555,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 			if (probeUntil && probeAllowed !== false && monotonicNow() < probeUntil && attempt < maxReconnectAttempts &&
 				!openTransport && !authPreflight && !urlResolver &&
 				/Firefox\//.test(navigator.userAgent) &&
-				typeof AbortController === 'function' &&
+				typeof AbortController === 'function' && typeof fetch === 'function' &&
 				new URL(targetUrl).origin === window.location.origin.replace(/^http/, 'ws')) {
 				// A refused connection and a blocked request both reject fetch.
 				// Firefox can report the block after the promise has settled.
