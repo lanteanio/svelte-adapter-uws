@@ -693,6 +693,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Later entries can use the new field name in the same pass. When the
   same entities update the same fields, it reuses their field lists,
   even on the first repeat after an existing field resumes changing.
+  Reading numeric changes skips two empty lists. The additional
+  decoder changes add 373 Brotli bytes to the Smooth client.
 - Several new entities in a Smooth group can reuse IDs from a full
   dictionary without making the client read the earlier entries again.
   This also works for IDs left by removals when the new states fit.

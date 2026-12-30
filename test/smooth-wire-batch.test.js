@@ -221,6 +221,30 @@ describe('batched update frame (OP_UPDATE_BATCH)', () => {
 		expect(lookups).toBe(0);
 	});
 
+	it('repeats a changed numeric order in one row while the other row changes its order', () => {
+		const encoder = new SmoothEncodeDict(fixedTime(1000));
+		const dict = new SmoothDecodeDict();
+		const read = (x, a, b) => {
+			const updates = [
+				{ key: 'a', data: { x, y: 1, hp: a } },
+				{ key: 'b', data: { x, y: 2, hp: b } }
+			];
+			const bytes = encodeSmooth('update-batch', { updates }, encoder);
+			expect(decodeSmooth(bytes, dict).data.updates).toEqual(updates);
+			return bytes;
+		};
+		read(1, 100, 100);
+		read(2, 100, 100);
+		read(3, 99, 100);
+		// The second head changes as the first repeats its new x, hp order.
+		const changed = read(4, 98, 99);
+		expect([...changed.subarray(3, 7)]).toEqual([OP_STATE_DELTA_SAME, 2, OP_STATE_DELTA, 3]);
+		expect(dict.lastNum.get('a')).toEqual(['x', 'hp']);
+		expect(dict.lastNum.get('b')).toEqual(['x', 'hp']);
+		read(5, 98, 98);
+		read(6, 98, 97);
+	});
+
 	it('rolls back a broken repeat immediately after the numeric order changes', () => {
 		let stamp = 1000;
 		const encoder = new SmoothEncodeDict(() => stamp += 16);

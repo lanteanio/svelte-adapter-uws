@@ -1789,7 +1789,11 @@ already uses the same field name.
 The decoder reuses the field order when a known entity sends the same
 fields in the same row of consecutive groups. When a field starts changing
 again, the decoder can reuse the new order on the very next update.
-A rejected change leaves the previous order available for the next group.
+For example, a moving entity may send `x` and `y` every tick and add
+`hp` for two ticks. The second of those ticks can repeat all three
+fields. A repeat needs a nonempty numeric field list.
+A rejected change leaves the clock, the previous order and the stream
+values available for the next group.
 A removal in a group or a standalone frame clears the cached order only
 after the full frame passes these checks. Reassigning the entity's ID
 also clears the order. Several new entities can take the IDs of entities
