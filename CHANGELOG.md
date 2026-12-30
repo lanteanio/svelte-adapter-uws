@@ -1034,6 +1034,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The client no longer reconnects without a pause when `maxReconnectInterval` or the delay
   a draining server asked for is above 24.8 days, the longest a browser timer can wait. It
   now waits that long.
+- Browser tests now check cursor motion on the main thread when the browser cannot transfer a canvas to a worker.
+- The canvas reuse test now waits for the first cursor to paint before removing the canvas.
 - The canvas fallback of the cursor plugin no longer fills the cursor list again when the
   `viewport` getter took the canvas down, and a cursor worker sends its first viewport at
   once.

@@ -1,15 +1,16 @@
 // Real-browser proof of cursor smoothing: a remote mover sends two distant
 // wire frames, and the canvas paints intermediate positions the wire never
-// carried (render-in-the-past interpolation inside the worker), then settles.
+// carried (render-in-the-past interpolation in the renderer), then settles.
 // Runs against both the vite dev server and the production build, like the
 // base cursor spec.
 
 import { test, expect } from '@playwright/test';
 import { mover } from './cursor-mover.js';
+import { openCursorPage } from './cursor-renderer.js';
 
 // Two screenshots can miss the whole interpolation, and reading a live
 // OffscreenCanvas on the page stalls Firefox. Sample the painted scanline
-// on each animation frame in the worker that owns it.
+// on each animation frame where the canvas is drawn.
 function watchCanvas() {
 	let ctx;
 	const state = {
@@ -35,6 +36,12 @@ function watchCanvas() {
 		requestAnimationFrame(sample);
 	}
 
+	if (typeof document !== 'undefined') {
+		ctx = document.querySelector('#cursor-canvas').getContext('2d');
+		sample();
+		return state;
+	}
+
 	// Take the renderer's context on its first fill and restore the
 	// native method immediately. Every draw still goes to the canvas.
 	const proto = Object.getPrototypeOf(new OffscreenCanvas(1, 1).getContext('2d'));
@@ -51,11 +58,8 @@ function watchCanvas() {
 
 test('a smoothed canvas animates between wire frames and settles', async ({ page, baseURL }) => {
 	test.setTimeout(60000);
-	const [worker] = await Promise.all([page.waitForEvent('worker'), page.goto('/smooth')]);
-	await expect(page.locator('#mounted')).toHaveText('true');
-	expect(worker.url()).toContain('cursor-worker');
-
-	const pixels = await worker.evaluateHandle(watchCanvas);
+	const worker = await openCursorPage(page, '/smooth');
+	const pixels = await (worker ?? page).evaluateHandle(watchCanvas);
 	const m = await mover(baseURL, 'e2e-smooth');
 	try {
 		m.move(40, 150);
@@ -83,21 +87,25 @@ test('a smoothed canvas animates between wire frames and settles', async ({ page
 		});
 		expect(stable).toBe(true);
 
-		const dbg = await worker.evaluate(() => {
-			const d = globalThis.__cursorWorkerDebug;
-			return {
-				smoothing: d.smoothing,
-				smoothRings: d.smoothRings,
-				smoothDelayMs: d.smoothDelayMs,
-				smoothMotionPending: d.smoothMotionPending,
-				clockOffsetMs: d.clockOffsetMs
-			};
-		});
-		expect(dbg.smoothing).toBe(true);
-		expect(dbg.smoothRings).toBeGreaterThanOrEqual(1);
-		expect(dbg.smoothDelayMs).toBeGreaterThan(0);
-		expect(dbg.smoothMotionPending).toBe(false);
-		expect(typeof dbg.clockOffsetMs).toBe('number');
+		if (worker) {
+			const dbg = await worker.evaluate(() => {
+				const d = globalThis.__cursorWorkerDebug;
+				return {
+					smoothing: d.smoothing,
+					smoothRings: d.smoothRings,
+					smoothDelayMs: d.smoothDelayMs,
+					smoothMotionPending: d.smoothMotionPending,
+					clockOffsetMs: d.clockOffsetMs
+				};
+			});
+			expect(dbg.smoothing).toBe(true);
+			expect(dbg.smoothRings).toBeGreaterThanOrEqual(1);
+			expect(dbg.smoothDelayMs).toBeGreaterThan(0);
+			expect(dbg.smoothMotionPending).toBe(false);
+			expect(typeof dbg.clockOffsetMs).toBe('number');
+		} else {
+			expect(page.workers()).toHaveLength(0);
+		}
 	} finally {
 		m.ws.close();
 	}

@@ -17,13 +17,7 @@ import { connect } from 'node:net';
 import { buffer } from 'node:stream/consumers';
 import { test, expect } from '@playwright/test';
 import { mover } from './cursor-mover.js';
-
-async function openCursorPage(page) {
-	const [worker] = await Promise.all([page.waitForEvent('worker'), page.goto('/cursors')]);
-	await expect(page.locator('#mounted')).toHaveText('true');
-	expect(worker.url()).toContain('cursor-worker');
-	return worker;
-}
+import { canTransferCanvas, openCursorPage } from './cursor-renderer.js';
 
 test('canvas mount boots the render worker and remote movers paint without touching the main thread', async ({ page, baseURL }) => {
 	test.setTimeout(60000);
@@ -54,6 +48,7 @@ test('canvas mount boots the render worker and remote movers paint without touch
 	try {
 		await expect(page.locator('#feed-size')).toHaveText('1', { timeout: 5000 });
 	} catch (err) {
+		if (!worker) throw err;
 		const dbg = await worker.evaluate(() => {
 			const d = globalThis.__cursorWorkerDebug;
 			return d ? {
@@ -219,8 +214,9 @@ const blocked = {
 };
 
 for (const [reason, serve] of Object.entries(blocked)) {
-	test(`draws on the main thread and warns once when ${reason}`, async ({ page, baseURL }, testInfo) => {
+	test(`draws on the main thread and warns only about attempted workers when ${reason}`, async ({ page, baseURL }, testInfo) => {
 		test.skip(testInfo.project.name !== 'prod', 'the development server has no built files to move');
+		const expectedWarnings = await canTransferCanvas(page) ? 1 : 0;
 		const servers = await serve(baseURL);
 		const warnings = [];
 		page.on('console', (message) => {
@@ -229,7 +225,7 @@ for (const [reason, serve] of Object.entries(blocked)) {
 		try {
 			await page.goto(servers[0].url + '/cursors');
 			await expect(page.locator('#mounted')).toHaveText('true');
-			await expect.poll(() => warnings.length).toBe(1);
+			await expect.poll(() => warnings.length).toBe(expectedWarnings);
 			const canvas = page.locator('#cursor-canvas');
 			const blank = await canvas.screenshot();
 			const m = await mover(baseURL, 'e2e-board');
@@ -243,7 +239,7 @@ for (const [reason, serve] of Object.entries(blocked)) {
 				m.ws.close();
 			}
 			expect(page.workers()).toHaveLength(0);
-			expect(warnings).toHaveLength(1);
+			expect(warnings).toHaveLength(expectedWarnings);
 		} finally {
 			for (const server of servers) server.close();
 		}
@@ -264,6 +260,7 @@ async function follow(page, href) {
 
 test('the render workers of left pages end without a new document', async ({ page }) => {
 	test.setTimeout(90000);
+	const transfer = await canTransferCanvas(page);
 	await page.goto('/');
 	await expect(page.locator('#status')).toHaveText('open');
 	await page.evaluate(() => { window.__sameDocument = true; });
@@ -272,7 +269,7 @@ test('the render workers of left pages end without a new document', async ({ pag
 	for (let i = 0; i < 10; i++) {
 		await follow(page, '/cursors');
 		await expect(page.locator('#mounted')).toHaveText('true');
-		await expect.poll(() => started).toBe(i + 1);
+		await expect.poll(() => started).toBe(transfer ? i + 1 : 0);
 		await follow(page, '/');
 		await expect(page.locator('#cursor-canvas')).toHaveCount(0);
 	}
@@ -287,15 +284,12 @@ test('a canvas that is taken out of the document and put back draws on the same 
 	test.setTimeout(60000);
 	let started = 0;
 	page.on('worker', () => started++);
+	const expectedWorkers = await canTransferCanvas(page) ? 1 : 0;
 	await page.goto('/cursors?keep');
 	await expect(page.locator('#mounted')).toHaveText('true');
 	const canvas = page.locator('#kept-canvas');
 	const blank = await canvas.screenshot();
-	for (const topic of ['e2e-kept', 'e2e-kept', 'e2e-kept-other']) {
-		await page.evaluate(() => window.__kept.remove());
-		await expect(canvas).toHaveCount(0);
-		await page.requestGC();
-		await page.evaluate((name) => window.__kept.putBack(name), topic);
+	async function checkPaint(topic) {
 		const m = await mover(baseURL, topic);
 		try {
 			await expect.poll(async () => {
@@ -307,20 +301,31 @@ test('a canvas that is taken out of the document and put back draws on the same 
 		}
 		await expect.poll(async () => (await canvas.screenshot()).equals(blank)).toBe(true);
 	}
-	expect(started).toBe(1);
-	expect(page.workers()).toHaveLength(1);
+	// Removing a canvas before the worker takes it over cancels startup.
+	// Prove the initial mount can paint before testing reuse.
+	await checkPaint('e2e-kept');
+	for (const topic of ['e2e-kept', 'e2e-kept', 'e2e-kept-other']) {
+		await page.evaluate(() => window.__kept.remove());
+		await expect(canvas).toHaveCount(0);
+		await page.requestGC();
+		await page.evaluate((name) => window.__kept.putBack(name), topic);
+		await checkPaint(topic);
+	}
+	expect(started).toBe(expectedWorkers);
+	expect(page.workers()).toHaveLength(expectedWorkers);
 });
 
 test('the cursor worker receives fresh positions after navigating away and back', async ({ page, baseURL }) => {
 	test.setTimeout(60000);
-	await openCursorPage(page);
+	const transfer = await canTransferCanvas(page);
+	await openCursorPage(page, '/cursors', transfer);
 
 	const m = await mover(baseURL, 'e2e-board');
 	try {
 		m.move(100, 100);
 		await expect(page.locator('#feed-size')).toHaveText('1');
 		await page.goto('/');
-		await openCursorPage(page);
+		await openCursorPage(page, '/cursors', transfer);
 		m.move(120, 120);
 		await expect(page.locator('#feed-size')).toHaveText('1');
 		await expect.poll(() => page.evaluate(() => window.__cursorFeed[0]?.[1].data.x)).toBe(120);

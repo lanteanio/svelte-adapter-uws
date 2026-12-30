@@ -545,6 +545,14 @@ and [production handler](../src/runtime/handler.js). Chromium and Edge also repo
 coverage for the [browser client](../src/client.js) via Chrome DevTools Protocol.
 Firefox and WebKit run the same tests without the browser profiler.
 
+The cursor tests check for canvas transfer before opening the demo. When the
+browser can transfer a canvas, the tests require the render worker to start
+and stop. Otherwise they check the main thread paints the same movements
+without a worker warning. Both paths sample pixels during interpolation and
+after the cursor settles. The canvas reuse test also checks the initial
+paint before removing the canvas. Removing it before the worker takes
+control cancels startup.
+
 Local runs use Chromium by default. Set `E2E_BROWSER` to `firefox`, `webkit`
 or `msedge` to use another browser. The hosted `browsers` job runs Chromium,
 Firefox and WebKit. The nightly schedule adds Edge when the workflow is on
