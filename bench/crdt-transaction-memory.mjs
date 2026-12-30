@@ -45,7 +45,7 @@ if (process.argv[2] === undefined) {
 	const doc = raw ? new Y.Doc(options) : createCrdtChannel({ ...options, transport });
 	const map = raw ? doc.getMap('values') : doc.map('values');
 	try {
-		global.gc();
+		globalThis.gc();
 		const before = process.memoryUsage().heapUsed;
 		for (let start = 0; start < writes; start += batch) {
 			doc.transact(() => {
@@ -54,7 +54,7 @@ if (process.argv[2] === undefined) {
 		}
 		const heap = process.memoryUsage().heapUsed - before;
 		const peakKiB = process.resourceUsage().maxRSS;
-		global.gc();
+		globalThis.gc();
 		const retained = process.memoryUsage().heapUsed - before;
 		assert.equal(map.size, 1);
 		assert.equal(map.get('progress'), writes - 1);
