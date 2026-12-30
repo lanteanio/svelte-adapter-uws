@@ -1,3 +1,4 @@
+import { once } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import WebSocket, { WebSocketServer } from 'ws';
 
@@ -17,6 +18,7 @@ describe('smooth roster ordering on a live socket', () => {
 	let connection;
 	let server;
 	let reader;
+	let url;
 	let socket;
 	let unsubscribe;
 	let visibilityHandlers;
@@ -24,6 +26,7 @@ describe('smooth roster ordering on a live socket', () => {
 
 	beforeEach(async () => {
 		vi.resetModules();
+		reader = undefined;
 		visibilityHandlers = [];
 		requests = [];
 		vi.stubGlobal('document', {
@@ -39,14 +42,16 @@ describe('smooth roster ordering on a live socket', () => {
 		vi.stubGlobal('WebSocket', class extends WebSocket {
 			constructor(...args) {
 				super(...args);
-				reader = this;
+				if (this.url === url) reader = this;
 			}
 		});
 		client = await import('../src/client.js');
 		server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
 		await new Promise((resolve) => server.once('listening', resolve));
 		vi.stubGlobal('window', { location: { protocol: 'http:', host: '127.0.0.1:' + server.address().port } });
-		server.on('connection', (ws) => {
+		url = 'ws://127.0.0.1:' + server.address().port + '/';
+		server.on('connection', (ws, request) => {
+			if (request.url !== '/') return;
 			socket = ws;
 			ws.send(JSON.stringify({ type: 'welcome', wireRevision: 1, sessionId: 'live-roster' }));
 			ws.on('message', (raw) => {
@@ -95,8 +100,27 @@ describe('smooth roster ordering on a live socket', () => {
 		for (const handler of visibilityHandlers.slice()) handler();
 	}
 
+	it('keeps the paused roster reader when another socket opens', async () => {
+		connection = client.connect({ url, maxReconnectAttempts: 0 });
+		await client.ready();
+		const roster = reader;
+		roster.pause();
+		const other = new globalThis.WebSocket(url + 'other');
+		try {
+			await once(other, 'open');
+			expect(reader).toBe(roster);
+			const buffered = roster._socket.readableLength;
+			const size = sendFrame('update', 'bob', { x: 7, y: 0 });
+			await waitFor(() => reader._socket.readableLength >= buffered + size);
+			expect(other.isPaused).toBe(false);
+		} finally {
+			roster.resume();
+			other.terminate();
+		}
+	});
+
 	it.each(['fresh', 'soft'])('preserves later updates and removals across a %s resync', async (mode) => {
-		connection = client.connect({ url: 'ws://127.0.0.1:' + server.address().port, maxReconnectAttempts: 0 });
+		connection = client.connect({ url, maxReconnectAttempts: 0 });
 		await client.ready();
 		let nextReqId = 0;
 		const pending = new Map();
@@ -170,7 +194,7 @@ describe('smooth roster ordering on a live socket', () => {
 	});
 
 	it.each(['fresh', 'soft'])('uses the new self key when replaying updates buffered with a %s resync reply', async (mode) => {
-		connection = client.connect({ url: 'ws://127.0.0.1:' + server.address().port, maxReconnectAttempts: 0 });
+		connection = client.connect({ url, maxReconnectAttempts: 0 });
 		await client.ready();
 		let nextReqId = 0;
 		const pending = new Map();

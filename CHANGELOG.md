@@ -908,6 +908,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a member appears only in comments, in types or in another module.
 - The Vite lifecycle check now verifies that each live socket runs its own
   unsubscribe hook and that a delayed close hook cannot remove a topic again.
+- The Smooth socket tests close their clients before another test can
+  inherit a reconnect. The roster checks pause only their own socket.
 - The Vite lifecycle check now verifies the original shutdown error when
   another writer makes a handler property nonconfigurable. It also checks
   that the replacement shuts down cleanly.

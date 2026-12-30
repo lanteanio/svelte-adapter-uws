@@ -211,7 +211,7 @@ class PageSocket {
 const settle = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
 
 describe('a channel with gliding fields', () => {
-	let mono, client, createSmoothChannel, frames, count = 0;
+	let mono, client, connection, createSmoothChannel, frames, count = 0;
 	beforeEach(async () => {
 		frames = [];
 		globalThis.WebSocket = /** @type {any} */ (PageSocket);
@@ -223,11 +223,13 @@ describe('a channel with gliding fields', () => {
 		mono = 10_000;
 		const clock = { now: () => mono, monotonic: () => mono, wallEpoch: () => mono };
 		setRuntimeEnv({ clock });
-		try { client.connect().close(); } catch { /* first test */ }
-		client.connect({ url: 'ws://localhost/ws' });
+		connection = client.connect({ url: 'ws://localhost/ws' });
 		await settle();
 	});
-	afterEach(() => resetRuntimeEnv());
+	afterEach(() => {
+		connection?.close();
+		resetRuntimeEnv();
+	});
 
 	async function open(options) {
 		const topic = 'glide-' + count++;

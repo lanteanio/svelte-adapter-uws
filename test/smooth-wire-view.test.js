@@ -3,7 +3,7 @@
 // always replays the ORIGINAL command objects. The harness is the scripted
 // transport + mocked singleton socket from smooth-channel.test.js.
 
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, afterAll, beforeEach } from 'vitest';
 
 class MockWebSocket {
 	static CONNECTING = 0;
@@ -41,6 +41,8 @@ globalThis.requestAnimationFrame = /** @type {any} */ ((cb) => setTimeout(cb, 0)
 globalThis.cancelAnimationFrame = /** @type {any} */ ((h) => clearTimeout(h));
 
 const clientModule = await import('../src/client.js');
+const connection = await import('../src/client-connection.js');
+afterAll(() => connection.singleton?.close());
 const { createSmoothChannel } = await import('../src/plugins/smooth/client.js');
 
 const flush = (ms = 15) => new Promise((r) => setTimeout(r, ms));

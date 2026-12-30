@@ -6,7 +6,7 @@
 // are driven through the singleton connection's mocked socket, the same
 // harness shape as cursor-handle.test.js.
 
-import { describe, it, expect, beforeEach, afterEach, vi, onTestFinished } from 'vitest';
+import { describe, it, expect, afterAll, beforeEach, afterEach, vi, onTestFinished } from 'vitest';
 import { lateErrors } from './helpers/late-errors.js';
 import { setRuntimeEnv, resetRuntimeEnv } from '../src/client-runtime.js';
 
@@ -46,6 +46,8 @@ globalThis.requestAnimationFrame = /** @type {any} */ ((cb) => setTimeout(cb, 0)
 globalThis.cancelAnimationFrame = /** @type {any} */ ((h) => clearTimeout(h));
 
 const clientModule = await import('../src/client.js');
+const connection = await import('../src/client-connection.js');
+afterAll(() => connection.singleton?.close());
 const { createSmoothChannel, createSharedRandom: clientCreateSharedRandom, SMOOTH_FRESHNESS } = await import('../src/plugins/smooth/client.js');
 const { SmoothEncodeDict, encodeSmooth, SMOOTH_SCHEMA_VERSION } = await import('../src/plugins/smooth/codec.js');
 const { buildBinaryFrame } = await import('../src/runtime/wire.js');

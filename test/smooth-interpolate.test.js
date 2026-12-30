@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, afterAll, beforeEach, afterEach, vi } from 'vitest';
 import {
 	SampleRing,
 	createSmoother,
@@ -52,6 +52,8 @@ globalThis.requestAnimationFrame = /** @type {any} */ ((cb) => setTimeout(cb, 0)
 globalThis.cancelAnimationFrame = /** @type {any} */ ((h) => clearTimeout(h));
 
 const { createSmoothChannel } = await import('../src/plugins/smooth/client.js');
+const connection = await import('../src/client-connection.js');
+afterAll(() => connection.singleton?.close());
 const { cursor } = await import('../src/plugins/cursor/client.js');
 const { attachCursorWorker } = await import('../src/plugins/cursor/cursor-worker.js');
 const { setRuntimeEnv, resetRuntimeEnv } = await import('../src/client-runtime.js');

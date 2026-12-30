@@ -614,6 +614,12 @@ so those exact identifiers must never be used for anything else under
 `src/runtime/**`. They appear there as free identifiers declared with a
 `/* global NAME */` comment, which is also what keeps `check-scope` happy.
 
+**Close test clients before restoring the clock.** A Smooth channel and
+its shared connection have separate lifetimes. Destroy the channel and
+close the connection before resetting a test clock. Otherwise a later
+activity check can reconnect through the next test's WebSocket constructor.
+When a test pauses a reader, select it by its own server URL.
+
 **Tests assert what the client received.** A helper's return value, a source
 string, or a mock platform's recorded call can all stay true while the
 production wiring is dead - that has shipped here more than once. Assert on the
