@@ -132,7 +132,9 @@ describe.runIf(hasUWS && process.platform === 'linux')('slow clients', () => {
 
 	// uWebSockets does not say that the socket refused a chunk of less than 16 KB,
 	// only the next write fails. Which chunk is the first one differs a little from
-	// one connection to the next, so many end their burst around it.
+	// one connection to the next, so many end their burst around it. With twice as
+	// many they fill the TCP memory of a machine with 16 GB: the kernel drops
+	// packets then and sends some of them again only 13 seconds later.
 	it.concurrent.each([['at once', 2000], ['after a pause', PAUSE_MS]])('get small chunks when the source pauses after the first one that did not fit, read %s', async (_when, pauseMs) => {
 		const size = 15000;
 		const wait = pauseMs + 12000;
@@ -140,8 +142,8 @@ describe.runIf(hasUWS && process.platform === 'linux')('slow clients', () => {
 		await Promise.all(servers.flatMap(({ get }) => ['&te=1', ''].map(async (framing) => {
 			const { length } = await get(stream + '&te=1&chunks=100000&held=1', (res) => pause(res, 1000));
 			const cut = [];
-			await Promise.all(Array.from({ length: 40 }, async (_, i) => {
-				const chunks = length / size - 20 + i;
+			await Promise.all(Array.from({ length: 20 }, async (_, i) => {
+				const chunks = length / size - 20 + 2 * i;
 				let before = 0;
 				const answer = await get(`${stream}${framing}&chunks=${chunks + 1}&wait=${wait}`, (res) => {
 					pause(res, pauseMs);
