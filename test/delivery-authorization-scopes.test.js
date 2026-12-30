@@ -197,6 +197,32 @@ describe('delivery authorization fan-out scopes', () => {
 		}`)).toEqual([file + ':exempt:loop']);
 	});
 
+	it('keeps a callback factory separate from callbacks it may repeat', () => {
+		const file = 'src/fixture.js';
+		const wrapper = (body) => `function withStartupCleanup(configure) {
+			return async function configureServer(server) { ${body} };
+		}`;
+		const registration = `export function register() {
+			return withStartupCleanup(async function (server) {
+				const scope = deliveryAuthorization.begin();
+				try { deliveryAuthorization.send(server, 'frame'); }
+				finally { deliveryAuthorization.finish(scope); }
+			});
+		}`;
+		// One invocation in the returned wrapper is a distinct startup operation.
+		expect(one(wrapper('return await configure.call(this, server);') + registration)).toEqual([]);
+		// A second invocation in that same wrapper still makes the callback repeated.
+		expect(one(wrapper('configure.call(this, server); configure.call(this, server);') + registration))
+			.toEqual([file + ':register -> withStartupCleanup:callback']);
+		// A nested declaration is audited on its own and is not folded into its parent.
+		expect(one(`export function parent(ws) {
+			function nested() {
+				deliveryAuthorization.send(ws, 'a');
+				deliveryAuthorization.send(ws, 'b');
+			}
+		}`)).toEqual([file + ':nested:sequence']);
+	});
+
 	it('treats only the final function argument of a stream send or write as a later callback', () => {
 		const file = 'src/fixture.js';
 		const drain = 'function drain(ws) { const s = deliveryAuthorization.begin(); try { deliveryAuthorization.send(ws, "a"); deliveryAuthorization.send(ws, "b"); } finally { deliveryAuthorization.finish(s); } }\n';

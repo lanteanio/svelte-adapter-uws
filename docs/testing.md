@@ -511,6 +511,13 @@ Use these commands to set up and check the checkout.
 
 Unit tests cover store patterns, adapter options, plugin logic, client behavior, and the WebSocket test harness. They run in vitest with the `vmForks` pool.
 
+`test/delivery-authorization-scopes.test.js` runs a source audit over the
+production, test-server and Vite delivery paths. The audit follows local calls
+and nested functions. It distinguishes a callback passed to a helper that
+returns a wrapper and invokes it once per wrapper call from callbacks that can
+run repeatedly in one operation; the latter remain required to hold one scope
+for their fan-out.
+
 With `REQUIRE_UWS=1`, run `npx vitest run test/cursor-out-of-view-real.test.js`
 to check what new viewers receive. A viewer who joins while a cursor move
 is queued gets the last sent position in the snapshot, then the update.

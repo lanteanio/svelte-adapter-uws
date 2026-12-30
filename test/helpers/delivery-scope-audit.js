@@ -406,6 +406,43 @@ export function auditDeliveryScopes(modules) {
 	function exemptCallee(file, call, argument) {
 		return laterCallback(file, call, argument) || callsOnce(call);
 	}
+	// A helper that returns a wrapper and calls its callback once per wrapper
+	// invocation is not a repeated-callback fan-out. Inspect the returned
+	// function body so a startup wrapper such as withStartupCleanup does not
+	// make its nested configure callback look like an array or drain callback.
+	function wrapsCallbackOnce(file, call, argument) {
+		const argumentIndex = call.arguments.indexOf(argument);
+		if (argumentIndex === -1) return false;
+		const wrappers = targets(file, call);
+		if (wrappers.length === 0) return false;
+		return wrappers.every(({ fn }) => {
+			const callback = paramName(fn.params[argumentIndex]);
+			if (callback === null) return false;
+			const returned = [];
+			walk(fn.body, (node, ancestors) => {
+				if (node.type === 'ReturnStatement' && isFunction(node.argument) && !ancestors.some(isFunction)) {
+					returned.push(node.argument);
+				}
+			});
+			if (returned.length !== 1) return false;
+			let calls = 0;
+			let repeated = false;
+			let outsideReturned = false;
+			walk(fn.body, (node, ancestors) => {
+				if (node.type !== 'CallExpression') return;
+				const callee = node.callee;
+				const direct = callee.type === 'Identifier' && callee.name === callback;
+				const method = callee.type === 'MemberExpression' && !callee.computed &&
+					callee.object.type === 'Identifier' && callee.object.name === callback &&
+					(callee.property.name === 'call' || callee.property.name === 'apply');
+				if (!direct && !method) return;
+				calls++;
+				if (ancestors.some(isLoop)) repeated = true;
+				if ([...ancestors].reverse().find(isFunction) !== returned[0]) outsideReturned = true;
+			});
+			return calls === 1 && !repeated && !outsideReturned;
+		});
+	}
 	// The reaching functions an argument hands over, inline or by name.
 	const handedOver = (file, argument, ancestors) => (isFunction(argument) || argument.type === 'Identifier' ||
 		argument.type === 'MemberExpression' ? named(file, argument, ancestors) : []).filter((t) => reaching.has(t.fn));
@@ -540,7 +577,8 @@ export function auditDeliveryScopes(modules) {
 			if (node.type === 'CallExpression' && !insideScope(here) && !exemptCallee(file, node)) {
 				for (const argument of node.arguments) {
 					if (exemptCallee(file, node, argument)) continue;
-					if (handedOver(file, argument, here).some((t) => !scopedFunctions.has(t.fn))) {
+					if (!wrapsCallbackOnce(file, node, argument) &&
+						handedOver(file, argument, here).some((t) => !scopedFunctions.has(t.fn))) {
 						const callee = node.callee.type === 'MemberExpression' && !node.callee.computed ? node.callee.property.name
 							: node.callee.type === 'Identifier' ? node.callee.name : '<call>';
 						unscoped.push({ file, fn: enclosingName(here) + ' -> ' + callee, kind: 'callback', line: lineOf(source, argument.start) });
