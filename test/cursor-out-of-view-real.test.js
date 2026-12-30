@@ -2,6 +2,7 @@
 // others moved out of its sight, over live sockets.
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { once } from 'node:events';
 import { get } from 'svelte/store';
 import WebSocket from 'ws';
 import { hasUWS } from './helpers/real-runtime.js';
@@ -42,7 +43,7 @@ import { createCursor } from '../src/plugins/cursor/server.js';
 		const socket = new WebSocket(server.wsUrl);
 		cleanup.push(() => socket.terminate());
 		const person = {
-			socket, frames: [], at: new Map(), key: null,
+			socket, frames: [], at: new Map(), snapshot: null, key: null,
 			move: (x, y = 400) => socket.send(JSON.stringify({ type: 'cursor', topic: room, data: { x, y } })),
 			look: (x) => socket.send(JSON.stringify({ type: 'cursor-viewport', topic: room, rect: { x, y: 0, w: 1000, h: 800, zoom: 1 } }))
 		};
@@ -55,6 +56,7 @@ import { createCursor } from '../src/plugins/cursor/server.js';
 			else if (event === 'update' || event === 'bulk') {
 				const list = event === 'update' ? [data] : data;
 				if (ready) person.frames.push(list.map((e) => e.data.x));
+				else if (event === 'bulk') person.snapshot = list;
 				for (const e of list) person.at.set(e.key, e.data.x);
 				ready = true;
 			}
@@ -103,14 +105,36 @@ import { createCursor } from '../src/plugins/cursor/server.js';
 		await viewportOf(0);
 		await settle(all, mover, 500);
 		await settle(all, mover, 5000);
-		// The next move waits for its flush while somebody comes in.
+		// Queue the move when the snapshot starts. The timer cannot run
+		// between its time frame and the positions collected in the same turn.
+		let nextMove = null;
+		const dirtyAtSnapshot = [];
+		server.platform.authorizeDelivery((_ws, { event }) => {
+			if (event === 'time' && nextMove !== null) {
+				cursors.update(peers[0], room, { x: nextMove, y: 400 }, server.platform);
+				nextMove = null;
+			}
+			if (event === 'bulk') dirtyAtSnapshot.push(cursors.stats().dirtyTopicsCurrent);
+			return true;
+		});
 		for (const x of [6000, 7000]) {
-			cursors.update(peers[0], room, { x, y: 400 }, server.platform);
-			const late = await join();
-			expect(late.at.get(mover.key)).toBe(x - 1000);
-			await expect.poll(() => late.at.get(mover.key)).toBe(x);
+			nextMove = x;
+			const before = await join();
+			// A later update can already have changed the live map by now.
+			expect(before.snapshot).toEqual([{ key: mover.key, data: { x: x - 1000, y: 400 } }]);
+			await expect.poll(() => before.at.get(mover.key)).toBe(x);
+			expect(before.frames).toEqual([[x]]);
 			await expect.poll(() => all.at.get(mover.key)).toBe(x);
+			const after = await join();
+			expect(after.snapshot).toEqual([{ key: mover.key, data: { x, y: 400 } }]);
+			expect(after.at.get(mover.key)).toBe(x);
 		}
+		expect(dirtyAtSnapshot).toEqual([1, 0, 1, 0]);
+		// The witness cannot tell us whether this socket has read all its frames.
+		const pong = once(viewer.socket, 'pong', { signal: AbortSignal.timeout(2000) });
+		viewer.socket.ping('after-flush');
+		const [echo] = await pong;
+		expect(echo.toString()).toBe('after-flush');
 		expect(viewer.frames).toEqual([[500], [5000]]);
 	});
 
