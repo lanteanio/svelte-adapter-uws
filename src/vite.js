@@ -5179,6 +5179,9 @@ export default function uws(options = {}) {
 			});
 			const root = state.discoveryRoot = discoveryRootFor(server.config.root);
 			const adapterOption = await adapterHandlerOption(root, server.config);
+			// A replacement server may have retired this setup during config
+			// import or handler discovery. Never reinstall its released hooks.
+			if (state.closed) return;
 			useAdapterPaths(adapterOption);
 			const ownPolicy = options.authorizeWireSubscribe;
 			const builtPolicy = adapterOption.authorizeWireSubscribe;
@@ -5324,6 +5327,7 @@ export default function uws(options = {}) {
 			}
 			DEV_AUTH_BODY_LIMIT = requestBodyLimit(adapterOption.bodyLimits, 'POST', wsAuthPath, Math.min(bodySizeLimit, 64 * 1024));
 			const resolvedHandler = await discoverHandler(root, server.config, adapterOption, true);
+			if (state.closed) return;
 
 			// Kit 3 serves routes through the runnable SSR environment. Its legacy
 			// ssrLoadModule graph is separate, so using it would duplicate shared state.
@@ -5368,6 +5372,7 @@ export default function uws(options = {}) {
 			if (!useEnvironmentRunner) connectLegacyReload(server, state);
 			else if (server.config.server.hmr === false) connectNoHmrWatch(server, state);
 			const handlerEntry = await resolveModuleFile(server, resolvedHandler?.path ?? null);
+			if (state.closed) return;
 			state.path = resolvedHandlerPath = handlerEntry.file;
 			state.handlerQuery = handlerEntry.query;
 			state.handlerRequest = handlerEntry.query ? resolvedHandler.path : null;
@@ -5384,6 +5389,7 @@ export default function uws(options = {}) {
 			if (adapterOption.metrics) {
 				const metricsPath = moduleOptionPath(adapterOption.metrics, adapterOption.kit);
 				const metricsEntry = await resolveModuleFile(server, metricsPath);
+				if (state.closed) return;
 				state.metrics = metricsEntry.file;
 				state.metricsId = metricsEntry.file + metricsEntry.query;
 				state.metricsName = adapterOption.metrics;

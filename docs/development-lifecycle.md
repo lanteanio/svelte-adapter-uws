@@ -148,7 +148,9 @@ configurable. The last server using each accessor restores the method on close.
 A configurable read-only method or getter on the graph itself also keeps its
 original descriptor when the adapter removes its hook. If the adapter's
 `configureServer` hook fails, it releases the graph hooks it installed even
-when Vite never returns a server to close.
+when Vite never returns a server to close. A replacement server can reuse
+the plugin while the previous server is still reading its configuration.
+The previous server skips hook installation when that read finishes.
 
 The adapter handles a circular import that fails during invalidation by
 retrying the failed evaluation up to twice. Successful imports no longer

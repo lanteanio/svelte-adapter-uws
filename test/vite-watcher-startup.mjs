@@ -460,6 +460,38 @@ if (vite5) it('restores configurable own methods on a non-extensible Vite 5 grap
 	}
 });
 
+if (vite5) it('keeps a replaced Vite 5 setup from installing new hooks after it resumes', async () => {
+	const sharedPlugin = uws({ allowedOrigins: '*' });
+	const options = { sharedPlugin, startup: 'unchanged', hmr: false, watchCwd: true, dropBackend: false };
+	let prototype, methods, waiting, release, second;
+	const key = 'config:' + base;
+	const gate = new Promise(resolve => { release = resolve; });
+	globalThis[key] = () => { waiting = true; return gate; };
+	const first = fixture({
+		...options,
+		beforePreload(server) {
+			prototype = Object.getPrototypeOf(Object.preventExtensions(server.moduleGraph));
+			methods = Object.getOwnPropertyDescriptors(prototype);
+			// Older Kit releases expose the adapter through the config file.
+			delete server.config.plugins.find(plugin => plugin.name === 'vite-plugin-sveltekit-setup').api;
+			writeFileSync(path.join(server.config.root, 'svelte.config.mjs'), `await globalThis[${JSON.stringify(key)}]();`);
+		}
+	});
+	try {
+		await until(() => assert.ok(waiting));
+		second = await fixture(options);
+		release();
+		await first;
+		assert.deepEqual(Object.getOwnPropertyDescriptors(prototype), methods);
+		assert.deepEqual((await second.connect()).state, await second.http());
+	} finally {
+		release();
+		await (await first).close();
+		await second?.close();
+		delete globalThis[key];
+	}
+});
+
 if (vite5) for (const method of ['onFileDelete', 'ssrLoadModule']) it(`releases hooks when Vite 5 rejects ${method}`, async () => {
 	let captured, prototype, methods;
 	try {
