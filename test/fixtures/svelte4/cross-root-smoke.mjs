@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const scenarioIndex = process.argv.indexOf('--cross-root-scenario');
-const scenarios = ['direct-success', 'direct-rejection', 'transitive-success', 'transitive-rejection', 'unrelated-concurrent', 'unrelated-after-hung-close', 'settled-shared-after-hung-close', 'settled-shared-edited-after-hung-close', 'settled-shared-reloaded-after-hung-close', 'joined-after-check', 'waited-pending', 'invalidated-pending'];
+const scenarios = ['direct-success', 'direct-rejection', 'transitive-success', 'transitive-rejection', 'unrelated-concurrent', 'unrelated-after-hung-close', 'settled-shared-after-hung-close', 'settled-shared-edited-after-hung-close', 'settled-shared-reloaded-after-hung-close', 'joined-after-check', 'waited-pending', 'invalidated-pending', 'fixed-invalidated-pending'];
 const fixture = fileURLToPath(new URL('.', import.meta.url));
 if (scenarioIndex < 0) {
 	const { spawnSync } = await import('node:child_process');
@@ -40,7 +40,7 @@ async function run(scenario) {
 	const settledShare = scenario.startsWith('settled-shared');
 	const unrelated = scenario.startsWith('unrelated') || settledShare;
 	const racing = scenario === 'joined-after-check';
-	const waiting = scenario === 'waited-pending' || scenario === 'invalidated-pending';
+	const waiting = scenario === 'waited-pending' || scenario.endsWith('invalidated-pending');
 	const rejecting = scenario.endsWith('rejection');
 	const base = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'uws-cross-root-')));
 	const probe = globalThis.__uwsCrossRoot = { started: false };
@@ -83,7 +83,10 @@ async function run(scenario) {
 			root, configFile: false, logLevel: 'silent', cacheDir: path.join(root, '.cache'),
 			optimizeDeps: { noDiscovery: true },
 			server: { host: '127.0.0.1', port: 0 },
-			plugins: [uws({ handler, allowedOrigins: '*' })]
+			plugins: [scenario === 'fixed-invalidated-pending' && {
+				name: 'fixed-graph', enforce: 'pre',
+				configureServer(server) { Object.preventExtensions(server.moduleGraph); }
+			}, uws({ handler, allowedOrigins: '*' })]
 		});
 		await server.listen();
 		servers.push(server);
@@ -167,7 +170,7 @@ async function run(scenario) {
 			} };
 			await start(slowRoot);
 			await until(() => typeof gates.slowShared === 'function', 'The first root\'s shared module');
-			if (scenario === 'invalidated-pending') {
+			if (scenario.endsWith('invalidated-pending')) {
 				const graph = servers[0].moduleGraph;
 				for (const node of graph.getModulesByFile(path.join(slowRoot.root, 'shared.js').split(path.sep).join('/')) ?? []) graph.invalidateModule(node);
 			}

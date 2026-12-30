@@ -377,6 +377,162 @@ export function open(ws) { state.count++; ws.send(JSON.stringify({ version, id, 
 	};
 }
 
+if (vite5) it('keeps non-extensible Vite 5 graphs independent through saves and close', async () => {
+	let prototype, methods;
+	function beforePreload({ moduleGraph: graph }) {
+		prototype ??= Object.getPrototypeOf(graph);
+		assert.equal(Object.getPrototypeOf(graph), prototype);
+		methods ??= Object.getOwnPropertyDescriptors(prototype);
+		// Another server using the same class must still read the original methods.
+		for (const name of ['invalidateModule', 'getModulesByFile', 'onFileChange', 'onFileDelete']) {
+			assert.equal(graph[name], methods[name].value);
+		}
+		Object.preventExtensions(graph);
+	}
+	const options = { startup: 'unchanged', dropBackend: false, beforePreload };
+	const first = await fixture(options);
+	let second;
+	try {
+		const shared = await first.server.ssrLoadModule('/src/shared.js');
+		assert.notEqual(await first.server.ssrLoadModule('/src/unrelated.js'), shared);
+		assert.equal(await first.server.ssrLoadModule('/src/shared.js'), shared);
+		assert.deepEqual((await first.connect()).state, await first.http());
+		await waitForWatchedFile(first.server.watcher, first.handler);
+		writeFileSync(first.handler, first.source(2));
+		await until(() => assert.ok(first.life.events.some(([kind, version]) => kind === 'init' && version === 2)));
+		assert.equal((await first.connect()).version, 2);
+		second = await fixture({ ...options, hmr: false, watchCwd: true });
+	} finally { await first.close(); }
+	try {
+		const graph = second.server.moduleGraph;
+		assert.equal(Object.isExtensible(graph), false);
+		assert.notEqual(graph.invalidateModule, methods.invalidateModule.value);
+		const initial = await second.connect();
+		// An extensible graph can still install its own hooks while the second is live.
+		const ordinary = await fixture({ startup: 'unchanged', hmr: false, watchCwd: true });
+		try {
+			assert.ok(Object.hasOwn(ordinary.server.moduleGraph, 'onFileChange'));
+			assert.notEqual((await ordinary.connect()).state.id, initial.state.id);
+		} finally { await ordinary.close(); }
+		const relative = path.join('src', 'SharedCase.js');
+		const absolute = path.join(second.server.config.root, relative);
+		assert.equal(graph.getModulesByFile(viteFile(relative)), graph.getModulesByFile(viteFile(absolute)));
+		await waitForWatchedFile(second.server.watcher, relative);
+		writeFileSync(absolute, 'export const state = { id: crypto.randomUUID(), count: 0, revision: 2 };');
+		await until(() => assert.ok(second.life.events.some(([kind, , id]) => kind === 'init' && id !== initial.id)));
+		const fresh = await second.connect();
+		assert.equal(fresh.state.revision, 2);
+		assert.deepEqual(fresh.state, await second.http());
+		unlinkSync(second.handler);
+		await until(() => assert.equal(second.life.active.size, 0));
+	} finally { await second.close(); }
+	assert.deepEqual(Object.getOwnPropertyDescriptors(prototype), methods);
+});
+
+if (vite5) it('restores configurable own methods on a non-extensible Vite 5 graph', async () => {
+	let graph, descriptors;
+	const f = await fixture({
+		startup: 'unchanged', dropBackend: false, hmr: false, watchCwd: true,
+		beforePreload(server) {
+			graph = server.moduleGraph;
+			const lookup = graph.getModulesByFile;
+			Object.defineProperties(graph, {
+				invalidateModule: { configurable: true, value: graph.invalidateModule.bind(graph) },
+				getModulesByFile: { configurable: true, get: () => lookup }
+			});
+			descriptors = Object.getOwnPropertyDescriptors(graph);
+			Object.preventExtensions(graph);
+		}
+	});
+	try {
+		assert.deepEqual((await f.connect()).state, await f.http());
+		const url = '/src/SharedCase.js';
+		const shared = await f.server.ssrLoadModule(url);
+		graph.invalidateModule(await graph.getModuleByUrl(url, true));
+		assert.notEqual(await f.server.ssrLoadModule(url), shared);
+		const relative = path.join('src', 'SharedCase.js');
+		const nodes = graph.getModulesByFile(viteFile(relative));
+		assert.ok(nodes?.size);
+		assert.equal(nodes, graph.getModulesByFile(viteFile(path.join(f.server.config.root, relative))));
+	} finally { await f.close(); }
+	for (const name of ['invalidateModule', 'getModulesByFile']) {
+		assert.deepEqual(Object.getOwnPropertyDescriptor(graph, name), descriptors[name]);
+	}
+});
+
+if (vite5) it('keeps a replaced Vite 5 setup from installing new hooks after it resumes', async () => {
+	const sharedPlugin = uws({ allowedOrigins: '*' });
+	const options = { sharedPlugin, startup: 'unchanged', hmr: false, watchCwd: true, dropBackend: false };
+	let prototype, methods, waiting, release, second;
+	const key = 'config:' + base;
+	const gate = new Promise(resolve => { release = resolve; });
+	globalThis[key] = () => { waiting = true; return gate; };
+	const first = fixture({
+		...options,
+		beforePreload(server) {
+			prototype = Object.getPrototypeOf(Object.preventExtensions(server.moduleGraph));
+			methods = Object.getOwnPropertyDescriptors(prototype);
+			// Older Kit releases expose the adapter through the config file.
+			delete server.config.plugins.find(plugin => plugin.name === 'vite-plugin-sveltekit-setup').api;
+			writeFileSync(path.join(server.config.root, 'svelte.config.mjs'), `await globalThis[${JSON.stringify(key)}]();`);
+		}
+	});
+	try {
+		await until(() => assert.ok(waiting));
+		second = await fixture(options);
+		release();
+		await first;
+		assert.deepEqual(Object.getOwnPropertyDescriptors(prototype), methods);
+		assert.deepEqual((await second.connect()).state, await second.http());
+	} finally {
+		release();
+		await (await first).close();
+		await second?.close();
+		delete globalThis[key];
+	}
+});
+
+if (vite5) for (const method of ['onFileDelete', 'ssrLoadModule']) it(`releases hooks when Vite 5 rejects ${method}`, async () => {
+	let captured, prototype, methods;
+	try {
+		await assert.rejects(fixture({
+			startup: 'unchanged', dropBackend: false, hmr: false, watchCwd: true,
+			beforePreload(server) {
+				captured = server;
+				const graph = server.moduleGraph;
+				prototype = Object.getPrototypeOf(graph);
+				methods = Object.getOwnPropertyDescriptors(prototype);
+				const target = method === 'ssrLoadModule' ? server : graph;
+				Object.defineProperty(target, method, { value: target[method], writable: false });
+				Object.preventExtensions(graph);
+			}
+		}), new RegExp(method));
+		assert.deepEqual(Object.getOwnPropertyDescriptors(prototype), methods);
+	} finally {
+		await captured.close();
+		ownedServers.delete(captured);
+	}
+	assert.deepEqual(Object.getOwnPropertyDescriptors(prototype), methods);
+});
+
+if (vite5) it('reloads a shared dependency through a transparent proxy for a fixed Vite 5 graph', async () => {
+	const f = await fixture({
+		startup: 'unchanged', dropBackend: false, hmr: false, watchCwd: true,
+		beforePreload(server) {
+			const graph = Object.preventExtensions(server.moduleGraph);
+			server.moduleGraph = new Proxy(graph, { setPrototypeOf: () => false });
+		}
+	});
+	try {
+		const initial = await f.connect();
+		const relative = path.join('src', 'SharedCase.js');
+		await waitForWatchedFile(f.server.watcher, relative);
+		writeFileSync(path.join(f.server.config.root, relative), 'export const state = { id: crypto.randomUUID(), count: 0, revision: 2 };');
+		await until(() => assert.ok(f.life.events.some(([kind, , id]) => kind === 'init' && id !== initial.id)));
+		assert.equal((await f.connect()).state.revision, 2);
+	} finally { await f.close(); }
+});
+
 const modes = Number(version.split('.')[0]) >= 6 ? ['legacy', 'runner'] : ['legacy'];
 for (const mode of modes) describe('startup file reconciliation in ' + mode, { timeout: 60_000 }, () => {
 	if (vite5) for (const [method, enforce, copy] of [

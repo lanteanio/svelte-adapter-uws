@@ -137,6 +137,21 @@ instance.
 
 ## Understand blocked requests on Vite 5
 
+An earlier plugin can call `Object.preventExtensions(server.moduleGraph)`.
+The adapter still tracks invalidations and live saves, including with
+`server.hmr: false` and `server.watch.cwd`. Vite's watcher keeps a reference
+to the original graph even when a plugin wraps it in a transparent proxy.
+For a graph that cannot accept new properties, the
+adapter temporarily installs accessors on Vite's module graph prototype
+that select the reload hooks for that graph alone. Leave those methods
+configurable. The last server using each accessor restores the method on close.
+A configurable read-only method or getter on the graph itself also keeps its
+original descriptor when the adapter removes its hook. If the adapter's
+`configureServer` hook fails, it releases the graph hooks it installed even
+when Vite never returns a server to close. A replacement server can reuse
+the plugin while the previous server is still reading its configuration.
+The previous server skips hook installation when that read finishes.
+
 The adapter handles a circular import that fails during invalidation by
 retrying the failed evaluation up to twice. Successful imports no longer
 pass through that retry loop. An edit can still interrupt a warm import.
