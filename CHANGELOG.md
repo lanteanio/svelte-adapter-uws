@@ -893,6 +893,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Browser tests now report each server's startup stage and wait for the
   production initialization hook. A slow Vite import on a busy Windows
   machine can take longer than the previous 30-second startup limit.
+- The multipart upload test now allows for server startup and 600 edits on a busy machine and checks every intermediate document.
 - The direct TLS upload test now checks each unread request queue and the server's
   memory after the first read pass. A Windows client on the same machine can send a
   whole upload in that pass, before a pause can take effect.

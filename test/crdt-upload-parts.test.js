@@ -165,11 +165,13 @@ function editBoard({ channel, cards, order, text, mine }, steps, seed = 7) {
 		expect(test.refused).toEqual([]);
 		expect(test.updates.length).toBeGreaterThan(10);
 		expect(Math.max(...test.updates)).toBeLessThanOrEqual(4096);
-		// None of the parts mixes two states, and they come in order.
+		// Each part must leave its own complete state, in edit order.
+		expect(test.states).toHaveLength(test.updates.length);
+		expect(test.states.at(-1)).toBe(states.at(-1));
 		const found = test.states.map((state) => states.indexOf(state));
 		expect(found).not.toContain(-1);
 		expect(found).toEqual([...found].sort((a, b) => a - b));
-	});
+	}, 15_000);
 
 	it('has one part on the way at a time, and edits made meanwhile go along in order', async () => {
 		const test = await open({ limits: { maxUpdateBytes: 4096 } });
