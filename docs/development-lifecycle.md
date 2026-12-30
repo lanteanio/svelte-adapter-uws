@@ -146,7 +146,9 @@ adapter temporarily installs accessors on Vite's module graph prototype
 that select the reload hooks for that graph alone. Leave those methods
 configurable. The last server using each accessor restores the method on close.
 A configurable read-only method or getter on the graph itself also keeps its
-original descriptor when the adapter removes its hook.
+original descriptor when the adapter removes its hook. If the adapter's
+`configureServer` hook fails, it releases the graph hooks it installed even
+when Vite never returns a server to close.
 
 The adapter handles a circular import that fails during invalidation by
 retrying the failed evaluation up to twice. Successful imports no longer

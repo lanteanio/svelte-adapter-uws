@@ -460,7 +460,7 @@ if (vite5) it('restores configurable own methods on a non-extensible Vite 5 grap
 	}
 });
 
-if (vite5) it('releases hooks installed before a Vite 5 graph rejects another hook', async () => {
+if (vite5) for (const method of ['onFileDelete', 'ssrLoadModule']) it(`releases hooks when Vite 5 rejects ${method}`, async () => {
 	let captured, prototype, methods;
 	try {
 		await assert.rejects(fixture({
@@ -470,10 +470,11 @@ if (vite5) it('releases hooks installed before a Vite 5 graph rejects another ho
 				const graph = server.moduleGraph;
 				prototype = Object.getPrototypeOf(graph);
 				methods = Object.getOwnPropertyDescriptors(prototype);
-				Object.defineProperty(graph, 'onFileDelete', { value: graph.onFileDelete });
+				const target = method === 'ssrLoadModule' ? server : graph;
+				Object.defineProperty(target, method, { value: target[method], writable: false });
 				Object.preventExtensions(graph);
 			}
-		}), /onFileDelete/);
+		}), new RegExp(method));
 		assert.deepEqual(Object.getOwnPropertyDescriptors(prototype), methods);
 	} finally {
 		await captured.close();

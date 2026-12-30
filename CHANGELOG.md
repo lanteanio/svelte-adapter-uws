@@ -903,7 +903,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   when it copies the graph's property descriptors to a subclass.
 - Vite 5 starts and reloads WebSocket handlers when an earlier plugin
   prevents extensions on the module graph, including through a transparent
-  proxy. A failed setup releases any shared hooks it installed.
+  proxy. If server configuration fails, the adapter releases its shared
+  hooks before reporting the error.
   [Development lifecycle](./docs/development-lifecycle.md#understand-blocked-requests-on-vite-5)
   explains how the adapter tracks interrupted imports in this case.
 - Strict TypeScript imports of `WebSocket` in the development checkout now

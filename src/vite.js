@@ -546,12 +546,13 @@ function watcherFile(server, file) {
 // Chokidar keeps watcher events relative to watch.cwd. Vite indexes physical
 // files by absolute path in each graph, including every query variant of a
 // file. Translate only the lookup so all watcher listeners keep their paths.
-function connectWatcherGraphs(server) {
+function connectWatcherGraphs(server, state) {
 	if (!server.watcher?.options?.cwd) return;
 	const graphs = server.environments
 		? Object.values(server.environments).map(environment => environment.moduleGraph)
 		: [server.moduleGraph];
 	const restore = [];
+	state.closeWatcherGraphs = () => { for (const disconnect of restore) disconnect(); };
 	const root = server.config.root;
 	const diskRoot = process.platform === 'win32' ? diskSpelling(root) : null;
 	for (const graph of new Set(graphs)) {
@@ -573,7 +574,6 @@ function connectWatcherGraphs(server) {
 		}
 		restore.push(watchGraphMethod(server, graph, 'getModulesByFile', lookup, getModulesByFile));
 	}
-	return () => { for (const disconnect of restore) disconnect(); };
 }
 
 // A test for paths naming `file`. The disk spellings are read only when the
@@ -3435,6 +3435,19 @@ export default function uws(options = {}) {
 		return state.stopping;
 	}
 
+	// A rejected configureServer can leave the caller without a server to
+	// close. Keep the setup's own state even if a replacement starts first.
+	function withStartupCleanup(configure) {
+		return async function configureServer(server) {
+			const startup = {};
+			try { return await configure.call(this, server, startup); }
+			catch (error) {
+				await stopLifecycle(startup.state);
+				throw error;
+			}
+		};
+	}
+
 	// Send our own graph-repair full-reload without re-marking unrelated
 	// concurrent HTTP fetches in sendWithReload (which would livelock under
 	// continuous HTTP traffic).
@@ -5038,7 +5051,7 @@ export default function uws(options = {}) {
 				}) + '\n'
 			});
 		},
-		async configureServer(server) {
+		configureServer: withStartupCleanup(async function (server, startup) {
 			printThrownErrors();
 			const pendingSnapshot = devSnapshots.get(server.config);
 			function releaseSnapshot() {
@@ -5129,12 +5142,13 @@ export default function uws(options = {}) {
 			await stopLifecycle(lifecycleState);
 			const state = {
 				generation: 0, active: null, queue: Promise.resolve(), closed: false,
-				closeWatcherGraphs: connectWatcherGraphs(server),
 				legacyUpdates: 0, legacyDirty: false, vite5: !server.environments,
 				importPending: false, fileEvents: new Set(), id: ++nextLegacyState,
 				server, root: path.resolve(server.config.root)
 			};
+			startup.state = state;
 			lifecycleState = state;
+			connectWatcherGraphs(server, state);
 			const initialFiles = pendingSnapshot?.snapshots ?? snapshotHandlerFiles(HANDLER_CANDIDATES.map(candidate => path.resolve(state.root, candidate)));
 			const waiting = new Set();
 			const handlerWatch = server.config.server?.watch === null ? null : watchHandlerFiles(server.watcher, initialFiles,
@@ -5351,14 +5365,8 @@ export default function uws(options = {}) {
 
 			if (state.vite5) watchLegacySsrUrls(server, state);
 			else if (!this?.meta?.viteVersion) keepSsrTransforms(server.environments.ssr, state);
-			try {
-				if (!useEnvironmentRunner) connectLegacyReload(server, state);
-				else if (server.config.server.hmr === false) connectNoHmrWatch(server, state);
-			} catch (error) {
-				// Vite may never return a server for the caller to close.
-				await stopLifecycle(state);
-				throw error;
-			}
+			if (!useEnvironmentRunner) connectLegacyReload(server, state);
+			else if (server.config.server.hmr === false) connectNoHmrWatch(server, state);
 			const handlerEntry = await resolveModuleFile(server, resolvedHandler?.path ?? null);
 			state.path = resolvedHandlerPath = handlerEntry.file;
 			state.handlerQuery = handlerEntry.query;
@@ -7184,7 +7192,7 @@ export default function uws(options = {}) {
 				try { handlerWatch.activate(); }
 				finally { state.reconcilingStartup = false; }
 			});
-		},
+		}),
 		async watchChange(id, change) {
 			// On Vite 6+, watchChange runs on the client environment by default
 			// (and on every environment when perEnvironmentWatchChangeDuringDev
