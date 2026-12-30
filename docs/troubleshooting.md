@@ -7,6 +7,15 @@ literal code, event name, or message prefix. Its stable IDs map the text to the
 cause, recovery action, and owning runtime source without relying on line
 numbers.
 
+## TypeScript cannot find declarations for cookie
+
+If a strict import of `WebSocket` reports TS7016 in SvelteKit's declarations,
+run `npm ls cookie`. SvelteKit 3.4.1 requests `cookie@^2.0.1`, which ships its
+own types. A global override to `cookie@0.7.2` forces the older untyped package
+on SvelteKit too. Remove that override and refresh the lockfile. A separate
+copy of 0.7.2 for Engine.IO is expected. Keep any SvelteKit 2 override
+specific to the app that needs it.
+
 ## The built server refuses to start
 
 | Message | What to do |

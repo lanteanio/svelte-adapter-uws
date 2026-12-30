@@ -5,6 +5,11 @@ import { expect, it } from 'vitest';
 it('checks public imports and calls in a strict NodeNext consumer', () => {
 	const fixture = fileURLToPath(new URL('./public-values.mts', import.meta.url)).replaceAll('\\', '/');
 	const source = `
+import type { WebSocket } from 'svelte-adapter-uws';
+declare const socket: WebSocket<{ id: string }>;
+const userId: string = socket.getUserData().id;
+// @ts-expect-error The socket preserves the application's user data type.
+const numericId: number = socket.getUserData().id;
 import { onShutdown, type ShutdownListener } from 'svelte-adapter-uws/shutdown';
 const dispose: () => void = onShutdown(async (reason, { reason: same, signal, deadline }) => {
 	const fields: [string, string, AbortSignal | null, number | null] = [reason, same, signal, deadline];
