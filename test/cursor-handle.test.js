@@ -9,7 +9,7 @@
 
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
-import { describe, it, expect, beforeEach, onTestFinished, vi } from 'vitest';
+import { describe, it, expect, afterAll, beforeEach, onTestFinished, vi } from 'vitest';
 import { lateErrors } from './helpers/late-errors.js';
 import { get } from 'svelte/store';
 import { WIRE_REVISION } from '../src/runtime/utils/wire-revision.js';
@@ -70,6 +70,9 @@ globalThis.requestAnimationFrame = /** @type {any} */ ((cb) => setTimeout(cb, 0)
 globalThis.cancelAnimationFrame = /** @type {any} */ ((h) => clearTimeout(h));
 
 const clientModule = await import('../src/client.js');
+const connection = await import('../src/client-connection.js');
+// Keep the original module even when a test resets the import cache.
+afterAll(() => connection.singleton?.close());
 const cursorClient = await import('../src/plugins/cursor/client.js');
 
 const flush = (ms = 10) => new Promise((r) => setTimeout(r, ms));

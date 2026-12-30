@@ -52,6 +52,11 @@ it("publishes to subscribers", async () => {
 
 The test server starts on a random port (typically in ~2ms), uses the same subscribe/unsubscribe protocol as production, and exposes the full Platform API (`publish`, `send`, `sendTo`, `topic`, `connections`, `subscribers`, `assertions`).
 
+If a cursor test calls `connect()`, close the connection during teardown.
+Unmounting a cursor stops its view, but the shared connection can still
+check for activity and reconnect during the next test. Close it before
+restoring the browser globals or the clock.
+
 ### `createTestServer` options
 
 ```js
