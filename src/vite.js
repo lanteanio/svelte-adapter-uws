@@ -4251,6 +4251,12 @@ export default function uws(options = {}) {
 		if (state.noHmrConnected) return;
 		state.noHmrConnected = true;
 		const restore = [];
+		const previousDisconnect = state.disconnect;
+		state.disconnect = () => {
+			state.noHmrConnected = false;
+			for (const release of restore) release();
+			previousDisconnect?.();
+		};
 		const graph = server.environments?.ssr?.moduleGraph ?? server.moduleGraph;
 		const runnerFor = () => useEnvironmentRunner ? server.environments?.ssr?.runner : server._ssrCompatModuleRunner;
 
@@ -4324,13 +4330,6 @@ export default function uws(options = {}) {
 			}
 			restore.push(() => { state.noHmrCreateConnected = false; });
 		}
-
-		const previousDisconnect = state.disconnect;
-		state.disconnect = () => {
-			state.noHmrConnected = false;
-			for (const release of restore) release();
-			previousDisconnect?.();
-		};
 	}
 
 	// Vite exposes a transform failure's id directly. A computed import can
@@ -5345,8 +5344,14 @@ export default function uws(options = {}) {
 
 			if (state.vite5) watchLegacySsrUrls(server, state);
 			else if (!this?.meta?.viteVersion) keepSsrTransforms(server.environments.ssr, state);
-			if (!useEnvironmentRunner) connectLegacyReload(server, state);
-			else if (server.config.server.hmr === false) connectNoHmrWatch(server, state);
+			try {
+				if (!useEnvironmentRunner) connectLegacyReload(server, state);
+				else if (server.config.server.hmr === false) connectNoHmrWatch(server, state);
+			} catch (error) {
+				// Vite may never return a server for the caller to close.
+				await stopLifecycle(state);
+				throw error;
+			}
 			const handlerEntry = await resolveModuleFile(server, resolvedHandler?.path ?? null);
 			state.path = resolvedHandlerPath = handlerEntry.file;
 			state.handlerQuery = handlerEntry.query;

@@ -460,6 +460,28 @@ if (vite5) it('restores configurable own methods on a non-extensible Vite 5 grap
 	}
 });
 
+if (vite5) it('releases hooks installed before a Vite 5 graph rejects another hook', async () => {
+	let captured, prototype, methods;
+	try {
+		await assert.rejects(fixture({
+			startup: 'unchanged', dropBackend: false, hmr: false, watchCwd: true,
+			beforePreload(server) {
+				captured = server;
+				const graph = server.moduleGraph;
+				prototype = Object.getPrototypeOf(graph);
+				methods = Object.getOwnPropertyDescriptors(prototype);
+				Object.defineProperty(graph, 'onFileDelete', { value: graph.onFileDelete });
+				Object.preventExtensions(graph);
+			}
+		}), /onFileDelete/);
+		assert.deepEqual(Object.getOwnPropertyDescriptors(prototype), methods);
+	} finally {
+		await captured.close();
+		ownedServers.delete(captured);
+	}
+	assert.deepEqual(Object.getOwnPropertyDescriptors(prototype), methods);
+});
+
 const modes = Number(version.split('.')[0]) >= 6 ? ['legacy', 'runner'] : ['legacy'];
 for (const mode of modes) describe('startup file reconciliation in ' + mode, { timeout: 60_000 }, () => {
 	if (vite5) for (const [method, enforce, copy] of [
