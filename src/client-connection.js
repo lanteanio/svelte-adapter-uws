@@ -1204,6 +1204,12 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	let probeUntil = 0;
 	let stalledProbe = false;
 	let probeAllowed;
+	try {
+		if (openTransport || authPreflight || urlResolver || !navigator.userAgent.includes('Firefox/')) probeAllowed = false;
+	} catch {
+		// Non-browser clients use ordinary socket retries.
+		probeAllowed = false;
+	}
 	let intentionallyClosed = false;
 	// Set when the server permanently rejects us (terminal close code) or when
 	// retries are exhausted. Distinct from intentionallyClosed (user-initiated).
@@ -1551,10 +1557,9 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		// Firefox queues increasingly long delays inside new WebSocket after
 		// failed handshakes. Use HTTP to notice recovery between attempts.
 		// Keep a direct attempt for the last retry and for WS-only policies.
+		if (!probeUntil) return dial(targetUrl, generation);
 		try {
-			if (probeUntil && probeAllowed !== false && monotonicNow() < probeUntil && attempt < maxReconnectAttempts &&
-				!openTransport && !authPreflight && !urlResolver &&
-				/Firefox\//.test(navigator.userAgent) &&
+			if (probeAllowed !== false && monotonicNow() < probeUntil && attempt < maxReconnectAttempts &&
 				typeof AbortController === 'function' && typeof fetch === 'function' &&
 				new URL(targetUrl).origin === window.location.origin.replace(/^http/, 'ws')) {
 				// A refused connection and a blocked request both reject fetch.
@@ -1785,7 +1790,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 			// Replacing or pausing a socket already cleared its retry state. A
 			// late close must not clear retries belonging to the new socket.
 			if (ws !== sock && ws !== opening) return;
-			probeUntil = ws === opening ? monotonicNow() + 30000 : 0;
+			probeUntil = ws === opening && probeAllowed !== false ? monotonicNow() + 30000 : 0;
 			clearSocketAttemptTimer();
 			reconnectAttemptReserved = false;
 			ws = null;
@@ -1986,7 +1991,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 			backoffAttempt++;
 			reconnectAttemptReserved = true;
 		}
-		armReconnectTimer(Math.max(0, delay - probeMs));
+		armReconnectTimer(probeMs ? Math.max(0, delay - probeMs) : delay);
 	}
 
 	/** @param {number} delay */

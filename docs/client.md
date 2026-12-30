@@ -528,8 +528,9 @@ the check when `fetch` or `AbortController` is unavailable. For other HTTP
 failures, it tries the socket directly on the first retry at least 30 seconds
 after a failed handshake or on its last allowed retry, whichever comes first.
 
-The first connection, other origins, other browsers, custom URL resolvers,
-auth preflight and alternate transports keep their usual connection path.
+The client checks the browser once when creating the connection. The first
+connection, other origins, other browsers, custom URL resolvers, auth
+preflight and alternate transports keep their usual connection path.
 
 Calling `connect({ debug: true })` includes console reports for overload,
 revocation, binary ingress, permanent closure and dropped sends. A page
@@ -561,7 +562,7 @@ A bundler keeps only the parts of the client that the application names. Sizes a
 | `status` | 5.9 KB |
 | `connectCore` | 8.6 KB |
 | `on` | 11.0 KB |
-| `connect` | 13.6 KB |
+| `connect` | 13.5 KB |
 | everything | 16.6 KB |
 
 `connect()` returns a connection that can do everything, so it brings sending, server requests and the authentication and URL options with it. A page that only reads topics needs `on()` and the stores built on it, which open the connection by themselves.

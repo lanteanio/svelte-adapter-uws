@@ -34,21 +34,21 @@ const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
 // The 2% allowance covers small changes in minification and compression.
 // Only a larger download can exceed it. The cursor renderer is lazy.
 const BROTLI_BYTES = {
-	status: 5895,
-	connect: 13558,
-	connectCore: 8552,
-	'reserved events': 7157,
-	on: 10967,
-	crud: 11748,
-	'namespace connect + status': 13668,
-	full: 16634,
-	'plugins/presence/client': 14119,
-	'plugins/replay/client': 12539,
+	status: 5910,
+	connect: 13539,
+	connectCore: 8560,
+	'reserved events': 7210,
+	on: 11014,
+	crud: 11771,
+	'namespace connect + status': 13744,
+	full: 16647,
+	'plugins/presence/client': 14158,
+	'plugins/replay/client': 12537,
 	'plugins/crdt/client': 6665,
 	'plugins/crdt/channel': 42309,
 	'plugins/crdt/sync': 22042,
 	'plugins/cursor/client (eager)': 22660,
-	'plugins/smooth/client': 35211
+	'plugins/smooth/client': 35216
 };
 
 const checkedSizes = new Set();

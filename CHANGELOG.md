@@ -948,7 +948,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Slow connection refusals on Windows no longer trigger a WebSocket
   attempt on every HTTP timeout. When Firefox reports that the page
   blocks the check or the browser lacks the HTTP APIs it needs, the
-  client continues with ordinary WebSocket retries.
+  client continues with ordinary WebSocket retries. Other browsers skip
+  the reachability checks without repeating browser detection on each retry.
 - The waiting-room browser tests build their own copies of both servers.
   Rebuilding the same fixtures with Vitest no longer removes their entry
   files. The browser launchers also handle a literal `#` in a directory name.
