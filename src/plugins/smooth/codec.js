@@ -1468,15 +1468,17 @@ function readDeltaHead(r, dict, stagedFields) {
 	// References read directly until this frame assigns its first id.
 	const fields = (pairs) => {
 		const count = r.varint();
-		if (count * (pairs ? 2 : 1) > r.remaining) throw new RangeError();
-		const names = [];
+		const length = count * (pairs ? 2 : 1);
+		if (length > r.remaining) throw new RangeError();
+		const names = new Array(length);
+		let at = 0;
 		for (let i = 0; i < count; i++) {
 			const name = !stagedFields && r._buf[r.pos] > 1
 				? dict.fields.byId.get(r.varint() - 2) ?? null
 				: readStagedKey(r, dict.fields, stagedFields ??= createStagedKeys());
 			if (name === null) throw new RangeError();
-			names.push(name);
-			if (pairs) names.push(readValue(r));
+			names[at++] = name;
+			if (pairs) names[at++] = readValue(r);
 		}
 		return names;
 	};
