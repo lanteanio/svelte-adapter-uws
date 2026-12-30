@@ -921,6 +921,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Vite lifecycle check now verifies the original shutdown error when
   another writer makes a handler property nonconfigurable. It also checks
   that the replacement shuts down cleanly.
+- Browser tests now verify video byte ranges even when the browser cannot decode the WebM fixture.
 - Browser tests now report each server's startup stage and wait for the
   production initialization hook. A slow Vite import on a busy Windows
   machine can take longer than the previous 30-second startup limit.

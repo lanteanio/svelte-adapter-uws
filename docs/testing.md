@@ -559,6 +559,12 @@ Firefox and WebKit. The nightly schedule adds Edge when the workflow is on
 the default branch. Playwright's WebKit uses the same
 engine as Safari. To verify Safari itself, run the app in Safari.
 
+The production video test reads the asset URL from the server-rendered page
+and compares full and partial responses with the fixture bytes on every engine.
+A separate playback test checks the local clip's checksum and loads it as a
+blob first. Only an unsupported source at that step skips seeking and playback.
+Serving a damaged clip or a wrong range still fails the HTTP checks.
+
 Install the browsers before your first run. On Linux the second command also
 installs the system libraries they need.
 

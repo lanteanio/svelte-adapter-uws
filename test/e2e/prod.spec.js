@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { test, expect } from '@playwright/test';
 import WebSocket from 'ws';
@@ -58,6 +59,36 @@ function collect(ws, durationMs = 1000) {
 	});
 }
 
+const clipFile = new URL('../fixture/src/routes/media/clip.webm', import.meta.url);
+
+// canPlayType can say "probably" without a decoder. Probe the known fixture
+// in isolation so a bad response from the server cannot disable playback tests.
+async function supportsClip(page) {
+	const clip = await readFile(clipFile);
+	expect(createHash('sha256').update(clip).digest('hex')).toBe('4c485e4c9f832e1df48defdb5e08ab309db20c7255cc924f1124472820a82fc7');
+	return page.evaluate(async (data) => {
+		const video = document.createElement('video');
+		video.muted = true;
+		video.preload = 'metadata';
+		const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+		const url = URL.createObjectURL(new Blob([bytes], { type: 'video/webm' }));
+		try {
+			return await new Promise((resolve, reject) => {
+				video.onloadedmetadata = () => resolve(true);
+				video.onerror = () => {
+					if (video.error?.code === window.MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED) resolve(false);
+					else reject(new Error(`Fixture video failed: ${video.error?.message}`));
+				};
+				video.src = url;
+				document.body.append(video);
+			});
+		} finally {
+			video.remove();
+			URL.revokeObjectURL(url);
+		}
+	}, clip.toString('base64'));
+}
+
 // - SSR & HTTP ---------------------------------------------------------------
 
 test.describe('SSR and static files (production)', () => {
@@ -75,10 +106,17 @@ test.describe('SSR and static files (production)', () => {
 	});
 
 	test('serves byte ranges of the video imported by a component', async ({ page, request }) => {
-		await page.goto('/media');
-		const url = await page.getByTestId('clip').evaluate((video) => video.src);
+		const response = await request.get('/media');
+		expect(response.status()).toBe(200);
+		const src = await page.evaluate(html => new window.DOMParser().parseFromString(html, 'text/html')
+			.querySelector('video[data-testid="clip"]').getAttribute('src'), await response.text());
+		const url = new URL(src, response.url()).href;
 		expect(new URL(url).pathname).toMatch(/^\/_app\/immutable\/assets\/clip\.[^/]+\.webm$/);
-		const clip = await readFile(new URL('../fixture/src/routes/media/clip.webm', import.meta.url));
+		const clip = await readFile(clipFile);
+		const full = await request.get(url);
+		expect(full.status()).toBe(200);
+		expect(full.headers()['content-type']).toMatch(/^video\/webm\b/i);
+		expect((await full.body()).equals(clip)).toBe(true);
 
 		// WebKit can load the whole file first. Probe the built asset directly
 		// so the browser's preloading and cache cannot hide a broken range.
@@ -106,6 +144,7 @@ test.describe('SSR and static files (production)', () => {
 	});
 
 	test('plays and seeks a video imported by a component', async ({ page }) => {
+		test.skip(!await supportsClip(page), 'The browser cannot decode the local WebM fixture');
 		await page.goto('/media');
 		const reached = await page.getByTestId('clip').evaluate(async (video) => {
 			const once = (name) => new Promise((resolve, reject) => {
