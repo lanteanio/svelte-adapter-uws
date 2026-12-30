@@ -199,7 +199,7 @@ function inheritedGraphHooks(owner, name, descriptor) {
 	return hooks;
 }
 
-function watchGraphMethod(graph, name, original, replacement) {
+function watchGraphMethod(server, graph, name, original, replacement) {
 	const own = Object.getOwnPropertyDescriptor(graph, name);
 	if (own?.configurable && !Object.isExtensible(graph)) {
 		// A plugin may expose a bound method as read-only, or copy a getter.
@@ -216,10 +216,16 @@ function watchGraphMethod(graph, name, original, replacement) {
 	let owner = Object.getPrototypeOf(graph);
 	while (!Object.hasOwn(owner, name)) owner = Object.getPrototypeOf(owner);
 	const descriptor = Object.getOwnPropertyDescriptor(owner, name);
+	// Vite 5 keeps the original receiver in its plugin container and file
+	// watcher even when a plugin wraps the same graph in a transparent proxy.
+	const native = !server.environments && isProxy(graph) && server.pluginContainer?.moduleGraph;
+	const alias = native && native !== graph && native.urlToModuleMap === graph.urlToModuleMap;
 	const hooks = graphHooks.get(descriptor.get) ?? inheritedGraphHooks(owner, name, descriptor);
 	hooks.methods.set(graph, replacement);
+	if (alias) hooks.methods.set(native, replacement);
 	hooks.count++;
 	return () => {
+		if (alias && hooks.methods.get(native) === replacement) hooks.methods.delete(native);
 		if (hooks.methods.delete(graph) && --hooks.count === 0) hooks.restore();
 	};
 }
@@ -233,11 +239,12 @@ const watchedLegacyGraphs = new WeakSet();
 // Records the invalidations above for one Vite 5 module graph. Every path
 // Vite invalidates through, a file change, invalidateAll and the API, calls
 // this method of the graph.
-function watchLegacyInvalidation(graph) {
+function watchLegacyInvalidation(server) {
+	const graph = server.moduleGraph;
 	if (!graph || typeof graph.invalidateModule !== 'function' || watchedLegacyGraphs.has(graph)) return;
 	watchedLegacyGraphs.add(graph);
 	const invalidateModule = graph.invalidateModule;
-	const release = watchGraphMethod(graph, 'invalidateModule', invalidateModule, function (node, ...rest) {
+	const release = watchGraphMethod(server, graph, 'invalidateModule', invalidateModule, function (node, ...rest) {
 		if (node?.ssrModule && !Object.isFrozen(node.ssrModule) && !node.ssrError) invalidatedMidEvaluation.set(node, Date.now());
 		return invalidateModule.call(this, node, ...rest);
 	});
@@ -564,7 +571,7 @@ function connectWatcherGraphs(server) {
 			const diskNodes = lookup.call(this, viteFile(diskSpelling(absolute)));
 			return diskNodes?.size ? diskNodes : (diskNodes ?? rootedNodes ?? nodes ?? direct);
 		}
-		restore.push(watchGraphMethod(graph, 'getModulesByFile', lookup, getModulesByFile));
+		restore.push(watchGraphMethod(server, graph, 'getModulesByFile', lookup, getModulesByFile));
 	}
 	return () => { for (const disconnect of restore) disconnect(); };
 }
@@ -4276,7 +4283,7 @@ export default function uws(options = {}) {
 				}
 				return result;
 			}
-			restore.push(watchGraphMethod(graph, 'onFileChange', onFileChange, changed));
+			restore.push(watchGraphMethod(server, graph, 'onFileChange', onFileChange, changed));
 		}
 
 		if (typeof graph?.onFileDelete === 'function') {
@@ -4291,7 +4298,7 @@ export default function uws(options = {}) {
 				}
 				return result;
 			}
-			restore.push(watchGraphMethod(graph, 'onFileDelete', onFileDelete, deleted));
+			restore.push(watchGraphMethod(server, graph, 'onFileDelete', onFileDelete, deleted));
 			restore.push(() => { state.noHmrDeleteConnected = false; });
 		}
 
@@ -4553,7 +4560,7 @@ export default function uws(options = {}) {
 	}
 
 	function connectLegacyReload(server, state) {
-		if (!server.environments) state.closeLegacyInvalidation = watchLegacyInvalidation(server.moduleGraph);
+		if (!server.environments) state.closeLegacyInvalidation = watchLegacyInvalidation(server);
 		if (server.config.server.hmr === false) {
 			connectNoHmrWatch(server, state);
 			return;

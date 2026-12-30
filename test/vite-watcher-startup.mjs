@@ -482,6 +482,24 @@ if (vite5) it('releases hooks installed before a Vite 5 graph rejects another ho
 	assert.deepEqual(Object.getOwnPropertyDescriptors(prototype), methods);
 });
 
+if (vite5) it('reloads a shared dependency through a transparent proxy for a fixed Vite 5 graph', async () => {
+	const f = await fixture({
+		startup: 'unchanged', dropBackend: false, hmr: false, watchCwd: true,
+		beforePreload(server) {
+			const graph = Object.preventExtensions(server.moduleGraph);
+			server.moduleGraph = new Proxy(graph, { setPrototypeOf: () => false });
+		}
+	});
+	try {
+		const initial = await f.connect();
+		const relative = path.join('src', 'SharedCase.js');
+		await waitForWatchedFile(f.server.watcher, relative);
+		writeFileSync(path.join(f.server.config.root, relative), 'export const state = { id: crypto.randomUUID(), count: 0, revision: 2 };');
+		await until(() => assert.ok(f.life.events.some(([kind, , id]) => kind === 'init' && id !== initial.id)));
+		assert.equal((await f.connect()).state.revision, 2);
+	} finally { await f.close(); }
+});
+
 const modes = Number(version.split('.')[0]) >= 6 ? ['legacy', 'runner'] : ['legacy'];
 for (const mode of modes) describe('startup file reconciliation in ' + mode, { timeout: 60_000 }, () => {
 	if (vite5) for (const [method, enforce, copy] of [
