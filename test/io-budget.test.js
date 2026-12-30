@@ -1917,7 +1917,7 @@ const GATE_COPYING_METHODS = new Set([
 	'allocUnsafeSlow', 'copy', 'decode', 'encode', 'toString', 'transfer', 'map', 'filter', 'join'
 ]);
 const GATE_FRAME_ENTRY_POINTS = Object.freeze({ send: 1, sendReplaceable: 1, control: 1, publish: 3 });
-// The one place a frame is wrapped in a literal: the held entry it is queued in.
+// The only place a frame is wrapped in a literal: the held entry it is queued in.
 const GATE_ENTRY_CONSTRUCTOR = 'entryOf';
 // The parser whose answer is derived frame data, the policy it is shown to,
 // the one function reading it element by element, and the parse cache: the

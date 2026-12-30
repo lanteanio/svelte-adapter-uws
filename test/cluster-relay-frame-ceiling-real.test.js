@@ -260,7 +260,7 @@ describeReal('real clustered relay frame ceiling', () => {
 	it('the batched lane refuses wholesale at the same ceiling, and the publish itself survives', async () => {
 		// platform.publishBatched relays its whole event list as ONE frame, so
 		// it is a separate decision point from the single-publish lane - and it
-		// hands the relay a different entry shape. The acks are the load-bearing
+		// hands the relay a different entry shape. The acks are the needed
 		// assertion: the ceiling once read a field this lane does not carry, so
 		// every clustered publishBatched THREW under the default ceiling while
 		// the single-publish scenarios above stayed green.

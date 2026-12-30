@@ -75,7 +75,7 @@ describe('generated artifacts survive a CRLF checkout', () => {
 	});
 
 	it('the checkout attribute that removes the CRLF class stays in force', () => {
-		// The LF checkout rests on one tracked line. On an all-LF machine and in
+		// The LF checkout depends on one tracked line. On an all-LF machine and in
 		// CI nothing goes red when it is deleted or weakened - the collection
 		// drop only returns on the next fresh Windows clone, silently. This is
 		// the loud tripwire: the attribute file must exist and carry the exact

@@ -854,7 +854,7 @@ export function isStructurallyUnsafeFieldName(name) {
 	// Exact-match names, compared with separators removed. These are matched
 	// whole rather than per word because their words are ordinary on their own:
 	// `url` as a WORD would eat `avatarUrl`, `imageUrl` and `profileUrl`, which
-	// are exactly what a roster is for, and `host` as a word would eat `hostId`
+	// are what a roster is for, and `host` as a word would eat `hostId`
 	// on any meeting surface.
 	// The ordinal spellings too - `address1` and `address2` are the canonical
 	// form-field pair and get the same verdict as the bare `address`. Gated on

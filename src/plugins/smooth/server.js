@@ -2,7 +2,7 @@
  * Server-side pieces of the smoothing primitive: the authoritative command
  * processor and the smooth wire codec factory.
  *
- * The authority owns the invariant the whole primitive rests on: a client
+ * The authority owns the invariant the whole primitive depends on: a client
  * can only ever send COMMANDS, never push state. Each entity (one per owning
  * connection per topic) holds the authoritative state, a bounded queue of
  * commands awaiting the next tick, and the id of the last command applied.

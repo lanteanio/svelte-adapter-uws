@@ -81,7 +81,7 @@ export function upgrade({ cookies }) {
 
 // Echoes the topics the runtime actually handed the resume hook. Asserting on
 // the ABSENCE of replay traffic would pass against a server with no resume hook
-// at all, which is exactly what this fixture had; echoing the filtered list is
+// at all, which is what this fixture had; echoing the filtered list is
 // what makes the grant filter observable.
 export async function resume(ws, { lastSeenSeqs, lastSeenEpochs, platform }) {
 	if (lastSeenSeqs?.['game-resume'] != null) {

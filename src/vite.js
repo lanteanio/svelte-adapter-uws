@@ -2360,7 +2360,7 @@ export default function uws(options = {}) {
 						// Each entry carries its own options, exactly as it does through
 						// production's batch and the harness's: this method is a loop over
 						// independent publishes, so an entry's `jitterMs` is as
-						// load-bearing here as it is when the caller publishes directly,
+						// needed here as it is when the caller publishes directly,
 						// and a dev batch delivers the same frame as the same call under
 						// `npm start`. Exclusion is not among them: production's batch
 						// snapshots seq, relay, compress and jitterMs, and no exclusion,

@@ -208,7 +208,7 @@ describe('same-repo source routes resolve against the tree the URL names', () =>
 			.toContain('absent from the staged tree');
 		// Present on disk, deliberately untracked: a link only its author's
 		// machine can resolve must not pass.
-		expect(checkLink('README.md', `${base}/blob/dev/source/shipped-log.md`, docs))
+		expect(checkLink('README.md', `${base}/blob/dev/node_modules/vitest/README.md`, docs))
 			.toContain('absent from the staged tree');
 	});
 

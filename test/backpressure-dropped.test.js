@@ -72,7 +72,7 @@ describe('exact native backpressure drop telemetry', () => {
 		// `false && recordBackpressureDrop(counters, message)`, where it is the
 		// right operand of a logical expression and never runs, and a walk over
 		// every statement would still find it after `return;` - the same
-		// blindness a substring pin has, in the one place this file is the only
+		// blindness a substring pin has, in a place where this file is the only
 		// guard.
 		const body = dropped.value.body;
 		const calls = [];

@@ -589,7 +589,7 @@ function nat64LocalUse48(v4, u = 0) {
 
 describe('IPv4-embedding transition prefixes', () => {
 	// These assert the exact REASON, not merely that something was blocked.
-	// The distinction is load-bearing: an earlier version of the /48 unwrap
+	// The distinction is needed: an earlier version of the /48 unwrap
 	// read a contiguous 32 bits (consuming the u-octet), which still reported
 	// *a* blocked reason for three of the four obvious vectors purely by
 	// accident - 10.0.0.1 came back 'unspecified', 127.0.0.1 'unspecified',
@@ -879,7 +879,7 @@ describe('NAT64 reading coverage', () => {
 		//   /96  198.18.1.1       benchmark
 		//
 		// Promote any one of the six ahead of the rest and the reported reason
-		// changes to that row. The non-zero leading octets are load-bearing and
+		// changes to that row. The non-zero leading octets are needed and
 		// not decoration: an earlier version of this vector had a /64 reading of
 		// 0.1.0.100, which the padding skip discards before it can ever win, so
 		// promoting /64 changed nothing and the case silently pinned five of the

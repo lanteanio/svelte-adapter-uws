@@ -6,7 +6,7 @@
 //
 // The cases are the native runtime's own raw-socket set, driven over TCP
 // against each surface, because the interesting ones - a repeated line, a key
-// with its unused bits set - are exactly what an HTTP client library refuses
+// with its unused bits set - are what an HTTP client library refuses
 // to send.
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';

@@ -556,7 +556,7 @@ describeMaybe('TLS hot-reload (SSL_WATCH default): real server, real handshakes'
 
 	it('acceptor cluster mode: the broadcast reload swaps the cert on the worker contexts that terminate TLS', async () => {
 		// The primary registers NO server names and never touches its acceptor
-		// app's TLS context - the design rests on the handshakes terminating on
+		// app's TLS context - the design depends on the handshakes terminating on
 		// the CHILD worker app contexts. This proves that empirically: if the
 		// acceptor app terminated TLS, the fingerprint below could never flip
 		// (nothing reloads the acceptor context anymore).

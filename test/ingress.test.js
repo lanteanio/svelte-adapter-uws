@@ -1,6 +1,6 @@
 // Coverage for binary ingress (client->server 0x03): the generic server-side
 // registry + binding + route seam (src/runtime/handler/ingress.js) and the
-// smooth command payload codec that is its first consumer. The load-bearing
+// smooth command payload codec that is its first consumer. The needed
 // property is the route-target invariant: a decoded ingress batch equals the
 // Array<{id,cmd}> the JSON volatile-RPC path would have delivered.
 

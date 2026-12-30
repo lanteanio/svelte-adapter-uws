@@ -2586,7 +2586,7 @@ describe('presence plugin - security hardening', () => {
 			return v;
 		};
 
-		// THE DEPTH IS LOAD-BEARING, and too deep is as useless as too shallow.
+		// THE DEPTH IS NEEDED, and too deep is as useless as too shallow.
 		// Past roughly 4800 levels the serialization update() runs BEFORE it
 		// compares overflows on its own and the update returns early; a raw frame
 		// beyond the 8192-byte field cap is refused earlier still. Either way the

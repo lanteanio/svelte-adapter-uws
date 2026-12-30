@@ -679,7 +679,7 @@ describe('production-built subscription accounting wiring', () => {
 		// The real cross-bundle probe, not a simulation of one: the imports at the
 		// top of this file are `src/runtime/utils/ws-symbols.js` and the ones under
 		// `productionSymbols` are the BUILT copy the fixture bundled. Two distinct
-		// module instances of the same file, which is exactly what the bundler
+		// module instances of the same file, which is what the bundler
 		// hands a plugin package and the runtime.
 		//
 		// Every copy mutates the SAME connection Set (WS_SUBSCRIPTIONS is a

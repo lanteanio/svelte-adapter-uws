@@ -48,7 +48,7 @@
  * to reschedule and is not a persistence fault either.
  *
  * The document bytes are opaque to the wire codec but NOT to this module:
- * this is the one place the CRDT library lives server-side. Yjs types never
+ * this is the only place the CRDT library lives server-side. Yjs types never
  * leak through the public surface.
  *
  * @module svelte-adapter-uws/plugins/crdt/replica

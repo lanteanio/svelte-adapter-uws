@@ -53,7 +53,7 @@ export function esc(s) {
 /**
  * Maximum topic name length, counted in UTF-16 code units.
  *
- * The unit is load-bearing, not incidental. The plugin-side `maxTopicLength`
+ * The unit is deliberate. The plugin-side `maxTopicLength`
  * caps (cursor, throttle) read `topic.length`, which is the same unit and also
  * defaults to 256. Counting Unicode code points here instead would raise this
  * boundary to 512 units and let a client name a topic those caps then refuse:

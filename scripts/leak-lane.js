@@ -52,7 +52,7 @@
 //   node scripts/leak-lane.js                      all scenarios, default window
 //   node scripts/leak-lane.js --scenario http      one scenario
 //   node scripts/leak-lane.js --minutes 2          shorter window (1 through 60 minutes)
-//   node scripts/leak-lane.js --out <dir>          where the record is written
+//   node scripts/leak-lane.js --out <dir>          where the record is written (default .leak-lane/)
 
 import { isScriptEntry } from './script-entry.js';
 import { spawn } from 'node:child_process';
@@ -80,8 +80,8 @@ const require = createRequire(import.meta.url);
 const fixtureDir = fileURLToPath(new URL('../test/fixture', import.meta.url));
 const builtEntry = path.join(fixtureDir, 'build', 'index.js');
 
-/** Where a local run leaves its record. Never TEMP: these are worth keeping. */
-const DEFAULT_OUT = 'c:/Users/kevin/Git/__harness/leak-lane';
+/** Where a run leaves its record unless --out says otherwise: .leak-lane/ in this repo, gitignored. */
+const DEFAULT_OUT = fileURLToPath(new URL('../.leak-lane/', import.meta.url));
 
 // ---------------------------------------------------------------------------
 // Verdict rules. Pure, exported, and unit-tested in test/leak-lane-rules.test.js

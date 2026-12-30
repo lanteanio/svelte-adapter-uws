@@ -1084,7 +1084,7 @@ function encodeSmoothWithWriter(event, data, dict, scratch, encodeBinary) {
 					// JSON-faithful value codec, inline), plus the fields that dropped
 					// out. A field is "changed" by reference-inequality (a functional
 					// update makes a changed value a new reference, the same contract
-					// the authority's change detection rests on), so unchanged fields
+					// the authority's change detection depends on), so unchanged fields
 					// cost nothing and the reconstruction is byte-identical to the
 					// full-state round trip. When the numeric set repeats the key's
 					// previous delta frame with no literals and no removals (steady

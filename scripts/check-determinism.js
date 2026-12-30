@@ -29,7 +29,7 @@ function isEnforced(rel) {
 const SKIP_SEGMENTS = new Set([
 	'node_modules', 'test', 'tests', '__tests__', 'bench', 'benchmarks', 'scripts', 'probe',
 	'fixture', 'fixtures', '.svelte-kit', 'dist', 'build', 'coverage', 'examples',
-	'example', 'docs', 'source', '.git'
+	'example', 'docs', '.git'
 ]);
 // These two are skipped everywhere, src/ included - never first-party source.
 const ALWAYS_SKIP_DIRS = new Set(['node_modules', '.git']);

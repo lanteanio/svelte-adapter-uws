@@ -38,7 +38,7 @@ export {
 
 // The reusable resource-leak harness. The pure trend kernel + multi-series
 // tracker + assertion (leak-detect.js) and the live-collection probe factories
-// (leak-probes.js) are the single source of truth downstream packages re-export,
+// (leak-probes.js) are the only source downstream packages re-export,
 // so a framework leak test and the adapter's own DST harness share one detector.
 export { detectGrowth, createResourceTracker, assertNoResourceGrowth, LeakError } from './runtime/leak-detect.js';
 export { structuralResourceProbes, processResourceProbes, createResourceGrowthAuditor } from './runtime/leak-probes.js';

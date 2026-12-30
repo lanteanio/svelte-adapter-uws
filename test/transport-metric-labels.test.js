@@ -199,7 +199,7 @@ describe('transport metric labels from instrumented handlers', () => {
 		expect(recorded.get('ws_publish_outcomes_total')).toHaveLength(2);
 		expect(violations).toEqual([]);
 		assertManifestCoverage(recorded);
-		// The exported value table is exactly what the emit sites produced.
+		// The exported value table is what the emit sites produced.
 		expect(Object.keys(TRANSPORT_LABEL_VALUES).sort()).toEqual([...recorded.keys()].sort());
 		for (const [name, domains] of Object.entries(TRANSPORT_LABEL_VALUES)) {
 			for (const [key, values] of Object.entries(domains)) {

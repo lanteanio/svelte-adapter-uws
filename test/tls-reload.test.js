@@ -267,7 +267,7 @@ describe('createCertWatcher (injected clock + fs)', () => {
 	}
 
 	it('rethrows an error event when nothing listens, which is what the listener exists to prevent', () => {
-		// The EventEmitter contract this rests on, asserted against a bare
+		// The EventEmitter contract this depends on, asserted against a bare
 		// emitter rather than against the watcher - so it cannot pass because
 		// of the very code it justifies.
 		const bare = new EventEmitter();

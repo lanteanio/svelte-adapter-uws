@@ -615,7 +615,7 @@
 
 - `createCrdtAuthority` in `src/plugins/crdt/replica.js` now enforces finite update and retained-document byte ceilings across every entry and exit path: `maxUpdateBytes` (default 256 KiB for client updates), `maxDocumentBytes` (default 1 MiB counting canonical encoded state plus unintegrated Yjs `pendingStructs` and `pendingDs` buffers), and `maxClusterUpdateBytes` (default `maxDocumentBytes` for `{ source: 'cluster' }` sync). The authority checks update length before copying and validates structure before Yjs decoding. It applies an edit directly when a conservative size bound fits and the merge leaves retained pending state untouched. Small delete-only cascades use a bounded traversal to estimate their growth. When it needs an exact byte count, it commits the staged `Y.Doc` only after verifying the post-merge size. Refused edits leave the live replica unchanged. Added typed `admitUpdate(topic, bytes, options?)` returning discriminated outcomes (`UPDATE_TOO_LARGE`, `DOCUMENT_TOO_LARGE`, `MALFORMED_UPDATE`, `UNLOADED`, `DESTROYED`, `DUPLICATE`), `documentBytes(topic)`, `CrdtAuthorityError` for rejected `persist.load` snapshots, `features.documentBudget: true`, and bounded `diff(topic, stateVector)` with state-vector validation and canonical full-state fallback when differential sync would expand past full state or `maxDocumentBytes`. Covered by `test/crdt-replica.test.js` and `test/smooth-drain-types.test.js`.
 
-- Contained `process.memoryUsage()` failures (notably Linux `EMFILE` when libuv's `uv_resident_set_memory` opens `/proc/self/statm` under file-descriptor exhaustion) in the 1 Hz pressure sampler (`src/runtime/handler/pressure-metrics.js`) and process leak probes (`src/runtime/leak-probes.js`) so descriptor exhaustion can no longer crash a worker timer. On failure or a non-positive resident reading, the sampler falls back to in-process `v8.getHeapStatistics()` (zero file descriptors), preserves the greater of the last known resident memory and the committed V8 heap plus external memory floor so `memoryMB` never drops to zero and still tracks external-memory growth during storms, emits a per-phase monotonic rate-limited `pressure.sample-failed` (`ADAPTER-ERR-PRESSURE-SAMPLE`) warning, and resumes live readings automatically once descriptors recover. `createResourceGrowthAuditor` also isolates individual probe failures so sibling probes stay synchronized and leak detection continues (`test/pressure-sampler-emfile.test.js`, `test/pressure-emfile-linux-real.test.js`).
+- Contained `process.memoryUsage()` failures (mainly Linux `EMFILE` when libuv's `uv_resident_set_memory` opens `/proc/self/statm` under file-descriptor exhaustion) in the 1 Hz pressure sampler (`src/runtime/handler/pressure-metrics.js`) and process leak probes (`src/runtime/leak-probes.js`) so descriptor exhaustion can no longer crash a worker timer. On failure or a non-positive resident reading, the sampler falls back to in-process `v8.getHeapStatistics()` (zero file descriptors), preserves the greater of the last known resident memory and the committed V8 heap plus external memory floor so `memoryMB` never drops to zero and still tracks external-memory growth during storms, emits a per-phase monotonic rate-limited `pressure.sample-failed` (`ADAPTER-ERR-PRESSURE-SAMPLE`) warning, and resumes live readings automatically once descriptors recover. `createResourceGrowthAuditor` also isolates individual probe failures so sibling probes stay synchronized and leak detection continues (`test/pressure-sampler-emfile.test.js`, `test/pressure-emfile-linux-real.test.js`).
 
 - Validate compact array and object counts before allocation. The binary value decoder bounds nested containers and shares its node allowance across values in a frame.
 
@@ -3226,7 +3226,7 @@
   contract already means by silence. Single-process deployments are untouched:
   the worker still binds its own socket and its line carries no `workers`
   field. The path travels to the primary with the first report rather than
-  through the environment, so the option stays the one place it is configured.
+  through the environment, so the option stays the only place it is configured.
 
 - **A publish can no longer claim to be a relayed frame.** `publishWire` has an
   origin side and a relay receive side, and one boolean picks between them: the
@@ -3728,7 +3728,7 @@
   than the existing watch ids, whose text promises a failure at start and an
   arm-time catch-up read that this case does not get.
   `test/tls-reload.test.js` drives the event through the injected `watchFs`
-  seam, and pins the EventEmitter contract the whole thing rests on against a
+  seam, and pins the EventEmitter contract the whole thing depends on against a
   BARE emitter, so that assertion cannot pass because of the code it justifies.
 
 - **A watched certificate directory that is removed or replaced ends the
@@ -3785,7 +3785,7 @@
   `MAX_SSR_DEDUP_BODY` afterwards, so the cap bounded what was SHARED and
   nothing bounded what was HELD: every uncredentialed GET or HEAD that reached
   the branch materialised its whole body per request before a byte was
-  written, which is exactly what a public media route serves to a first-time
+  written, which is what a public media route serves to a first-time
   visitor. Two pieces replace it in `ssr-dedup.js`: `declaresBodyPastCap`
   sends a response whose `Content-Length` is past the cap straight to the
   streaming write, and `readBodyUpTo` reads an undeclared body only until it

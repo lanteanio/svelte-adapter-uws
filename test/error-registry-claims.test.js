@@ -243,7 +243,7 @@ describe('ADAPTER-ERR-METRICS-MIRROR-READ', () => {
 	});
 
 	it('counts a worker that reported nothing as not reporting, which is what makes the gap appear', () => {
-		// The load-bearing half, isolated: an empty sample list is what the failure
+		// The important half, isolated: an empty sample list is what the failure
 		// path produces, and it is discounted for exactly that reason. If an empty
 		// report ever counted as complete, the entry above would become false while
 		// every gate stayed green.

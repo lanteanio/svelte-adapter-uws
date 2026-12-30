@@ -434,7 +434,7 @@ describe('decodePath', () => {
 		}
 		// Adding one more evicts the oldest (/path 0)
 		decodePath('/path%20new');
-		// The evicted entry is decoded again (cache miss → same result)
+		// The evicted entry is decoded again (cache miss -> same result)
 		expect(decodePath('/path%200')).toBe('/path 0');
 	});
 });

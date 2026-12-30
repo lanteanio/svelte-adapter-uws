@@ -1566,7 +1566,7 @@ describe('no surface re-derives a decision the policy owns', () => {
 
 	// Banning only the constant NAME left the same decision available under a
 	// local spelling: `const cap = 65_536; if (subs.size >= cap)`. The shared
-	// caps module is the one place the value may be written; every consumer
+	// caps module is the only place the value may be written; every consumer
 	// module must receive it through the named import.
 	for (const file of SCANNED.filter((candidate) => candidate !== 'src/runtime/utils/caps.js')) {
 		it(`${file} does not re-declare the subscription cap value`, () => {

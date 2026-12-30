@@ -918,7 +918,7 @@ by the presence of `topic` + `event`:
 - `data` is any JSON value (or `null`).
 - `seq` is the per-topic monotonic sequence number. It is **omitted entirely**
   when the publisher disabled sequencing, so a frame without `seq` is the legacy
-  shape and is valid. When present it is load-bearing for resume (section 7) and
+  shape and is valid. When present it is needed for resume (section 7) and
   for gap detection.
 - `epoch` is an opaque uint32 (`0..4294967295`) replay generation token.
   A live data-event MUST carry both `seq` and `epoch` or neither, including
@@ -2071,7 +2071,7 @@ client-driven relay of sections 3.10 and 6.6 - to a WebTransport session
 (RFC 9220 extended CONNECT over HTTP/3, RFC 9297 datagrams). The lane is the
 one part of the protocol whose payloads are natively loss-tolerant: an input
 stream where the room `seq` already defines the authoritative order and a
-stale input is worthless, which is precisely what an unreliable datagram is
+stale input is worthless, which is what an unreliable datagram is
 for. This section reuses the frames defined above. The lane's HOME transport
 remains WebSocket:
 sections 3.10 and 6.6 are complete over WebSocket on their own, a deployment

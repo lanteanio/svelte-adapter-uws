@@ -796,7 +796,7 @@ export const platform = {
 	 * to draw, and gap-fill replays history that is ALREADY accounted, which
 	 * is why an explicitly-seq'd send stays side-effect-free - no counter
 	 * advance, no max-seen record, no resume capture. The send lanes touch no
-	 * shared state, and that invariant is load-bearing.
+	 * shared state, and that invariant is needed.
 	 */
 	send(ws, topic, event, data, options, shared) {
 		if (!wsConnections.has(ws) && !hasSendMethod(ws, wsConnections)) return 2;

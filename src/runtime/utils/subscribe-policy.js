@@ -360,7 +360,7 @@ function holdsChannel(ws, topic, tap) {
  * agrees to answer an authorization-only observer check. The plugin's own
  * channel of the topic, `options.tap`, counts like the topic: the server put the
  * connection there, and it receives everything that the snapshot summarizes.
- * `options.tapOnly` tells the plugin when the answer rests on that alone.
+ * `options.tapOnly` tells the plugin when the answer depends on that alone.
  * @param {boolean} armed
  * @param {boolean} requiresMembership
  * @param {unknown} grants

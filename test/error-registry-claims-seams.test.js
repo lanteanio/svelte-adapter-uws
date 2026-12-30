@@ -153,7 +153,7 @@ describe('ADAPTER-ERR-TLS-PRIMARY-BOOT-READ', () => {
 });
 
 describe('ADAPTER-ERR-TLS-PRIMARY-RELOAD-READ', () => {
-	// The entry's consequence has two load-bearing halves: the broadcast still
+	// The entry's consequence has two needed halves: the broadcast still
 	// goes out after a failed primary read (workers gate on their OWN reads),
 	// and the primary records no renewed identity or expiry.
 
@@ -1317,7 +1317,7 @@ describe('ADAPTER-ERR-WORKER-EXIT-SIGKILL', () => {
 	// The emission is followed by SIGKILL of the emitting process, so the
 	// behavior cannot run in this harness; what is bindable here is the line
 	// the primary composes and the prose properties that keep the entry
-	// honest about the blast radius.
+	// honest about the reach.
 
 	it('the composed line names the worker under the indexed prefix', () => {
 		const line = adapterConsoleLine(
@@ -1335,7 +1335,7 @@ describe('ADAPTER-ERR-WORKER-EXIT-SIGKILL', () => {
 		expect(() => adapterConsoleLine(ADAPTER_ERROR_IDS.RELAY_GAP)).toThrow(/not console-emitted/);
 	});
 
-	it('the entry owns the whole-process blast radius, not a per-worker one', () => {
+	it('the entry owns the whole-process reach, not a per-worker one', () => {
 		// The kill is process-wide and recovery is external only. Reworded to
 		// the per-worker form ("the supervisor replaces it"), this entry
 		// would promise a recovery the mechanism cannot deliver - the exact

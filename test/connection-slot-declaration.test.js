@@ -158,7 +158,7 @@ describe('per-connection slots are written past the prototype chain', () => {
 	});
 });
 
-// The process-wide slots have the same exposure with a wider blast radius: they
+// The process-wide slots have the same exposure with a wider reach: they
 // hang off globalThis under Symbol.for keys, so one accessor on
 // Object.prototype takes the publication for every module copy at once. Each
 // of these keys is written exactly once per process, so an accessor is what a

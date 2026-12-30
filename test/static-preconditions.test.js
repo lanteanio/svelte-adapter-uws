@@ -237,7 +237,7 @@ describeMaybe('static preconditions follow the RFC evaluation order', () => {
 	});
 
 	it('the pure planner refuses nothing when the entry has no date', () => {
-		// Belt and braces for the planner itself: a caller with no
+		// An extra check for the planner itself: a caller with no
 		// lastModifiedMs (an immutable-shaped entry, were one ever passed)
 		// ignores both date preconditions rather than comparing against
 		// undefined.

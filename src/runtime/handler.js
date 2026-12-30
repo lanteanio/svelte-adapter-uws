@@ -814,7 +814,7 @@ if (WS_ENABLED) {
 	// stored in userData. userData is accessible to every server-side
 	// handler via ws.getUserData() and ships out via platform.publish
 	// fanout when callers stuff it into a publish payload, so storing
-	// raw credentials or PII there is a footgun.
+	// raw credentials or PII there is a trap.
 	const SENSITIVE_KEY_PATTERNS = [
 		'token', 'secret', 'password', 'key', 'session', 'credential',
 		'email', 'phone', 'ssn', 'dob', 'iban', 'creditcard', 'cc', 'pin'
@@ -1432,7 +1432,7 @@ if (WS_ENABLED) {
 			// silent until something is actually lost.
 			// The event's identity comes from the registry entry rather than
 			// inline literals, so the entry and the emission cannot drift
-			// apart - the registry is the one place the component, event,
+			// apart - the registry is the only place the component, event,
 			// severity, and problem sentence are stated.
 			const RELAY_GAP = adapterErrorDefinition(ADAPTER_ERROR_IDS.RELAY_GAP);
 			const confirmedGaps = takeConfirmedGaps(originStreams, processMonotonicNow(), GAP_CONFIRM_MS, signalRelayStreamReset);
@@ -1667,7 +1667,7 @@ if (WS_ENABLED) {
 			// and this worker reports inward on the same two occasions it
 			// would have pushed locally - every transition and every sample.
 			// The path travels with the first report rather than through the
-			// environment, so the option stays the one place it is configured.
+			// environment, so the option stays the only place it is configured.
 			counters.postureExporter = null;
 			counters.postureExportHook = () => {
 				try {
@@ -3552,7 +3552,7 @@ if (WS_ENABLED) {
 								// no grant set to read, so there the epoch is the only signal.
 								// MEMBERSHIP FIRST, in every configuration. Reading the epoch
 								// only when the socket does NOT hold the topic is what makes a
-								// re-grant visible: a re-grant is exactly what puts the topic
+								// re-grant visible: a re-grant is what puts the topic
 								// back in the registry. Check the same membership in
 								// open, application-authorized and grant-based configurations.
 								const _batchSubs = userData[WS_SUBSCRIPTIONS];

@@ -1,10 +1,9 @@
 // Readiness-gated boot warmup.
 //
-// A cold SSR first render is ~20x a warm one (measured, recorded in
-// source/shipped-log.md), the whole penalty is the render path warming up, and
-// it lands on the first real client after every deploy. These tests pin the
+// A cold SSR first render took about 20 times as long as a warm one when it was
+// measured. The whole penalty is the render path warming up, and it lands on the first real client after every deploy. These tests pin the
 // behavior that removes it: the option parses to a path list, the warmup
-// renders the real SSR path in-process, and - the load-bearing guarantee - a
+// renders the real SSR path in-process, and - the needed guarantee - a
 // booting process warms before its readiness probe ever reports ready.
 
 import { spawn } from 'node:child_process';

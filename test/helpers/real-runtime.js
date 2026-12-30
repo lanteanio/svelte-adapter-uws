@@ -77,7 +77,7 @@ export const EVAL_TIME_ENV = [
 	// Read by `src/runtime/index.js`, the server BOOT entry - which this helper
 	// does not import (it imports the built `handler.js`, and nothing in that
 	// graph reads either name). So scrubbing these two is DEFENSIVE, not
-	// load-bearing: it costs nothing and keeps a stray shell value from reaching
+	// needed: it costs nothing and keeps a stray shell value from reaching
 	// a suite that later grows a boot-level import. The earlier note here claimed
 	// they were read at boot by the code under test, which is not true of this
 	// path; `test/real-runtime-env-scrub.test.js` scans the actual import graph.

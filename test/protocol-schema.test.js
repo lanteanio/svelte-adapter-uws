@@ -23,7 +23,7 @@ const flatProtocol = protocol
 	.split(/\n\s*\n/)
 	.map((paragraph) => paragraph.replace(/\s+/g, ' ').trim())
 	.join('\n\n');
-// The whole of a list item, collapsed: a pin of every sentence in it also
+// All of a list item, collapsed: a pin of every sentence in it also
 // catches a sentence added anywhere in it.
 function bulletAt(opening) {
 	const lines = protocol.split('\n');
@@ -855,7 +855,7 @@ describe('WebTransport reliable-stream carriage', () => {
 		expect(a.byteLength).toBe(b.byteLength);
 		const differing = [...a].map((v, i) => (v === b[i] ? -1 : i)).filter((i) => i >= 0);
 		// The records differ at EXACTLY the kind byte - the position right after
-		// the length prefix - which is the proof the discriminator is load-bearing.
+		// the length prefix - which is the proof the discriminator is needed.
 		expect(differing).toEqual([encodeVarint(payload.byteLength).byteLength]);
 		const decodedA = readRecord(a);
 		const decodedB = readRecord(b);
@@ -1067,7 +1067,7 @@ describe('WebTransport reliable-stream carriage', () => {
 		}
 		expect(cutTextBodies).toBeGreaterThan(0);
 		// Every check a vector names is defined for third parties, and only those,
-		// and each definition states the constants it rests on.
+		// and each definition states the constants it depends on.
 		const named = new Set([...streamVector.invalidPrefixes, ...streamVector.invalidRecords].map((vector) => vector.check));
 		expect(new Set(Object.keys(streamVector.checks))).toEqual(named);
 		const stream = root['x-webtransport'].reliableStream;

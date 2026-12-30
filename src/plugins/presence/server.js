@@ -249,7 +249,7 @@ const DEEP_EQUAL_MAX_DEPTH = 256;
  * is what actually rides every snapshot and heartbeat.
  *
  * Two rather than four because the name is charged as `JSON.stringify(name)`,
- * which already includes the surrounding quotes - and, more importantly, the
+ * which already includes the surrounding quotes - and, more to the point, the
  * ESCAPING. Charging the raw name under-counted by up to six times: a control
  * character is one byte raw and six once serialized (U+0001 becomes a six-byte
  * escape), and the serialized form is what lands in every frame. A name made

@@ -99,7 +99,7 @@ describe('cursor dictionary wire (schemaVersion 2)', () => {
 	});
 
 	it('a declined frame leaves the encoder dictionary UNCHANGED (no phantom id)', () => {
-		// This is the load-bearing invariant: a frame that falls back to JSON
+		// This is the needed invariant: a frame that falls back to JSON
 		// never reaches the decoder, so any id assigned for it would desync every
 		// later reference. The encoder must not mutate the dict for a null return.
 		const c = pair();

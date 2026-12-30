@@ -22,7 +22,7 @@ import { utf8ByteLength } from './runtime/utils/wire-revision.js';
  * flows through the topic store the same way - only the redundant outbound
  * subscribe frame is suppressed, exactly as the client already does for
  * `__`-prefixed framework taps. This keeps the connection quiet (no duplicate
- * subscribe) and, crucially, avoids a reconnect resubscribe racing ahead of the
+ * subscribe) and avoids a reconnect resubscribe racing ahead of the
  * server's re-subscribe under wire-subscribe authorization (where the server
  * would reject a not-yet-authorized topic). Process-global: a topic is managed
  * for whichever connection subscribes it, which for the singleton client is the

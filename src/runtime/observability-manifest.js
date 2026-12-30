@@ -7,7 +7,7 @@
 // across worker threads. Both were previously prose in two hand-maintained
 // lists that had already drifted apart from each other and from the code.
 //
-// The aggregation law is the load-bearing field, and the reason this is a
+// The aggregation law is the needed field, and the reason this is a
 // runtime module rather than a doc: every worker holds its own registry, and
 // every worker serves the same port, so a scrape reaches an arbitrary one.
 // `platform.metricsSnapshot()` collects every worker's mirrored values and

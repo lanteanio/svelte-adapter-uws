@@ -401,7 +401,7 @@ describe('smooth.protocol:1 OP_STATE_BINARY (raw binary state payloads)', () => 
 		}
 	});
 
-	it('falls back seamlessly to OP_XY / OP_STATE_DELTA / OP_STATE when encodeBinary returns null', () => {
+	it('falls back smoothly to OP_XY / OP_STATE_DELTA / OP_STATE when encodeBinary returns null', () => {
 		const enc = new SmoothEncodeDict(scriptedTime([1000, 1016, 1032]), { version: 1, encodeBinary: encodeCustomBinary });
 		const dec = new SmoothDecodeDict({ version: 1, decodeBinary: decodeCustomBinary });
 

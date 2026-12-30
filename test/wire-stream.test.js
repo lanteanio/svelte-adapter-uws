@@ -336,7 +336,7 @@ describe('wire-stream v2 (f32 Gorilla XOR lane)', () => {
 		expect(decSlot.mode).toBe('f32');
 	});
 
-	it('switches seamlessly between int, f32, and f64 lanes in lockstep', () => {
+	it('switches smoothly between int, f32, and f64 lanes in lockstep', () => {
 		const vals = [
 			100, 101, 102, 103, // int ramp
 			Math.fround(103.5), Math.fround(103.5), Math.fround(104.25), // int -> f32

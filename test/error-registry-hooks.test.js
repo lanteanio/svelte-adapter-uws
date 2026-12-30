@@ -9,10 +9,10 @@
 //
 // Each is an application-supplied function misbehaving, and each entry makes a
 // claim about CONTAINMENT that the failure itself cannot demonstrate: the
-// blast radius is what the reader is being promised, so the case has to show
+// reach is what the reader is being promised, so the case has to show
 // both that the failure was reported and that the thing the entry says stayed
 // up did stay up. A case that only proves the line printed would leave the
-// load-bearing half of every one of these entries unchecked.
+// important half of every one of these entries unchecked.
 
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { createTestServer } from '../src/testing.js';

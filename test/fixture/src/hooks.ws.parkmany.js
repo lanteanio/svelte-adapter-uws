@@ -10,7 +10,7 @@
 //
 // The hook denies nothing (an empty map means allow), so a parked batch
 // lands in full once released; the only refusals a client can see are the
-// runtime's own, which is exactly what the suite asserts.
+// runtime's own, which is what the suite asserts.
 
 //
 // The topics named in RUNS do not park. They answer at once, `loop:*` by asking

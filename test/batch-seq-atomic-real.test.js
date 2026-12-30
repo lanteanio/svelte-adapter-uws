@@ -150,7 +150,7 @@ describeUWS('a refused batch entry publishes nothing and spends no sequence', ()
 		// a different lane, with a different failure, and the stamping loop
 		// this case is about would never run.
 		const client = await connectClient(server.wsUrl, ['batch']);
-		// TWO topics, and the split is load-bearing. The counter topic must be
+		// TWO topics, and the split is needed. The counter topic must be
 		// touched by NOTHING but the refused batch and the probe that follows
 		// it, or the expected value stops being 1 and the case stops being
 		// exact. The vacuity guard runs on its own topic for exactly that

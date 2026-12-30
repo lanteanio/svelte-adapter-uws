@@ -33,8 +33,8 @@ export default defineConfig({
 	},
 	server: {
 		preTransformRequests: false,
-		watch: { ignored: ['**/source/**', '**/bench/**'] },
-		fs: { deny: ['source', 'bench/_tmp_static'] }
+		watch: { ignored: ['**/bench/**'] },
+		fs: { deny: ['bench/_tmp_static'] }
 	},
 	test: {
 		pool: 'vmForks',
@@ -61,7 +61,7 @@ export default defineConfig({
 		// tests ran, and failed, as part of this repository's run). Note the
 		// singular `test/fixture/**` below does not cover `test/fixtures/` - the
 		// same one-letter gap that once let that profile commit its build output.
-		exclude: ['source/**', '**/node_modules/**', 'bench/**', 'test/e2e/**', 'test/fixture/**', 'test/fixtures/**'],
+		exclude: ['**/node_modules/**', 'bench/**', 'test/e2e/**', 'test/fixture/**', 'test/fixtures/**'],
 		// Build the fixture variants once, in bounded groups, before tests start.
 		// Without this every suite that needs a build races the others for one
 		// on-disk lock, and the losers sleep-poll through somebody else's

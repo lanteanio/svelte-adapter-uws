@@ -6,7 +6,7 @@
 # adapter target with its own `up` series. Expressions preserve every external
 # target label and never globally merge independent deployments.
 #
-# The target label is load-bearing: without it every rule in this file
+# The target label is needed: without it every rule in this file
 # evaluates over an empty set and the whole pack is silent. The meta group at
 # the end of this file alerts on exactly that state (AdapterTargetMissing), so
 # a forgotten relabel pages instead of disappearing.

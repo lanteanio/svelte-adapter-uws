@@ -379,7 +379,7 @@ function createWindowLedger(ceilings, onEvict, maxKeys, evictionSample) {
 
 	/**
 	 * The time until which the ledger is PROVEN to hold no lapsed window, from
-	 * the last full pass that reclaimed nothing. This is the whole of the
+	 * the last full pass that reclaimed nothing. This is all of the
 	 * sweep's amortisation: inside the horizon the walk is skipped because it
 	 * cannot find anything, and outside it the walk runs because it can.
 	 *
@@ -620,7 +620,7 @@ function createWindowLedger(ceilings, onEvict, maxKeys, evictionSample) {
 					// drop, so the room it frees costs nobody their ceiling.
 					reclaimExpired(nowMs, windowMs);
 					// And evict ONLY when the ledger is full and reclamation could
-					// not free a slot. Being full is the whole of the grounds: a
+					// not free a slot. Being full is all of the grounds: a
 					// sweep that concludes the ledger is all live has established
 					// where the memory went, not that a key must lose its ceiling,
 					// and there may be room left. Letting that conclusion decide it
@@ -750,7 +750,7 @@ export function binaryFrameChargeBytes(payloadLength, seq, noSeq = false, topicI
  * `Buffer.byteLength` walks the string, so it is O(envelope) on the hottest
  * primitive in the adapter - measured at 29 ns for a 70-character envelope and
  * 517 ns for a 2 KB one, per publish. A configured BYTES ceiling makes that
- * walk load-bearing (a budget decision must not under-count a multi-byte
+ * walk needed (a budget decision must not under-count a multi-byte
  * payload), so an operator who arms one opts into it. A messages-only or
  * deliveries-only budget decides nothing on the value, and neither does a
  * zero-config server, so in both cases the window counters take the UTF-16

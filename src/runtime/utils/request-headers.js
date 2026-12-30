@@ -149,7 +149,7 @@ export function isFramingHeader(header) {
  * These are the headers a reverse proxy writes about the connection it
  * accepted: one scheme, one external host, one external port, one client
  * address. A join does not produce a longer version of any of those, it
- * produces a value of the wrong SHAPE - and the shape is load-bearing here,
+ * produces a value of the wrong SHAPE - and the shape is needed here,
  * because the runtime parses each of them:
  *
  *   - `get_origin` (handler/config.js) rejects a protocol that is not exactly
@@ -333,7 +333,7 @@ export function collectRequestHeaders(req, headers, onLine) {
 	// connection can no longer be read, and any other repeated single-valued
 	// header would otherwise mask it - two Origin lines in front of two
 	// Content-Length lines would answer `origin`, and the refusal would keep a
-	// connection whose remaining bytes are exactly what the two readings
+	// connection whose remaining bytes are what the two readings
 	// disagree about.
 	//
 	// Both dimensions, because they hide from each other: the VALUE question

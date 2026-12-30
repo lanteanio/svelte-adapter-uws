@@ -85,7 +85,7 @@
  *     then collapses it to 1-2 bytes for every frame after the first.
  *   - Positions are big-endian float32, NOT i16. Real cursor positions are
  *     fractional doubles (e.g. `clientX - getBoundingClientRect().left`), so an
- *     integer-only schema would fall back to JSON for essentially every frame.
+ *     integer-only schema would fall back to JSON for every frame.
  *     float32 precision (sub-0.01 px at screen scale) is imperceptible for an
  *     ephemeral cursor.
  *
@@ -570,7 +570,7 @@ export function encodeCursorInto(event, data, state, scratch) {
 				writeKeyRef(w, key, dict);
 				if (streamed) {
 					// The streamed value is the float32-narrowed position, so the
-					// decoded value is exactly what the f32 wire would deliver.
+					// decoded value is what the f32 wire would deliver.
 					const s = slotsFor(dict, key);
 					const bw = bitWriterFor(w);
 					writeStreamValue(bw, s.x, x);

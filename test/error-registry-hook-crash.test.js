@@ -62,7 +62,7 @@ describeUWS('the hook-failure entries against the built runtime', () => {
 	});
 
 	it('ADMIN-HANDLER: that one admin request answers 500, and the next one does not', async () => {
-		// The entry's consequence is entirely about blast radius - "That one
+		// The entry's consequence is entirely about reach - "That one
 		// admin request answered 500. Application traffic and WebSocket
 		// delivery are unaffected" - and its recovery is that the NEXT request
 		// runs the handler again. Both are asserted here in the same process,

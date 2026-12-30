@@ -9,7 +9,7 @@
 //
 // AST-based rather than runtime-based: the dev platform lives inside the
 // Vite plugin's configureServer callback and is awkward to construct from
-// a unit test, but the static shape is exactly what we want to verify.
+// a unit test, but the static shape is what we want to verify.
 // acorn is already a transitive dev dep via Vite, so no new install.
 //
 // What this catches: any future PR that adds a method to the production

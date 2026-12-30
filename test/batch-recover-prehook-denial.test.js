@@ -133,7 +133,7 @@ describe('a pre-denied batch topic never reaches the resume hook', () => {
 		expect(answer.type, 'a topic the gate denied before the hooks stays denied').toBe('subscribe-denied');
 		expect(answer.reason).toBe('FORBIDDEN');
 
-		// The load-bearing assertion: the resume hook must never have been asked
+		// The important assertion: the resume hook must never have been asked
 		// for it. Asserting on the absence of a replay FRAME alone would pass
 		// against a server with no resume hook at all, so this reads what the
 		// server actually handed the hook.

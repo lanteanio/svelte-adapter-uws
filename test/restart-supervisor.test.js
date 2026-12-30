@@ -1,7 +1,7 @@
 // The cluster primary's per-slot crash-restart supervisor
 // (runtime/restart-supervisor.js). Drives the real supervisor through a
 // deterministic in-memory timer queue - no real timers, no worker threads - so
-// the scheduling contract is asserted directly. The load-bearing case is the
+// the scheduling contract is asserted directly. The important case is the
 // two-worker flap: one slot recovering must never cancel another slot's pending
 // respawn (the cohort-global regression that left capacity permanently reduced).
 

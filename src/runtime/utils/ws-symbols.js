@@ -1106,7 +1106,7 @@ function accountSubscriptionDelta(delta, topic, excessDelta = 0) {
 // connection, so a settled registry is settled for good and nothing accumulates.
 //
 // Held on globalThis under a `Symbol.for` key, for the same duplicated-bundle
-// reason as the accounting hook above - and it is load-bearing here rather than
+// reason as the accounting hook above - and it is needed here rather than
 // defensive. The bundler gives a plugin package and the runtime SEPARATE copies
 // of this module while every copy mutates the SAME connection Set, so a mark
 // kept in one copy's module binding is invisible to the others. The runtime's

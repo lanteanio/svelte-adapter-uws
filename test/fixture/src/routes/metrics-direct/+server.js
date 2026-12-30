@@ -5,7 +5,7 @@
 // and the instance the runtime populates (exposed as platform.metrics) are one
 // object. Against a build where the registry was bundled standalone instead,
 // this route reads a second, empty copy and every adapter counter is missing -
-// which is exactly what the suite asserts cannot happen.
+// which is what the suite asserts cannot happen.
 
 import metrics from '../../metrics.js';
 

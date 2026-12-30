@@ -30,7 +30,7 @@ const DROPS_SEGMENT = /(?:^|\/)\.\.?(?:\/|$)|\\|%2e/i;
 // mount is made of: uWS matches a mount on the raw target, and a target
 // carrying anything but visible ASCII is refused before it is routed. Decoding
 // only these reads every escape that could spell such a mount and cannot
-// throw, as a decoder for the whole of UTF-8 does on an escape it cannot read.
+// throw, as a decoder for all of UTF-8 does on an escape it cannot read.
 const ASCII_ESCAPE = /%([0-7][0-9a-f])/gi;
 /** @param {string} _ @param {string} hex */
 const asciiFromEscape = (_, hex) => String.fromCharCode(parseInt(hex, 16));

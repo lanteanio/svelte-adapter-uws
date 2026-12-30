@@ -22,7 +22,7 @@
 //
 // Both entries are containment for the cluster boundary, and both make a
 // promise beyond "the line prints": the scrape is ANSWERED and the endpoint
-// stays up. That resolving is the load-bearing part - the module shares one
+// stays up. That resolving is the important part - the module shares one
 // in-flight promise per worker, so a catch that ever stopped resolving would
 // hang every later scrape on the worker, not one. What the answer CONTAINS
 // degrades in two steps, and there is a case for each: a fault the recovery
@@ -238,7 +238,7 @@ describeUWS('the cluster metrics containment entries against the built runtime',
 		expect(result.doc).toContain('metrics_snapshot_degraded 0');
 	}, REAL_BOOT_BUDGET_MS);
 
-	it('the platform fact the unreachable cause rests on: posting to a closed MessagePort is a silent no-op', () => {
+	it('the platform fact the unreachable cause depends on: posting to a closed MessagePort is a silent no-op', () => {
 		const { port1, port2 } = new MessageChannel();
 		port2.close();
 		port1.close();
@@ -252,7 +252,7 @@ describeUWS('the cluster metrics containment entries against the built runtime',
 		worker.postMessage({ type: 'drive-collect', name: 'hostile' });
 		const request = await nextMessage((m) => m.type === 'metrics-request');
 		// Everything below survives structured clone, so a primary COULD put
-		// it on the wire - which is exactly what the merge entry's cause rules
+		// it on the wire - which is what the merge entry's cause rules
 		// out of the catch: these shapes are dropped or collapsed, never
 		// thrown. The sample-level circular reference and the BigInt ride
 		// along untouched fields; the label shapes probe each bound.

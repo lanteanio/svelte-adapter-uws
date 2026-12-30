@@ -676,7 +676,7 @@ describeUWS('graceful shutdown of the built server', () => {
 		expect(await whenExited(proc, 20000)).toBe(0);
 
 		// The documented cleanup shape (`async (reason) => { await db.close(); }`).
-		// Its work lands after an await, which is exactly what a synchronous emit
+		// Its work lands after an await, which is what a synchronous emit
 		// followed by process.exit() used to throw away - silently, with the final
 		// writes gone and nothing in the log.
 		expect(existsSync(marker), 'the async cleanup listener never finished before exit').toBe(true);

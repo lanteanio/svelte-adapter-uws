@@ -1,6 +1,6 @@
 // The batch entry table on the PRODUCTION stateful lane, asserted on frames a
 // real client receives. The unit and harness suites pin the resolver and the
-// mirror; this is the one place the production stamping loop's translation -
+// mirror; this is the only place the production stamping loop's translation -
 // explicit verbatim, entry-level true drawing the counter, false and null
 // leaving the entry seq-less - is read back off the wire it actually went out
 // on. A JSON client takes the stateful lane's envelope fallback, so each

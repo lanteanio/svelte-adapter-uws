@@ -535,7 +535,7 @@ describeUWS('platform.checkSubscribe', () => {
 	});
 
 	it('checkSubscribe and the wire-level subscribe-batch path agree on the same (ws, topic) decisions', async () => {
-		// Load-bearing test: the gate must produce the same decision
+		// Needed test: the gate must produce the same decision
 		// regardless of which entry point invoked it. If the wire-level
 		// path and platform.checkSubscribe ever diverge, an attacker could
 		// pick the more permissive surface to slip past auth.

@@ -67,7 +67,7 @@ describe('the observed maximum under mixed sequence authority', () => {
 	it('holds it across the per-entry batch shape, where one topic carries both', () => {
 		const seenMap = new Map();
 		// A batch whose first entry is stamped 40 by a replay backend and whose
-		// second takes the worker counter, which is exactly what the shipped
+		// second takes the worker counter, which is what the shipped
 		// stateless reroute produces for [{ seq: 40 }, {}].
 		recordSeen(seenMap, 'mirror', 40);
 		recordStampedSeen(seenMap, 'mirror', 1);

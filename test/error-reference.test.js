@@ -576,7 +576,7 @@ describe('operational error reference', () => {
 		});
 
 		// The key normalises whitespace runs, so it is not collision-proof and
-		// the check that catches one is load-bearing rather than belt-and-braces.
+		// the check that catches one is needed rather than belt-and-braces.
 		it('refuses two lines whose keys collide through whitespace', () => {
 			const source = "console.error('[ws] the widget lane\\n collapsed:', a);\nconsole.error('[ws] the widget lane collapsed:', b);\n";
 			const recorded = new Map([['utils/widget.js::[ws] the widget lane collapsed:', 'judged once']]);

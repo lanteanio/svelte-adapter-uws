@@ -198,7 +198,7 @@ function verifyWebhookSignatureUnchecked(headers, rawBody, options) {
 	// same defect one level down, and worse: `String(arrayBuffer)` is the
 	// CONSTANT '[object ArrayBuffer]', so the digest stopped covering the body
 	// at all and any two bodies signed each other. A `Uint8Array` fared no
-	// better, stringifying to a decimal CSV of its bytes. Both are exactly what
+	// better, stringifying to a decimal CSV of its bytes. Both are what
 	// `await request.arrayBuffer()` hands a receiver in this project's own
 	// framework, which is the call the doc above invites.
 	const bodyBytes = toBodyBytes(rawBody);

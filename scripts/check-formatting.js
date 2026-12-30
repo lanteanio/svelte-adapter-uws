@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // A non-destructive conformance pass over every tracked file.
 //
-// `.editorconfig` is the SINGLE SOURCE OF TRUTH here: this script parses it and
+// `.editorconfig` is the only source here: this script parses it and
 // enforces what it declares, rather than restating the rules in a second place
 // that can drift. That matters because the drift already happened - the file
 // declared two-space JSON while package.json, both `--write` generator outputs

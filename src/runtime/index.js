@@ -227,7 +227,7 @@ if (is_primary) {
 	// before it sits on the OS default disposition, where a signal terminates the
 	// process outright. Registering at the end of this branch left the app's
 	// `primaryInit` hook - unbounded app code, awaited below - inside that window.
-	// The blast radius is larger here than in single-process mode, because the
+	// The reach is larger here than in single-process mode, because the
 	// workers are THREADS in this process: the default disposition takes every
 	// worker's live connections with it, and no `await` may ever be added between
 	// the spawn loop and the end of this branch without the fleet inheriting that.
@@ -763,7 +763,7 @@ if (is_primary) {
 			// spawn and respawn so a compute worker's replacement rejoins the same
 			// shared-memory world.
 			// `ioWorkers` is a correctness input, not diagnostics: worker-local
-			// features that promise one authoritative in-memory home (notably the
+			// features that promise one authoritative in-memory home (mainly the
 			// game lane) must reject a topology in which sockets can land on more
 			// than one I/O worker. Passing the resolved count also handles `auto`
 			// without asking a worker to guess from the original env spelling.

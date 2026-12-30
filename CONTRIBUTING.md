@@ -12,7 +12,7 @@ private advisory route linked by the chooser, never a public form.
 What this file is for is the part you cannot get by reading the README: how to
 get from a clone to a run that actually proves something, which commands the
 project treats as required, which directories own what, and the conventions a
-patch gets bounced for. The README documents what the adapter does for an app;
+patch has to follow. The README documents what the adapter does for an app;
 this documents how to change it.
 
 ## Table of contents
@@ -478,7 +478,7 @@ replays that exact interleaving bit-for-bit.
 ## What moves together
 
 These are the propagation rules that are not obvious from the tree, and they are
-where a small patch turns into a bounced one.
+where a small patch often stays incomplete.
 
 **Trying a change in svelte-realtime or the extensions.** Keep the checkouts side
 by side, commit the adapter change, run `npm run siblings` in the other checkout
@@ -570,15 +570,12 @@ For a security report, follow the [private reporting instructions](./SECURITY.md
 
 ## House conventions
 
-**Merge messages.** Describe the changes brought together in a merge. Before
-publishing, read the full messages with `git log --merges --format=full origin/dev..HEAD`.
-Remove local branch names and generated conflict lists when composing the
-message. A later merge keeps the original messages in history.
+**Merge messages.** Describe the changes brought together in a merge.
 
 **Formatting.** Tabs. Match the surrounding file - its comment density, its
 naming idiom, its bracket style. There is no repo formatter and there will not
 be one: the tree is hand-laid and a whole-tree reflow would destroy `git blame`
-on files whose comments are load-bearing.
+on files whose comments are needed.
 
 What does exist is a non-destructive conformance check. `.editorconfig` is the
 source of truth for indent style, final newline, trailing whitespace and
@@ -598,17 +595,10 @@ rewritten: commit or stash real work first, then run `git checkout -- .` once
 to re-materialise the tree as LF. No `core.autocrlf` setting needs changing -
 the attribute outranks it.
 
-**Typography in source and docs.** ASCII hyphens, straight quotes, three dots
-for an ellipsis. No em dashes, no en dashes, no curly quotes, no ellipsis
-character. This is about typographic characters only - real umlauts and accented
-letters in human-language content are correct and must be preserved.
-
 **Comments state the constraint, not the code.** The dense comment blocks in
 this tree record why something is the way it is, usually because the obvious
 alternative shipped a bug once. Do not delete one you have not understood, and
-if you invalidate the reasoning, say in the comment why it no longer holds. Do
-not address a reviewer in a comment, and do not reference an issue number, a
-plan, or a release in one - a future reader has neither.
+if you invalidate the reasoning, say in the comment why it no longer holds.
 
 **Nondeterminism goes through the seam.** No `Date.now`, `Math.random`,
 `setTimeout` or `randomUUID` directly in `src/**`. Import from

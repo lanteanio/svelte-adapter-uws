@@ -27,7 +27,7 @@ scrape_configs:
           adapter: svelte-adapter-uws
 ```
 
-This label is load-bearing: without it every rule in the pack evaluates over an
+This label is needed: without it every rule in the pack evaluates over an
 empty set and never fires. [`AdapterTargetMissing`](#adaptertargetmissing)
 exists to page on exactly that state, so a forgotten relabel is an alert rather
 than permanent silence.

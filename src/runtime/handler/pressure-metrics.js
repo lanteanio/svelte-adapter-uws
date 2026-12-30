@@ -170,7 +170,7 @@ let pressureTimer = null;
 /** @type {{ rss: number, heapUsed: number } | null} */
 let lastGoodMemory = null;
 // Last valid kernel pressure readings retained across transient read failures
-// (notably EMFILE under fd exhaustion) so failed kernel reads never collapse to
+// (mainly EMFILE under fd exhaustion) so failed kernel reads never collapse to
 // "no pressure" and silently relax an elevated posture. Cleared on confirmed
 // absence (ENOENT / unlimited quota / disabled source) or sampler reset.
 /** @type {{ cpuSome10: number, memoryFull10: number, ioFull10: number } | null} */
@@ -242,7 +242,7 @@ function fallbackProcessMemory() {
 
 /**
  * Read process memory for the 1 Hz pressure tick without letting transient OS
- * failures (notably EMFILE on Linux /proc/self/statm inside libuv's
+ * failures (mainly EMFILE on Linux /proc/self/statm inside libuv's
  * uv_resident_set_memory) crash the worker timer.
  *
  * When process.memoryUsage() throws, process.memoryUsage.rss() is not called

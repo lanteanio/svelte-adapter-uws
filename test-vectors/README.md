@@ -46,7 +46,7 @@ test's own models of section 15's rules instead.
   and the message bytes (section 15.1). Records four and five are the SAME
   valid-UTF-8 JSON bytes carried once as a text data-event and once as an
   opaque binary application payload - a decoder that ignores `kind` reproduces
-  the payloads but cannot tell those two records apart, which is exactly what
+  the payloads but cannot tell those two records apart, which is what
   the byte exists to prevent. The empty record shows that a zero length is a
   complete prefix the `kind` byte still follows, and the close record carries
   the WebSocket close payload as the last record before FIN (section 15.4).

@@ -9,7 +9,7 @@
 // WHAT MAKES THIS A REAL REGRESSION TEST. Admission codes alone cannot prove the
 // cap: an unbounded map admits every upgrade AND still rate-limits per IP, so a
 // suite that only checks 101s and 429s stays green with the insertion-time cap
-// deleted. The load-bearing assertion is therefore the eviction COUNTER, read
+// deleted. The important assertion is therefore the eviction COUNTER, read
 // from the runtime's own metrics registry over the scrape route - it is zero
 // unless the insertion-time eviction actually ran. That is why this boots the
 // fixture's metrics variant: with `websocket.metrics` unset the counter is a

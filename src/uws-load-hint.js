@@ -4,7 +4,7 @@ import { ADAPTER_ERROR_IDS, adapterErrorMessage } from './runtime/error-registry
 
 /**
  * The `npm install` argument for the adapter's pinned uWebSockets.js, derived
- * from its own optionalDependencies - a single source of truth, so a pin bump
+ * from its own optionalDependencies - one source, so a pin bump
  * can never leave an install hint pointing at a stale tag. Every user-facing
  * message that tells someone how to install the addon goes through here.
  *

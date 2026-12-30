@@ -186,7 +186,7 @@ describeUWS('recover after revoke-then-re-grant (built runtime)', () => {
 		// assertion that makes this file cover its own subject: the denial and
 		// the zero count above both come from the LANDING's tombstone, not from
 		// the recover lane, so without this the whole revocation check could be
-		// deleted and every test here would still pass - which is exactly what a
+		// deleted and every test here would still pass - which is what a
 		// mutation of the shipped tree confirmed.
 		expect(
 			await resumedTopics(carol),

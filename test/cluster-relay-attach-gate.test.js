@@ -54,7 +54,7 @@ describe('relay ring attach gate', () => {
 		// those frames outright, which is a regression the ring gate does not
 		// need and must not cause. Pinned on the source because the asymmetry
 		// is the whole design decision, and a well-meant "make it consistent"
-		// edit is exactly what would undo it.
+		// edit is what would undo it.
 		const ringForward = INDEX_SOURCE.match(/if \(w !== worker && m\.ringWriter !== null && ([A-Za-z]+)\(m\)\)/);
 		expect(ringForward, 'the ring forward loop no longer matches its known shape').not.toBeNull();
 		expect(ringForward[1], 'the ring lane must consult the attach-aware predicate').toBe('relayRingEligible');

@@ -8,7 +8,7 @@ sense of [architecture.md](./architecture.md), not a runbook.
 Two terms, defined once:
 
 - **Namespace scoping** keeps tenants' accounting state APART: two tenants
-  never share a bucket, a counter, or an admin operation's blast radius. A
+  never share a bucket, a counter, or an admin operation's reach. A
   namespace-scoped `reset`/`ban`/`clear` touches one tenant and no other.
   Namespace scoping alone does not bound a tenant: a tenant with many
   principals gets many buckets.

@@ -112,7 +112,7 @@ describe('ADAPTER-ERR-EGRESS-REFUSED', () => {
 	});
 
 	it('consumes no sequence number, so the subscriber sees a dense stream across the refusal', async () => {
-		// The consequence's load-bearing half, and the one that cannot be read
+		// The consequence's important half, and the one that cannot be read
 		// off a return value: the refusal must not burn a number the client is
 		// entitled to see. The window is short so it rotates inside the case -
 		// the entry's automaticRecovery ("Yes, by time") is the same claim.
@@ -206,7 +206,7 @@ describe('ADAPTER-ERR-EGRESS-TENANT-RESOLVER', () => {
 	});
 
 	it('keeps the topic ceiling working while the resolver is broken', async () => {
-		// The half of the consequence that limits the blast radius: "the
+		// The half of the consequence that limits the reach: "the
 		// topic-scope ceilings and the worker egress figures still apply". A
 		// broken resolver standing every ceiling down would be a far worse
 		// failure than an unattributed charge, and nothing else asserts it.

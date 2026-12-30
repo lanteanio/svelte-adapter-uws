@@ -674,7 +674,7 @@ export function explicitSeqValue(value) {
 		// one, and gets the message that says so.
 		if (Number.isInteger(value) && value >= 1) throwUncarryableSeq(value);
 	} else if (typeof value === 'bigint' && value >= 1n) {
-		// The typeof is load-bearing, not decoration: `>= 1n` is a VALUE
+		// The typeof is needed, not decoration: `>= 1n` is a VALUE
 		// comparison, and a relational compare of a string against a bigint
 		// runs StringToBigInt - so a bare `value >= 1n` let `'7'` through this
 		// arm and returned 7, quietly making the exported validator accept a

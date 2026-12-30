@@ -580,7 +580,7 @@ function recordPendingOriginStream(st, ord, nowFn) {
 		return;
 	}
 	// A higher ordinal with at least one missing below it.
-	// The two cache resets here are DEFENSIVE, not load-bearing: every path that
+	// The two cache resets here are DEFENSIVE, not needed: every path that
 	// nulls `above` already resets them, so `above === null` implies the cache is
 	// clean. Deleting them leaves the suite green, and that is expected rather than
 	// a coverage hole - they exist so the invariant holds locally instead of by an
@@ -612,7 +612,7 @@ function recordPendingOriginStream(st, ord, nowFn) {
 		// 64-entry buffer on every relayed frame for as long as the hole stays
 		// open, which measured +126% against the previous policy.
 		//
-		// The duplicate test itself is load-bearing wherever it sits: re-adding a
+		// The duplicate test itself is needed wherever it sits: re-adding a
 		// value the buffer already holds would still evict the maximum, shrinking
 		// the set by one and forgetting an ordinal that ARRIVED - the drain would
 		// later stop on it and report it lost, which is the very class this
@@ -665,7 +665,7 @@ function recordPendingOriginStream(st, ord, nowFn) {
  * healthy worker.
  *
  * Each entry names what was lost (`topic`, the `origin` that sent it, and the
- * missing ordinal range), which is the whole of the finding: the worker calling
+ * missing ordinal range), which is all of the finding: the worker calling
  * this IS the worker that lost the frames. Nothing here is compared against
  * another worker, so a dead origin's stream, a late joiner's missing prefix, and
  * a restarted worker's empty map are all simply absent from the report rather

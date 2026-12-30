@@ -80,7 +80,7 @@ function resolveDrain() {
 // watcher. The SNI overlay is LAZY: boot registers NOTHING - the boot cert is
 // served by the SSLApp default context alone, byte-identical to SSL_WATCH=0 -
 // and only a genuine cert change (fingerprint gate) activates the overlay.
-// That laziness is load-bearing: a uWS server name carries its OWN empty HTTP
+// That laziness is needed: a uWS server name carries its OWN empty HTTP
 // router which force-closes every request it cannot route, so a server name may
 // only ever exist together with a full route mirror (mirrorRoutes below), and
 // registering none at boot means the hot-reload default cannot regress plain
@@ -524,7 +524,7 @@ const ACCEPTED_REQUEST_WAIT_MS = 20;
 //   'ready'     `init` resolved. The only state in which readiness answers 200.
 //   'draining'  graceful shutdown has begun. NOT READY, so the balancer
 //               deregisters this instance - while the listen socket stays OPEN
-//               and in-flight work continues, which is exactly what the
+//               and in-flight work continues, which is what the
 //               SHUTDOWN_DELAY_MS window is for.
 //   'closed'    the listen socket is closed; nothing new is accepted.
 //

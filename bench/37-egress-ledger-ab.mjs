@@ -3,7 +3,7 @@
 // for the same shapes.
 //
 // Three rounds of eviction design were accepted against benches that could not
-// resolve what they claimed, so the method here is as load-bearing as the
+// resolve what they claimed, so the method here is as needed as the
 // numbers and is worth keeping intact:
 //
 //   1. THE CLOCK ADVANCES ON EVERY PUBLISH. Every earlier bench ticked once per

@@ -4,7 +4,7 @@
 // response: a failure BEFORE anything is written is answered with a real
 // error response, while a failure once the body is STREAMING can only be
 // made visible by aborting the exchange - a clean EOF on a partial body
-// reads as a complete response, which is precisely what the send path must
+// reads as a complete response, which is what the send path must
 // never fabricate. A prose pass cannot check either half; both are reached
 // here through the built runtime with a real HTTP client, and the sink
 // captures the documented event for each.
@@ -69,7 +69,7 @@ describeUWS('ADAPTER-ERR-SSR', () => {
 		// the client holds the app's own status - no 500 can exist here.
 		expect(response.status).toBe(200);
 
-		// The load-bearing assertion: the truncated body must NOT read as
+		// The important assertion: the truncated body must NOT read as
 		// complete. A clean resolution of the body is the defect shape.
 		let cleanBody = null;
 		let aborted = false;

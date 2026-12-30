@@ -229,7 +229,7 @@ describe('trusted release workflow', () => {
 
 	it('rejects step-level keys that neutralize a step without touching name, order, or body', () => {
 		// continue-on-error makes the identity verifier ADVISORY: it runs,
-		// refuses, and the job publishes anyway. The load-bearing case.
+		// refuses, and the job publishes anyway. The important case.
 		const advisory = workflow.replace(
 			'      - name: Verify tag, package, and source identity\n        run: node scripts/prepare-release.js',
 			'      - name: Verify tag, package, and source identity\n        continue-on-error: true\n        run: node scripts/prepare-release.js'

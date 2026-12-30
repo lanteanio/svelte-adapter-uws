@@ -1,6 +1,6 @@
 // ADAPTER-ERR-SUBSCRIBE-HOOK, driven from the condition it claims.
 //
-// The entry's load-bearing promise is the DISTINCTION: a throwing hook denies
+// The entry's needed promise is the DISTINCTION: a throwing hook denies
 // with INTERNAL_ERROR while a refusing hook denies with FORBIDDEN, so the
 // reason on the wire tells the client whether it is looking at a hook failure or at
 // a permissions decision. A prose pass cannot check that; only reaching both

@@ -1176,7 +1176,7 @@ Pass a plain object with case-insensitive keys and string values; non-plain cont
 
 A path with a dot-prefixed segment (`/.env`, `/deep/.hidden`, anything under
 `/.git/`) is left out of the static index and responds `404`. What lands in
-`static/` by accident is exactly what is sensitive - a stray `.env`, an
+`static/` by accident is what is sensitive - a stray `.env`, an
 `.htpasswd`, editor backups, an unpacked `.git` - and `adapter-node` refuses
 plain dotfiles too, so a migrating app keeps that posture. The exclusion is
 segment-wise and decided once while the index is built: no per-request check to

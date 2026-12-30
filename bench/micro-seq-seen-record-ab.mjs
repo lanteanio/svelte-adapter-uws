@@ -120,7 +120,7 @@ function stddev(xs) {
 // - one hot topic: every write after the first hits an existing key, so the
 //   size never moves and the bound is never called. This is what a busy room,
 //   a game lane or a cursor stream actually does, and it is the shape the
-//   verdict rests on.
+//   verdict depends on.
 // - fresh topic per iteration, against a bound at its ceiling: every write
 //   admits a new key, so every iteration reports. Nothing sustains this shape
 //   in production (it is the arrival rate, not the publish rate), but it

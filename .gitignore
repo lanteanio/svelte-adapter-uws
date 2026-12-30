@@ -11,7 +11,6 @@ bench/_tmp_static
 .env.*
 .DS_Store
 *.log
-source
 # Kit's generated output, wherever a fixture app lives. This was two
 # path-specific entries, which is why a third fixture app committed 84 build
 # artifacts: the rule has to be about the directory, not about the two places
@@ -28,4 +27,5 @@ test/fixture/.build-lock-*
 test/fixture/.svelte-kit-fixture/
 test-results
 playwright-report
+.leak-lane
 /sim-swarm-result.json

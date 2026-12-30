@@ -391,7 +391,7 @@ export interface ReplayBuffer extends ReplayOutcomePublisher<ReplayPublishOutcom
 	 * with the same shape, read atomically.
 	 *
 	 * On a topic numbered by the caller (`publish(..., { seq })`) the numbering
-	 * is the application's, so `epoch` is ignored and the answer rests on what
+	 * is the application's, so `epoch` is ignored and the answer depends on what
 	 * the buffer has lost: `complete` is true for a well-formed cursor at or
 	 * above the floor and not past `seq`. The floor is one below the seq of
 	 * the current generation's first message, raised to each seq the ring

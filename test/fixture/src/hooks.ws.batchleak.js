@@ -3,7 +3,7 @@
 // This is the documented presence wiring - `export const { subscribe, ... } =
 // presence.hooks` - with the wire-subscribe grant gate ARMED. Presence's
 // subscribe hook is a side effect rather than a decision and is marked as such,
-// so the gate stays armed. That combination is exactly what makes the ordering
+// so the gate stays armed. That combination is what makes the ordering
 // bug reachable: the batch path used to run the hook for every valid topic and
 // only consult the grant decision at the landing, so the hook's side effects -
 // joining the roster, establishing the `__presence:` observer tap - had already

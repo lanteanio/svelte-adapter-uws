@@ -420,7 +420,7 @@ export function batchRelayCoalesced(topic, event, key, json, commit = false) {
  * builds it. The envelope travels under `env` - NOT `envelope`, which is the
  * single-publish lane's field name on `batchRelay`'s entries. The two lanes
  * carry different shapes and nothing mechanical checks JS shapes here, so this
- * typedef is the one place the contract is written down; the receiver
+ * typedef is the only place the contract is written down; the receiver
  * (handler/lifecycle.js `relayPublishBatched`) asserts `env` on entry, and the
  * ceiling below reading the wrong lane's field once broke every clustered
  * publishBatched.

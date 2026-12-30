@@ -4,7 +4,7 @@
 // same division of labour: this module decides, index.js does the I/O (the
 // postMessage, the deadline timer).
 //
-// AT MOST ONE COLLECTION RUNS AT A TIME, cluster-wide. That is the load-bearing
+// AT MOST ONE COLLECTION RUNS AT A TIME, cluster-wide. That is the needed
 // property, not an optimisation. Coalescing inside each worker cannot provide
 // it: the guard is module state in a worker thread, so N workers each admit one
 // collection and each fans out to all N workers - N squared collect messages
@@ -28,7 +28,7 @@ import { roundedAway } from './utils/metrics-merge.js';
  *   its own and will not recognise anyone else's.
  * @property {Array<{ worker: number, samples: any[] }>} reports
  * @property {number} expected The CONFIGURED worker count, not the live ready
- *   roster. A worker that is down or restarting is exactly what an operator
+ *   roster. A worker that is down or restarting is what an operator
  *   needs to see, and counting only live workers would report a shrunken
  *   cluster as complete.
  * @property {number} answered How many workers replied at all. Every reply is

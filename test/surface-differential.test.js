@@ -1,8 +1,8 @@
 // The three socket surfaces, driven through the SAME scenarios, asserted to
 // give the SAME client-visible answer.
 //
-// WHY THIS EXISTS, and why the source-scanning oracle is not enough. An
-// adversarial pass neutered the shared policy on one surface at a time by
+// WHY THIS EXISTS, and why the source-scanning oracle is not enough. The
+// shared policy can be switched off on one surface at a time by
 // changing only the ARGUMENTS at a call site - `armed: false`, `held: !isNew`,
 // `cancelled: false`, `hasResumeHook: false`. The call stays, so the call counts
 // are unchanged; no spelling changes, so no pattern matches; the predicate's own

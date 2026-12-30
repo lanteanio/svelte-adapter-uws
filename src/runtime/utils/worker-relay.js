@@ -1,6 +1,6 @@
 // The relay between the workers of one server, for a plugin that decides for
 // each viewer what it gets. Such a plugin knows its own viewers only, so every
-// worker needs the whole of it.
+// worker needs all of it.
 
 import { defineSlot } from './ws-symbols.js';
 

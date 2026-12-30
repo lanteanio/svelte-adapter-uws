@@ -27,7 +27,7 @@ const RELEASE = '__spillRelease';
 // Close codes this worker has seen, newest last. The flushed connection cannot
 // report its own close: it is buried under the very backpressure that caused it,
 // so its close FRAME never reaches the client and the client only ever observes
-// an abnormal 1006. The server's own close hook is the one place the real code
+// an abnormal 1006. The server's own close hook is the only place the real code
 // is visible, and a bystander reads it back from here.
 const closeCodes = [];
 

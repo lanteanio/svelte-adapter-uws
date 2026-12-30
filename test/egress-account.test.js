@@ -403,7 +403,7 @@ describe('the usage maps bound keys LIVE AT ONCE, not keys seen over a lifetime'
 		// reclaimed, so every key past the bound costs exactly one window, and the
 		// eviction count is the population minus the bound. This is what makes a
 		// change to the bound visible instead of silent, and it pins the exact
-		// number the module's memory rule rests on: the BOUND is what must stay a
+		// number the module's memory rule depends on: the BOUND is what must stay a
 		// power of two, not the bound plus its sweep slack, which is measured
 		// from it and is not part of the rule. An inequality would have shown
 		// neither.

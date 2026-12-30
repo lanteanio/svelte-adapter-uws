@@ -1,7 +1,7 @@
 // Pure trend kernel for resource-leak detection: given a numeric time series
 // (successive samples of some bookkeeping size), decide whether it is growing
 // monotonically - the signature of a close / unsubscribe / eviction path that
-// stopped shedding entries. This module is the single source of truth for "what
+// stopped shedding entries. This module is the only source for "what
 // a leak looks like in a series", imported by the deterministic simulator (which
 // samples structural Map/Set sizes after every step) and by the optional
 // in-process growth auditor.
