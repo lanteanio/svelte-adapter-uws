@@ -200,7 +200,16 @@ function inheritedGraphHooks(owner, name, descriptor) {
 }
 
 function watchGraphMethod(graph, name, original, replacement) {
-	if (Object.isExtensible(graph) || Object.hasOwn(graph, name)) {
+	const own = Object.getOwnPropertyDescriptor(graph, name);
+	if (own?.configurable && !Object.isExtensible(graph)) {
+		// A plugin may expose a bound method as read-only, or copy a getter.
+		// Put its exact descriptor back unless the plugin changed it again.
+		Object.defineProperty(graph, name, { value: replacement, writable: own.writable ?? !!own.set });
+		return () => {
+			if (Object.getOwnPropertyDescriptor(graph, name)?.value === replacement) Object.defineProperty(graph, name, own);
+		};
+	}
+	if (own || Object.isExtensible(graph)) {
 		graph[name] = replacement;
 		return () => { if (graph[name] === replacement) graph[name] = original; };
 	}

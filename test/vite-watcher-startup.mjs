@@ -429,6 +429,37 @@ if (vite5) it('keeps non-extensible Vite 5 graphs independent through saves and 
 	assert.deepEqual(Object.getOwnPropertyDescriptors(prototype), methods);
 });
 
+if (vite5) it('restores configurable own methods on a non-extensible Vite 5 graph', async () => {
+	let graph, descriptors;
+	const f = await fixture({
+		startup: 'unchanged', dropBackend: false, hmr: false, watchCwd: true,
+		beforePreload(server) {
+			graph = server.moduleGraph;
+			const lookup = graph.getModulesByFile;
+			Object.defineProperties(graph, {
+				invalidateModule: { configurable: true, value: graph.invalidateModule.bind(graph) },
+				getModulesByFile: { configurable: true, get: () => lookup }
+			});
+			descriptors = Object.getOwnPropertyDescriptors(graph);
+			Object.preventExtensions(graph);
+		}
+	});
+	try {
+		assert.deepEqual((await f.connect()).state, await f.http());
+		const url = '/src/SharedCase.js';
+		const shared = await f.server.ssrLoadModule(url);
+		graph.invalidateModule(await graph.getModuleByUrl(url, true));
+		assert.notEqual(await f.server.ssrLoadModule(url), shared);
+		const relative = path.join('src', 'SharedCase.js');
+		const nodes = graph.getModulesByFile(viteFile(relative));
+		assert.ok(nodes?.size);
+		assert.equal(nodes, graph.getModulesByFile(viteFile(path.join(f.server.config.root, relative))));
+	} finally { await f.close(); }
+	for (const name of ['invalidateModule', 'getModulesByFile']) {
+		assert.deepEqual(Object.getOwnPropertyDescriptor(graph, name), descriptors[name]);
+	}
+});
+
 const modes = Number(version.split('.')[0]) >= 6 ? ['legacy', 'runner'] : ['legacy'];
 for (const mode of modes) describe('startup file reconciliation in ' + mode, { timeout: 60_000 }, () => {
 	if (vite5) for (const [method, enforce, copy] of [
