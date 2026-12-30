@@ -98,6 +98,7 @@ command; if you change them, the changed command is the profile identity.
 | Fatal-guard success path | `node bench/micro-assert-fatal-hotpath.mjs` | JS | alternating median/stddev and slowdown; success branch only. |
 | Subscribe-batch landing policy | `node bench/micro-batch-landing-policy-ab.mjs` | JS | ns/frame for inline versus routed checks; armed/no-denial path only. |
 | Subscription index churn | `node bench/44-subscription-churn-ab.mjs` | JS | ops/s and allocation deltas for single-member and shared-room subscribe/unsubscribe churn against a matched baseline. |
+| CRDT map transaction memory | `node bench/crdt-transaction-memory.mjs` | JS | Heap change before and after collection in bytes, peak process RSS in KiB. |
 | CRDT apply/diff/compaction | `node bench/micro-crdt-apply.mjs` | JS | ns/op, bytes, and gates; synthetic Yjs corpus. |
 | Cursor feed boundary | `node bench/micro-cursor-feed-boundary.mjs` | JS | feed-boundary cost/reduction reported by the script; local synthetic scheduling. |
 | Cursor microtask defer | `node bench/micro-cursor-microtask-defer.mjs` | JS | update fragmentation and bulk sizes; Promise turns model uWS dispatch but are not uWS. |
@@ -133,6 +134,20 @@ command; if you change them, the changed command is the profile identity.
 | Compressed bytes on live uWS | `node bench/ws-compression-ab.mjs` | native | TCP-observed bytes/frame; loopback compression history and payload corpus constrain it. |
 | Compression CPU scaling | `node bench/ws-compression-cpu.mjs` | native | microseconds/publish by mode and subscriber count; synchronous loop isolates server work and is not end-to-end latency. |
 | Fan-out overload recovery | `node bench/ws-fanout-recovery.mjs` | native | buffered bytes, backpressured connections, recovery time, and close posture; loopback timing can vary, especially the optional close observation. |
+
+### Memory during repeated map writes
+
+`node bench/crdt-transaction-memory.mjs` compares a plain Yjs document with an
+offline client channel. Each row runs in a fresh process. It writes 500 to 4,000
+numbers to the `progress` key, either in one transaction or in batches of
+100. Each run checks the last value and verifies that the channel made no
+sync or update requests.
+
+`heap` is the change in used JavaScript heap immediately after editing.
+`retained` is the change after forcing collection with the document still
+open. Neither measures peak heap or cumulative allocation. `peakKiB` is the
+highest process RSS from startup through editing. The `gc` column controls
+Yjs history collection independently of the JavaScript collector.
 
 ## Runner-owned fixtures
 
