@@ -488,6 +488,11 @@ npm run test:e2e      # Playwright
 npm run test:coverage # unit and browser coverage
 ```
 
+The first case in `test/crdt-upload-parts.test.js` starts a real server,
+records 600 edits and checks the state after each upload of at most 4096 bytes.
+The 15-second deadline includes startup and editing. The wait for the replicas
+to agree still has its own four-second limit.
+
 Use these commands to set up and check the checkout.
 
 | Command               | What it does                                                                         |
