@@ -2036,6 +2036,13 @@ cards.onChange((keys) => render(keys));
 cards.set("c1", { title: "hello" }); // optimistic until the first sync
 ```
 
+When you overwrite one map key many times in a transaction, the final value
+can be small even if merging its earlier values takes substantial temporary
+memory. This is most visible with `gc: false` on a plain `Y.Doc`. The client
+channel groups long runs of deleted items before Yjs merges the remaining
+groups. If only the last value matters, set it once. Splitting work into
+batches also changes which intermediate values observers can see.
+
 Edits before the first sync or while disconnected appear locally right away.
 A writable sync uploads them. If the server grants read-only access, the
 channel keeps the local view until it receives a complete server snapshot,
