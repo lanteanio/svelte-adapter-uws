@@ -91,6 +91,8 @@ function makeTransport(overrides = {}) {
 
 const wire = (t) => '__smooth:' + t.name;
 
+let connection;
+
 beforeEach(async () => {
 	resetRuntimeEnv();
 	rafCalls = 0;
@@ -103,17 +105,14 @@ beforeEach(async () => {
 			wallEpoch: () => fakeServerBase + (fakeMono - 10000)
 		}
 	});
-	try {
-		clientModule.connect().close();
-	} catch {
-		/* no singleton yet */
-	}
 	MockWebSocket._last = null;
-	clientModule.connect({ url: 'ws://localhost:5173/ws' });
+	connection = clientModule.connect({ url: 'ws://localhost:5173/ws' });
 	await drainMicrotasks();
 });
 
 afterEach(() => {
+	// Stop the activity timer before switching back to the real clock.
+	connection?.close();
 	resetRuntimeEnv();
 	vi.restoreAllMocks();
 });
