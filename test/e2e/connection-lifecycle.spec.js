@@ -202,6 +202,60 @@ test('a full same-origin socket URL without a path recovers like the default end
 	else expect(proxy.probes).toHaveLength(0);
 });
 
+test('Firefox keeps checking reachability when a different request is blocked', async ({ page, browserName }) => {
+	test.skip(browserName !== 'firefox', 'Only Firefox probes a failed handshake');
+	await page.addInitScript(() => {
+		window.__retryOptions = { reconnectInterval: 100, maxReconnectInterval: 200 };
+	});
+	await page.goto(proxy.url);
+	await expectLive(page, 'initial');
+	proxy.refuseUpgrades(true);
+	await expect.poll(() => proxy.probes.length).toBeGreaterThan(0);
+	await page.evaluate(async () => {
+		const policy = document.createElement('meta');
+		policy.httpEquiv = 'Content-Security-Policy';
+		policy.content = 'connect-src ' + location.origin.replace(/^http/, 'ws') + ' ' + location.origin + '/healthz';
+		document.head.append(policy);
+		const blocked = new Promise(resolve => document.addEventListener('securitypolicyviolation', event => {
+			if (event.blockedURI === location.origin + '/other') resolve();
+		}));
+		await fetch('/other').catch(() => {});
+		await blocked;
+	});
+	const before = proxy.probes.length;
+	await expect.poll(() => proxy.probes.length).toBeGreaterThan(before);
+	proxy.restore();
+	await expectLive(page, 'still-checking', 5000);
+});
+
+test('Firefox keeps retrying the socket when the page disallows the optional HTTP check', async ({ page, browserName }) => {
+	test.skip(browserName !== 'firefox', 'Only Firefox probes a failed handshake');
+	await page.addInitScript(() => {
+		window.__retryOptions = { reconnectInterval: 100, maxReconnectInterval: 200 };
+	});
+	await page.goto(proxy.url);
+	await expectLive(page, 'initial');
+	await page.evaluate(() => {
+		const policy = document.createElement('meta');
+		policy.httpEquiv = 'Content-Security-Policy';
+		policy.content = 'connect-src ' + location.origin.replace(/^http/, 'ws');
+		document.head.append(policy);
+		window.__blockedChecks = 0;
+		document.addEventListener('securitypolicyviolation', event => {
+			if (event.blockedURI === location.origin + '/healthz') window.__blockedChecks++;
+		});
+	});
+	proxy.refuseUpgrades();
+	await expect.poll(() => page.evaluate(() => window.__blockedChecks)).toBeGreaterThan(0);
+	// The browser refused the HTTP request. A later socket retry must
+	// still reach the listener without waiting for the probe deadline.
+	await expect.poll(() => proxy.refused, { timeout: 5000 }).toBeGreaterThanOrEqual(2);
+	proxy.restore();
+	await expectLive(page, 'socket-only', 5000);
+	expect(await page.evaluate(() => window.__blockedChecks)).toBe(1);
+	expect(proxy.probes).toHaveLength(0);
+});
+
 test('repeated slow probes do not queue a Firefox socket after every deadline', async ({ page, browserName }) => {
 	test.skip(browserName !== 'firefox', 'Only Firefox probes a failed handshake');
 	await page.addInitScript(() => {

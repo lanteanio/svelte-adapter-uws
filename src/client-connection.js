@@ -1203,6 +1203,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	let backoffAttempt = 0;
 	let probeUntil = 0;
 	let stalledProbe = false;
+	let probeAllowed;
 	let intentionallyClosed = false;
 	// Set when the server permanently rejects us (terminal close code) or when
 	// retries are exhausted. Distinct from intentionallyClosed (user-initiated).
@@ -1551,11 +1552,21 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		// failed handshakes. Use HTTP to notice recovery between attempts.
 		// Keep a direct attempt for the last retry and for WS-only policies.
 		try {
-			if (probeUntil && monotonicNow() < probeUntil && attempt < maxReconnectAttempts &&
+			if (probeUntil && probeAllowed !== false && monotonicNow() < probeUntil && attempt < maxReconnectAttempts &&
 				!openTransport && !authPreflight && !urlResolver &&
 				/Firefox\//.test(navigator.userAgent) &&
 				typeof AbortController === 'function' &&
 				new URL(targetUrl).origin === window.location.origin.replace(/^http/, 'ws')) {
+				// A refused connection and a blocked request both reject fetch.
+				// Firefox can report the block after the promise has settled.
+				if (probeAllowed === undefined) {
+					listen(document, 'securitypolicyviolation', event => {
+						const violation = /** @type {SecurityPolicyViolationEvent} */ (event);
+						if (violation.disposition === 'enforce' && violation.effectiveDirective === 'connect-src' &&
+							violation.blockedURI === location.origin + '/healthz') probeAllowed = false;
+					});
+					probeAllowed = true;
+				}
 				return probe(targetUrl, generation);
 			}
 		} catch {
