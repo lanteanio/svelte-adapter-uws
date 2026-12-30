@@ -654,6 +654,12 @@ The result of `select` must have a JSON form. A join whose data holds a BigInt, 
 
 Presence options follow the [option rules](#option-rules): `binary` must be a boolean, `transient` and `clientUpdateFields` must be arrays of strings, `select` must be a function when given, and `heartbeat`, `topicThrottle` and `grace` stop at the 2147483647 ms timer ceiling.
 
+#### Which request publishes a diff?
+
+For automatic delivery, a presence tracker uses one timer to publish pending changes across its topics. The first change to start that timer supplies the platform and async context for the entire flush. A leave after a reconnect grace period starts in the context of the close. If another member's join has already started the timer, the leave goes out with that join in the join's context, even for a different topic. Use the keys in `joins` and `leaves` to identify the members who changed. The request trace identifies the flush.
+
+Calling `flushDiffs()` yourself publishes pending changes in the caller's context through the tracker's first platform.
+
 #### Repeated joins
 
 Every join sends the whole roster to the client and tells every member, so `snapshotRateLimit` also paces the joins of `presence.hooks.subscribe`. They have a budget of their own with the same settings, and its burst is at least `maxTopicsPerConnection` (100), so a page or a reconnect joins all its topics at once. A client that leaves a topic and joins it again within 250 ms joins when that time is over: its subscription works at once, but the roster arrives and other members see it up to 250 ms later. Fields that `presenceUpdate` or `presence.update` sets in that time appear with the join, as many as one update may hold (`maxFieldsBytes`). When it leaves before that, nobody hears of the second join. A direct `presence.join()` is not paced, so a `subscribe` hook of your own should refuse the topics it does not know and then call `presence.hooks.subscribe(ws, topic, ctx)`.

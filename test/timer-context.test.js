@@ -83,30 +83,41 @@ it.each(Object.entries(DELAYS))('%s ends in the context it was started in', asyn
 	await vi.waitFor(() => expect(seen).toEqual({ 1: 1, 2: 2, 3: 'nobody', 4: 4 }), { timeout: 5000 });
 });
 
-it('the leave of a held presence member goes out in the context its connection closed in', async () => {
-	const presence = createPresence({ key: 'id', grace: 60, heartbeat: 0, topicThrottle: 0 });
-	let seen, gone;
-	const from = (id) => as(id, () => {
-		const platform = publisher((_topic, _event, data) => {
-			const leaves = Object.keys(data.leaves ?? {}).length;
-			if (leaves > 0) seen[id] = whose();
-			gone += leaves;
-		});
-		const peer = peerOf('u' + id);
-		presence.join(peer, 'room' + id, platform);
-		presence.hooks.close(peer, { platform, code: 1006, leave: false });
+it.each([false, true])('publishes both presence leaves in the context that armed their flush (shared: %s)', async (shared) => {
+	// With a shared flush the first grace deadline falls inside the second
+	// join's throttle window. Schedule both timers in one turn, in due order.
+	const presence = createPresence({ key: 'id', grace: 40, heartbeat: 0, topicThrottle: shared ? 80 : 0 });
+	const seen = [];
+	const observe = (id) => publisher((topic, event, data) => {
+		if (event === 'diff') seen.push([
+			topic, Object.keys(data.joins), Object.keys(data.leaves), id,
+			store.getStore()?.user, activeTraceContext()?.traceparent
+		]);
 	});
-	// Leaves of one moment share a flush through the platform of the first. That is
-	// why the second one starts later, and why a stalled machine needs another turn.
-	do {
-		seen = {};
-		gone = 0;
-		from(1);
-		await sleep(30);
-		from(2);
-		await vi.waitFor(() => expect(gone).toBe(2), { timeout: 5000 });
-	} while (!(2 in seen));
-	expect(seen).toEqual({ 1: 1, 2: 2 });
+	function join(id) {
+		const peer = peerOf('u' + id);
+		as(id, () => presence.join(peer, 'room' + id, observe(id)));
+		// Give closing the connection its own request and trace, distinct from joining.
+		const close = id + 2;
+		return () => as(close, () => presence.hooks.close(peer, { platform: observe(close), code: 1006, leave: false }));
+	}
+	const waitForDiffs = (count) => vi.waitFor(() => expect(seen).toHaveLength(count), { timeout: 3000 });
+	const closeFirst = join(1);
+	await waitForDiffs(1);
+	closeFirst();
+	if (!shared) await waitForDiffs(2);
+	const closeSecond = join(2);
+	await waitForDiffs(3);
+	closeSecond();
+	await waitForDiffs(4);
+	const owner = shared ? 2 : 3;
+	const firstLeave = ['__presence:room1', [], ['u1'], owner, owner, traceparent(owner)];
+	const secondJoin = ['__presence:room2', ['u2'], [], 2, 2, traceparent(2)];
+	expect(seen).toEqual([
+		['__presence:room1', ['u1'], [], 1, 1, traceparent(1)],
+		...(shared ? [secondJoin, firstLeave] : [firstLeave, secondJoin]),
+		['__presence:room2', [], ['u2'], 4, 4, traceparent(4)]
+	]);
 });
 
 describe.each([
