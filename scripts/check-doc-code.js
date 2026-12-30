@@ -498,19 +498,23 @@ export function memberSurfaceProblems(block, rootDirectory = root) {
 		if (!binding || (!binding.namespace && UNIVERSAL_MEMBERS.has(member))) return;
 		binding.members.add(member);
 	};
+	const recordLiteral = (expression, key) => {
+		const literal = ts.skipOuterExpressions(key);
+		if (ts.isStringLiteralLike(literal)) record(expression, literal.text);
+	};
 	const visit = (node) => {
 		if (ts.isPropertyAccessExpression(node)) {
 			record(node.expression, node.name.text);
-		} else if (ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression)) {
-			record(node.expression, node.argumentExpression.text);
+		} else if (ts.isElementAccessExpression(node)) {
+			recordLiteral(node.expression, node.argumentExpression);
 		} else if (ts.isVariableDeclaration(node) && node.initializer && ts.isObjectBindingPattern(node.name)) {
 			for (const element of node.name.elements) {
 				if (element.dotDotDotToken) continue;
 				const property = element.propertyName || element.name;
 				if (ts.isIdentifier(property) || ts.isStringLiteralLike(property)) {
 					record(node.initializer, property.text);
-				} else if (ts.isComputedPropertyName(property) && ts.isStringLiteralLike(property.expression)) {
-					record(node.initializer, property.expression.text);
+				} else if (ts.isComputedPropertyName(property)) {
+					recordLiteral(node.initializer, property.expression);
 				}
 			}
 		}

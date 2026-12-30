@@ -206,6 +206,9 @@ describe('README code-block contract', () => {
 			' * ' + code, ' * ```', ' */'
 		].join('\n'), 'src/example.d.ts'));
 		expect(comment('client', 'client.connect();')).toEqual([]);
+		expect(comment('client', "client['connect' as const]();")).toEqual([]);
+		expect(comment('client', "const { [('connect')]: open } = client; open();")).toEqual([]);
+		expect(comment('client', "const unavailable = 'connect'; client[unavailable]();")).toEqual([]);
 		expect(comment('client', 'type Options = client.ConnectOptions;', 'type ')).toEqual([]);
 		expect(comment('client', 'client.connect();', 'type ')).toEqual([
 			'src/example.d.ts:2: svelte-adapter-uws/client namespace was imported only as a type'
@@ -220,6 +223,9 @@ describe('README code-block contract', () => {
 			['client', 'client[`unavailable`]();', 'unavailable'],
 			['client', "const { ['unavailable']: call } = client;", 'unavailable'],
 			['client', "client['unavailable']();", 'unavailable'],
+			['client', "client[('unavailable')]();", 'unavailable'],
+			['client', "client['unavailable' as const]();", 'unavailable'],
+			['client', "const { [('unavailable' as const)]: call } = client;", 'unavailable'],
 			['client', "const { 'unavailable': missing } = client;", 'unavailable'],
 			['client', 'client.ConnectOptions();', 'ConnectOptions'],
 			['client/core', 'client.connect();', 'connect']
