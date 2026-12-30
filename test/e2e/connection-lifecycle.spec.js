@@ -44,7 +44,10 @@ async function startProxy(targetPort) {
 			if (head.startsWith('HEAD ')) {
 				probes.push(head);
 				// Leave the second probe unanswered to exercise its deadline.
-				if (stall || probes.length === 2) return;
+				if (stall || probes.length === 2) {
+					pair.pendingProbe = stall;
+					return;
+				}
 				client.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
 				return;
 			}
@@ -100,7 +103,14 @@ async function startProxy(targetPort) {
 				if (!pair.isWs) { pair.client.destroy(); pair.upstream?.destroy(); }
 			}
 		},
-		restore() { reachable = true; rejectUpgrade = false; stall = false; },
+		restore() {
+			reachable = true;
+			rejectUpgrade = stall = false;
+			// Late answers from expired requests must not open another socket.
+			for (const { client, pendingProbe } of pairs) {
+				if (pendingProbe) client.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
+			}
+		},
 		async close() {
 			this.cut();
 			await new Promise((resolve) => server.close(resolve));
@@ -209,7 +219,33 @@ test('repeated slow probes do not queue a Firefox socket after every deadline', 
 	expect(proxy.refused).toBe(2);
 	proxy.restore();
 	await expectLive(page, 'after-slow-probes', 5000);
+	expect(proxy.sockets).toHaveLength(2);
 });
+
+for (const last of [false, true]) {
+	test(last ? 'Firefox dials directly on the last allowed retry' : 'Firefox dials directly after the probe window expires', async ({ page, browserName }) => {
+		test.skip(browserName !== 'firefox', 'Only Firefox probes a failed handshake');
+		// With the full 25% jitter, even the earliest 40 s retry starts at 30 s.
+		// Use a real deadline so both the browser and the client advance together.
+		if (!last) test.setTimeout(65000);
+		await page.addInitScript(last => {
+			window.__retryOptions = last
+				? { reconnectInterval: 1000, maxReconnectAttempts: 1 }
+				: { reconnectInterval: 40000 };
+		}, last);
+		// A browser can reuse the navigation's connection without opening a new
+		// one at the proxy, so inspect its requests as well.
+		const probes = [];
+		page.on('request', request => { if (request.method() === 'HEAD') probes.push(request.url()); });
+		proxy.refuseUpgrades();
+		await page.goto(proxy.url);
+		await expect.poll(() => proxy.refused).toBe(1);
+		proxy.restore();
+		await expectLive(page, 'direct-retry', last ? 5000 : 55000);
+		expect(probes).toEqual([]);
+		expect(proxy.probes).toHaveLength(0);
+	});
+}
 
 test('a different socket origin retries directly after a handshake failure', async ({ page, baseURL }) => {
 	await page.addInitScript(url => {

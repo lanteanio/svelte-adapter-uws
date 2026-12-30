@@ -1551,7 +1551,8 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		// failed handshakes. Use HTTP to notice recovery between attempts.
 		// Keep a direct attempt for the last retry and for WS-only policies.
 		try {
-			if (probeUntil && !openTransport && !authPreflight && !urlResolver && attempt < maxReconnectAttempts &&
+			if (probeUntil && monotonicNow() < probeUntil && attempt < maxReconnectAttempts &&
+				!openTransport && !authPreflight && !urlResolver &&
 				/Firefox\//.test(navigator.userAgent) &&
 				typeof AbortController === 'function' &&
 				new URL(targetUrl).origin === window.location.origin.replace(/^http/, 'ws')) {
