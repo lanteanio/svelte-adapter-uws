@@ -1483,8 +1483,15 @@ function readDeltaHead(r, dict, stagedFields) {
 		return names;
 	};
 	const numFields = fields(false);
-	const litPairs = fields(true);
-	const remFields = fields(false);
+	// A numeric-only change has two consecutive zero counts.
+	let litPairs, remFields;
+	if (r._buf[r.pos] === 0 && r._buf[r.pos + 1] === 0) {
+		r.pos += 2;
+		litPairs = remFields = [];
+	} else {
+		litPairs = fields(true);
+		remFields = fields(false);
+	}
 	return { numFields, litPairs, remFields, stagedFields };
 }
 
