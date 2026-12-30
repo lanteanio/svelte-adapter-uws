@@ -562,6 +562,11 @@ For a security report, follow the [private reporting instructions](./SECURITY.md
 
 ## House conventions
 
+**Merge messages.** Describe the changes brought together in a merge. Before
+publishing, read the full messages with `git log --merges --format=full origin/dev..HEAD`.
+Remove local branch names and generated conflict lists when composing the
+message. A later merge keeps the original messages in history.
+
 **Formatting.** Tabs. Match the surrounding file - its comment density, its
 naming idiom, its bracket style. There is no repo formatter and there will not
 be one: the tree is hand-laid and a whole-tree reflow would destroy `git blame`

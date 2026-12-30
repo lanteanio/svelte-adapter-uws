@@ -331,6 +331,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - A local benchmark compares memory during repeated map writes in a plain Yjs document and an offline client channel.
+- The [contributor guide](./CONTRIBUTING.md#house-conventions) explains how
+  to check merge messages for local branch names and conflict lists.
 - Maintainers can run the nightly browser and proxy checks against `dev`
   while the default branch still carries 0.5. [Contributing](./CONTRIBUTING.md)
   explains how to enable and remove the temporary workflow.
