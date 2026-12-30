@@ -1758,7 +1758,7 @@ function readKnownBatch(r, dict, count) {
 		if (order?.ref === ref) {
 			key = order.key;
 			// A repeated row from the last complete group already has
-			// its field list and streams. A changed head clears the row.
+			// its field list and streams, even after a numeric change.
 			if (sub === OP_STATE_DELTA_SAME) {
 				if (order.seen === seen) return;
 				order.seen = seen;
@@ -1871,6 +1871,7 @@ function readKnownBatch(r, dict, count) {
 			continue;
 		}
 		if (head) {
+			let reusable;
 			commitHead(dict, key, streams, head);
 			if (streams instanceof StagedMap) streams.commit();
 			else if (opened?.has(key) && streams.size) dict.slots.set(key, streams);
@@ -1878,8 +1879,10 @@ function readKnownBatch(r, dict, count) {
 				const { prior, fields, list } = rows[i];
 				prior.fields = fields;
 				prior.list = list;
+				// Only a complete numeric order can serve the next same-row delta.
+				if (fields.length && !head.litPairs.length && !head.remFields.length) reusable = prior;
 			}
-			rows[i] = undefined;
+			rows[i] = reusable;
 		}
 		dict.baseline.set(key, data);
 	}

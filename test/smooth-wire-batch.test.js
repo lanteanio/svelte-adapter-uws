@@ -221,6 +221,48 @@ describe('batched update frame (OP_UPDATE_BATCH)', () => {
 		expect(lookups).toBe(0);
 	});
 
+	it('rolls back a broken repeat immediately after the numeric order changes', () => {
+		let stamp = 1000;
+		const encoder = new SmoothEncodeDict(() => stamp += 16);
+		const dict = new SmoothDecodeDict();
+		const frame = (n, hp) => {
+			const updates = ['a', 'b'].map(key => ({ key, data: { x: n, y: n * 2, hp } }));
+			return encodeSmooth('update-batch', { updates }, encoder);
+		};
+		for (let n = 1; n <= 3; n++) expect(decodeSmooth(frame(n, 100), dict)).not.toBeNull();
+		const changed = frame(4, 99);
+		expect(changed[3]).toBe(OP_STATE_DELTA);
+		expect(decodeSmooth(changed, dict).t).toBe(1064);
+		const slot = dict.slots.get('a').get('hp');
+		const before = { ...slot };
+		const repeat = frame(5, 98);
+		expect(repeat[3]).toBe(OP_STATE_DELTA_SAME);
+		for (const bad of [repeat.subarray(0, -1), Uint8Array.of(...repeat, 0)]) {
+			expect(decodeSmooth(bad, dict)).toBeNull();
+			expect(dict.lastT).toBe(1064);
+			expect(dict.slots.get('a').get('hp')).toBe(slot);
+			expect(slot).toEqual(before);
+			expect(dict.baseline.get('b')).toEqual({ x: 4, y: 8, hp: 99 });
+		}
+		const next = decodeSmooth(repeat, dict);
+		expect(next.t).toBe(1080);
+		expect(next.data.updates).toEqual(['a', 'b'].map(key => ({ key, data: { x: 5, y: 10, hp: 98 } })));
+	});
+
+	it('rejects a repeat after a valid group clears its numeric order', () => {
+		const encoder = new SmoothEncodeDict(fixedTime(1000));
+		const dict = new SmoothDecodeDict();
+		const updates = ['a', 'b'].map(key => ({ key, data: { x: 1, y: 2, hp: 100 } }));
+		expect(decodeSmooth(encodeSmooth('update-batch', { updates }, encoder), dict).data.updates).toEqual(updates);
+		// At the next tick both heads have zero numbers, literals and removals.
+		const empty = Uint8Array.of(OP_UPDATE_BATCH, 16, 2, OP_STATE_DELTA, 2, 0, 0, 0, OP_STATE_DELTA, 3, 0, 0, 0);
+		expect(decodeSmooth(empty, dict).data.updates).toEqual(updates);
+		expect(dict.lastNum.get('a')).toEqual([]);
+		const repeat = Uint8Array.of(OP_UPDATE_BATCH, 16, 2, OP_STATE_DELTA_SAME, 2, OP_STATE_DELTA_SAME, 3);
+		expect(decodeSmooth(repeat, dict)).toBeNull();
+		expect(dict.lastT).toBe(1016);
+	});
+
 	it.each([false, true])('reuses live streams and releases rejected ones (known field name = %s)', (known) => {
 		const codec = new URL('../src/plugins/smooth/codec.js', import.meta.url).href;
 		const script = `
