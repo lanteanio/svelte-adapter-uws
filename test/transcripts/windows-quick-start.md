@@ -14,15 +14,6 @@ npx sv create my-app --template minimal --types ts --no-add-ons --no-install
 cd my-app
 npm install ../svelte-adapter-uws-0.6.0-next.99.tgz
 npm install -D ws
-npm exec -- svelte-adapter-uws-preflight
-```
-
-```text
-preflight: svelte-adapter-uws@0.6.0-next.99 | Node v24.13.1 | ABI 137 | win32/x64
-  OK   node  v24.13.1 (requires >=22.0.0)
-  OK   platform  win32/x64
-  OK   uWebSockets.js  20.72.0
-preflight OK - Node, platform/libc, and the native addon are ready.
 ```
 
 The three code blocks went into `vite.config.ts`, `src/hooks.ws.js` and
