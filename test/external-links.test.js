@@ -39,14 +39,15 @@ function workflowFailures(source) {
 		failures.push('external-links job boundary drifted');
 	}
 	const steps = job?.steps || [];
-	if (steps.length !== 3 || steps[0]?.uses !== CHECKOUT_ACTION || steps[1]?.uses !== SETUP_NODE_ACTION) {
+	if (steps.length !== 4 || steps[0]?.uses !== CHECKOUT_ACTION || steps[1]?.uses !== SETUP_NODE_ACTION) {
 		failures.push('workflow action steps are not the exact pinned actions');
 	}
 	if (steps.some((step) => step.uses && !/@[0-9a-f]{40}$/i.test(step.uses))) {
 		failures.push('workflow contains a mutable action reference');
 	}
 	if (steps[1]?.with?.['node-version-file'] !== '.nvmrc') failures.push('Node version source drifted');
-	if (steps[2]?.name !== 'Crawl external documentation targets' || steps[2]?.run !== CRAWL_COMMAND) {
+	if (steps[2]?.run !== 'npm ci') failures.push('the crawler runs without its packages');
+	if (steps[3]?.name !== 'Crawl external documentation targets' || steps[3]?.run !== CRAWL_COMMAND) {
 		failures.push('crawler command drifted');
 	}
 	return failures;

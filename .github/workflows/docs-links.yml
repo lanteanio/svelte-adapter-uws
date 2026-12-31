@@ -22,5 +22,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version-file: '.nvmrc'
+      # The crawler reads the documents with the Markdown parser of this package.
+      - run: npm ci
       - name: Crawl external documentation targets
         run: node scripts/check-external-links.js --concurrency=4 --timeout-ms=15000 --max-redirects=6
