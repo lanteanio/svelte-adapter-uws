@@ -51,9 +51,9 @@ function plainForm(value, key, depth, room) {
 	if (Array.isArray(value)) {
 		takeRoom(room, value.length);
 		/** @type {any} */
-		const list = Array.from(value, (item, i) => plainForm(item, String(i), depth + 1, room));
+		const list = Array.from({ length: value.length }, (_, i) => plainForm(value[i], String(i), depth + 1, room));
 		// An application can give every array a toJSON(). This one was asked above.
-		if (typeof list.toJSON === 'function') list.toJSON = undefined;
+		if (typeof list.toJSON === 'function') Object.defineProperty(list, 'toJSON', { value: undefined });
 		return list;
 	}
 	const out = Object.create(null);

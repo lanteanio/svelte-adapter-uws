@@ -121,7 +121,7 @@ describe('smooth.command:2 constants and backward compatibility', () => {
 			[Array.prototype, function () { return this.slice(); }, { list: [1, [2]] }, { list: [1, [2]] }]
 		]) {
 			const saved = Object.getOwnPropertyDescriptor(proto, 'toJSON');
-			Object.defineProperty(proto, 'toJSON', { configurable: true, writable: true, value: toJSON });
+			Object.defineProperty(proto, 'toJSON', { configurable: true, value: toJSON });
 			let got;
 			try { got = sent(value); } finally {
 				if (saved) Object.defineProperty(proto, 'toJSON', saved);
@@ -129,6 +129,9 @@ describe('smooth.command:2 constants and backward compatibility', () => {
 			}
 			expect(got).toEqual(expected);
 		}
+		class Backwards extends Array { *[Symbol.iterator]() { for (let i = this.length; i-- > 0;) yield this[i]; } }
+		expect(sent({ at, list: Backwards.of(1, 2, 3) })).toEqual({ at: at.toJSON(), list: [1, 2, 3] });
+		expect(sent({ again: { toJSON: () => ({ id: 1, toJSON() {} }) } })).toEqual({ again: { id: 1 } });
 		expect(() => encodeSmoothActionV2({ data: { toJSON() { throw new TypeError('no'); } } })).toThrow(TypeError);
 	});
 
