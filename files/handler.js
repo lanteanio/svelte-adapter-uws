@@ -2899,7 +2899,7 @@ if (WS_ENABLED) {
 	// stored in userData. userData is accessible to every server-side
 	// handler via ws.getUserData() and ships out via platform.publish
 	// fanout when callers stuff it into a publish payload, so storing
-	// raw credentials or PII there is a footgun.
+	// raw credentials or PII there is a trap.
 	const SENSITIVE_KEY_PATTERNS = [
 		'token', 'secret', 'password', 'key', 'session', 'credential',
 		'email', 'phone', 'ssn', 'dob', 'iban', 'creditcard', 'cc', 'pin'

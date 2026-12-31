@@ -694,7 +694,7 @@ export const WS_PLATFORM = Symbol.for('adapter-uws.ws.platform');
 export const WS_CAPS = Symbol.for('adapter-uws.ws.caps');
 
 // - Bounded-by-default capacity caps ---------------------------------------
-// Single source of truth for the per-connection and module-level Map / Set
+// Only source for the per-connection and module-level Map / Set
 // caps that handler.js, vite.js, and testing.js all enforce. The numbers
 // are deliberately generous - far above any healthy single-connection use,
 // even at uWS's million-connection scale - so they catch obvious bugs

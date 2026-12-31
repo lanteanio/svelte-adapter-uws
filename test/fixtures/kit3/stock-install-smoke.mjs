@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -11,7 +11,7 @@ const fixture = fileURLToPath(new URL(kit2 ? '../kit2-vite8/' : '.', import.meta
 const adapter = path.resolve(fixture, '../../..');
 const npmCli = process.env.npm_execpath;
 assert.ok(npmCli, 'Run this test with npm run smoke:stock');
-const consumerRoot = path.resolve(process.env.UWS_TEST_CONSUMER_ROOT || path.join(homedir(), 'Git', '__harness', 'svelte-adapter-uws-stock'));
+const consumerRoot = path.resolve(process.env.UWS_TEST_CONSUMER_ROOT || path.join(tmpdir(), 'svelte-adapter-uws-stock'));
 mkdirSync(consumerRoot, { recursive: true });
 const temporary = mkdtempSync(path.join(consumerRoot, kit2 ? 'kit2-stock-' : 'kit3-stock-'));
 const consumer = path.join(temporary, 'consumer');
