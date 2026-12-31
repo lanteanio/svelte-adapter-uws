@@ -1814,7 +1814,7 @@ The visitor and `frame.local` get the drawn values in one reused `glide` object 
 
 #### Binary state and spatial cells
 
-Use the same 0.6 prerelease in the server and client. Smooth and CellSnap
+Use the same version in the server and client. Smooth and CellSnap
 use their existing schema 1 capabilities. Update all workers and browser
 assets together when moving from an earlier prerelease.
 

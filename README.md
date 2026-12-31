@@ -25,7 +25,7 @@ npm install svelte-adapter-uws@next
 npm install -D ws
 ```
 
-When you see `preflight OK`, replace `vite.config.ts` with the following.
+Replace `vite.config.ts` with the following.
 
 ```ts
 import { sveltekit } from '@sveltejs/kit/vite';
@@ -78,7 +78,7 @@ before sending private data.
 
 ## Replace adapter-node
 
-Install the adapter in your app and check that its native addon loads.
+Install the adapter in your app.
 
 ```bash
 npm install svelte-adapter-uws@next

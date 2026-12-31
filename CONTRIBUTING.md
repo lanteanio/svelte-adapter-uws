@@ -385,8 +385,8 @@ The nine jobs in the test workflow cover these checks:
   published peer range, which every other lane resolves past - and runs the
   suites that load the browser client. It then installs the locked Svelte 4
   application under `test/fixtures/svelte4` with `npm ci --install-links` and
-  runs its preflight, `check`, `build` and `smoke`, so a break in the oldest
-  supported profile or in the published bin surfaces here. Last it installs
+  runs its `check`, `build` and `smoke`, so a break in the oldest
+  supported profile surfaces here. Last it installs
   the lowest SvelteKit, Svelte, Vite, Svelte plugin and `ws` the published
   ranges admit together over that application and builds and smokes it again.
 

@@ -40,15 +40,12 @@ scp -r build package.json package-lock.json root@example.com:/srv/app/
 If the server lets nobody log in as `root`, copy the files to your own folder there and move
 them to `/srv/app` with `sudo mv`.
 
-The build needs its packages next to it. Install them on the server and check that the
-adapter runs there:
+The build needs its packages next to it. Install them on the server:
 
 ```bash
 cd /srv/app
 npm ci --omit=dev
 ```
-
-Go on when it prints `preflight OK`.
 
 ## systemd
 

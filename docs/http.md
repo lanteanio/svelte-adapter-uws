@@ -413,9 +413,8 @@ npm explain uWebSockets.js
 curl -sS -D - http://127.0.0.1:3000/healthz
 ```
 
-With npm, `npm explain` must show your `file:` path. Preflight checks that an
-addon loads, not which one. The `curl` output must not contain a `uWebSockets`
-header.
+With npm, `npm explain` must show your `file:` path. The `curl` output must not
+contain a `uWebSockets` header.
 
 For the WebSocket, save this as `check-upgrade.mjs`. It prints the header of the
 `101` response, then sends a ping and waits for the same payload in the pong:

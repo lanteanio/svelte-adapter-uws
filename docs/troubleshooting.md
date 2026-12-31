@@ -144,8 +144,7 @@ ORIGIN=http://localhost:3000 node build
 Check that GitHub is reachable and optional dependencies are enabled.
 Reinstall the upstream release with your [package manager](./native-security.md#package-managers).
 Build and startup errors include the Node version, ABI, OS, CPU and original
-native loader cause. If the build succeeded on a different host, run the
-preflight command on the deployment host to check its binary and libc.
+native loader cause.
 
 **On Windows:** The published native binary supports x64, not arm64. Changing
 compiler tooling cannot add a missing prebuilt target.

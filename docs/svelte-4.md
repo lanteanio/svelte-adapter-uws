@@ -12,8 +12,6 @@ uses SvelteKit 2 and its own lockfile.
 | Locked Svelte 4 | `4.2.20` | `2.70.4` | `3.1.2` | `5.4.21` | `4.7.7` | `22.23.4` |
 
 Run the type/store, build, HTTP, and WebSocket checks in a clean clone of this repository.
-The preflight runs before the first check so an unmet Node, platform or native
-prerequisite stops here rather than inside a later build:
 
 ```bash
 cd test/fixtures/svelte4

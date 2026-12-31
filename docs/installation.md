@@ -66,14 +66,6 @@ For WebSocket development, install `ws` too.
 npm install -D ws
 ```
 
-The 0.6 prerelease includes a preflight command. Stable `0.5.12` does not.
-Run it before building or deploying to check the running Node version, OS,
-CPU, Linux libc and an actual load of the selected native addon. If a
-prerequisite fails, the command exits non-zero and explains how to fix it.
-
-Continue only after the command prints `preflight OK`. A `WARN` line above it names a
-uWebSockets.js version that loads but is older than the adapter supports.
-
 ## Version compatibility
 
 The adapter runtime requires Node `>=22.0.0` and a matching native binary.
@@ -96,7 +88,7 @@ npm install --save-exact svelte-adapter-uws@next svelte-adapter-uws-extensions@n
 ```
 
 Follow the [application upgrade guide](./migrations/ecosystem-0.5-to-0.6.md)
-for native dependency cleanup, preflight and rollback.
+for native dependency cleanup and rollback.
 
 The 0.6 adapter fetches uWebSockets.js **v20.72.0** from the upstream GitHub
 release archive. It supports the 20.x API from v20.69.0 on platforms with a
