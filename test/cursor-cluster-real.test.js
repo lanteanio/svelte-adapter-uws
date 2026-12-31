@@ -101,7 +101,7 @@ beforeAll(() => { if (hasUWS) expect(buildFixtureOnce('cursorcluster')).toBe(tru
 	const roomFor = (tracker) => `${tracker}-${workers}-${rooms++}`;
 
 	async function fillPausedViewer(far, witness) {
-		far.socket.pause();
+		far.socket._socket.pause();
 		// The kernel can take a whole fill after the send returns. Give it
 		// several turns to drain while the viewer is already paused.
 		for (let i = 0; i < 20; i++) {
@@ -198,7 +198,7 @@ beforeAll(() => { if (hasUWS) expect(buildFixtureOnce('cursorcluster')).toBe(tru
 			await expect.poll(() => witness.at.get(mover.key)).toBe(x);
 		}
 		expect((await witness.ask('stats')).bpSkips).toBe(bpSkips + 2);
-		far.socket.resume();
+		far.socket._socket.resume();
 		await expect.poll(() => far.at.get(mover.key), { timeout: 5000 }).toBe(3);
 		expect(far.frames).toEqual([[1], [3]]);
 		// Waiting for the witness between moves also separates the local flushes.
@@ -217,7 +217,7 @@ beforeAll(() => { if (hasUWS) expect(buildFixtureOnce('cursorcluster')).toBe(tru
 			mover.move(x);
 			await expect.poll(() => witness.at.get(mover.key)).toBe(x);
 		}
-		far.socket.resume();
+		far.socket._socket.resume();
 		for (const { key } of movers) await expect.poll(() => far.at.get(key), { timeout: 5000 }).toBe(3);
 		expect((await witness.ask('stats')).bpSkips).toBeGreaterThan(0);
 	}, 30_000);
@@ -234,7 +234,7 @@ beforeAll(() => { if (hasUWS) expect(buildFixtureOnce('cursorcluster')).toBe(tru
 			const slow = lookers.filter(() => any(3) === 0);
 			for (const person of slow) {
 				person.send({ type: 'fill' });
-				person.socket.pause();
+				person.socket._socket.pause();
 			}
 			for (let step = 0; step < 30; step++) {
 				const mover = movers[any(movers.length)];
@@ -245,7 +245,7 @@ beforeAll(() => { if (hasUWS) expect(buildFixtureOnce('cursorcluster')).toBe(tru
 				if (looker.rect !== null && any(3) === 0 && !slow.includes(looker)) looker.look(looker.rect + any(1500) - 750);
 				if (any(3) === 0) await new Promise((resolve) => setTimeout(resolve, any(30)));
 			}
-			for (const person of slow) person.socket.resume();
+			for (const person of slow) person.socket._socket.resume();
 			for (const person of people) {
 				const inSight = (x) => person.rect === null || (x >= person.rect && x <= person.rect + 1000);
 				const rows = (map) => [...map].filter(([, x]) => inSight(x)).map(([key, x]) => key + ' ' + x).sort();

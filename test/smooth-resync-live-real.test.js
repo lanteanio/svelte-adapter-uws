@@ -104,7 +104,7 @@ describe('smooth roster ordering on a live socket', () => {
 		connection = client.connect({ url, maxReconnectAttempts: 0 });
 		await client.ready();
 		const roster = reader;
-		roster.pause();
+		roster._socket.pause();
 		const other = new globalThis.WebSocket(url + 'other');
 		try {
 			await once(other, 'open');
@@ -112,9 +112,9 @@ describe('smooth roster ordering on a live socket', () => {
 			const buffered = roster._socket.readableLength;
 			const size = sendFrame('update', 'bob', { x: 7, y: 0 });
 			await waitFor(() => reader._socket.readableLength >= buffered + size);
-			expect(other.isPaused).toBe(false);
+			expect(other._socket.isPaused()).toBe(false);
 		} finally {
-			roster.resume();
+			roster._socket.resume();
 			other.terminate();
 		}
 	});
@@ -160,7 +160,7 @@ describe('smooth roster ordering on a live socket', () => {
 		await waitFor(() => channel.self === 'me' && keys().length === 2);
 		expect(keys()).toEqual(['bob', 'departing']);
 
-		reader.pause();
+		reader._socket.pause();
 		if (mode === 'fresh') channel.resync();
 		else { visibility(true); visibility(false); }
 		await waitFor(() => requests.length === 2);
@@ -180,7 +180,7 @@ describe('smooth roster ordering on a live socket', () => {
 		] }, t: Date.now() });
 		buffered += sendFrame('remove', 'departing');
 		await waitFor(() => reader._socket.readableLength >= buffered);
-		reader.resume();
+		reader._socket.resume();
 		await waitFor(() => pending.size === 0 && decoded.filter((x) => x === 1).length === 2 && decoded.includes(123));
 		expect(decoded.filter((x) => x === 77)).toHaveLength(1);
 		expect(decoded.filter((x) => x === 88)).toHaveLength(1);
@@ -225,7 +225,7 @@ describe('smooth roster ordering on a live socket', () => {
 			{ key: 'bob', state: { x: 1, y: 0 } }
 		]);
 		await waitFor(() => channel.self === 'me' && keys().includes('bob'));
-		reader.pause();
+		reader._socket.pause();
 		if (mode === 'fresh') channel.resync();
 		else { visibility(true); visibility(false); }
 		await waitFor(() => requests.length === 2);
@@ -241,7 +241,7 @@ describe('smooth roster ordering on a live socket', () => {
 		buffered += sendFrame('update', 'new-me', { x: 7, y: 0 });
 		buffered += sendFrame('update', 'me', { x: 11, y: 0 });
 		await waitFor(() => reader._socket.readableLength >= buffered);
-		reader.resume();
+		reader._socket.resume();
 		await waitFor(() => channel.self === 'new-me' && pending.size === 0);
 		expect(keys()).toEqual(['bob', 'me']);
 		expect(channel.predicted).toEqual({ x: 7, y: 0 });

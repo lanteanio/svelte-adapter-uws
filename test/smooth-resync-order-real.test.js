@@ -206,7 +206,7 @@ describe('smooth roster ordering on a live socket', () => {
 					await waitFor(() => states().departing === 4);
 				}
 				const paused = scenario === 'cellPaused' || scenario === 'cellPrior' || scenario === 'cellOrder';
-				if (paused) reader.pause();
+				if (paused) reader._socket.pause();
 				const overlap = scenario.startsWith('emptyOverlap');
 				if (overlap) {
 					visibility(true); visibility(false);
@@ -344,7 +344,7 @@ describe('smooth roster ordering on a live socket', () => {
 						t: Date.now(), entries: [...peers.map((key) => ({ key, remove: true })), { key: 'witness', data: { x: 77, y: 0 } }]
 					} });
 					await waitFor(() => reader._socket.readableLength >= buffered);
-					reader.resume();
+					reader._socket.resume();
 					await waitFor(() => decoded.includes(88) && decoded.includes(77));
 					// Only a valid placement after the roster can defeat a removal from another cell.
 					expect(states()).toEqual({ late: 7, moved: 10, witness: 77 });
@@ -360,7 +360,7 @@ describe('smooth roster ordering on a live socket', () => {
 					} });
 					if (paused) {
 						await waitFor(() => reader._socket.readableLength >= buffered);
-						reader.resume();
+						reader._socket.resume();
 					}
 					await waitFor(() => pending.size === 0 && decoded.includes(88) && decoded.includes(77));
 					await pause(50);
