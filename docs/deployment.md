@@ -46,7 +46,6 @@ adapter runs there:
 ```bash
 cd /srv/app
 npm ci --omit=dev
-npm exec -- svelte-adapter-uws-preflight
 ```
 
 Go on when it prints `preflight OK`.

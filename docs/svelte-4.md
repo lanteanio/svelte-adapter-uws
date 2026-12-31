@@ -18,7 +18,6 @@ prerequisite stops here rather than inside a later build:
 ```bash
 cd test/fixtures/svelte4
 npm ci --install-links
-npm exec -- svelte-adapter-uws-preflight
 npm run check
 npm run build
 npm run smoke

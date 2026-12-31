@@ -10,7 +10,6 @@ describe('uwsLoadErrorMessage', () => {
 		expect(spec).toMatch(/^https:\/\/github\.com\/uNetworking\/uWebSockets\.js\/archive\/refs\/tags\/v\d+\.\d+\.\d+\.tar\.gz$/);
 		expect(uwsInstallSpec(pkg)).toBe(spec);
 		expect(message).toContain('npm install ' + spec);
-		expect(message).toContain('svelte-adapter-uws-preflight');
 		expect(message).toContain('svelte-adapter-ws');
 	});
 
@@ -57,7 +56,6 @@ describe('uwsLoadErrorMessage', () => {
 		const message = uwsLoadErrorMessage(readAdapterPackageJson(), new Error(text));
 		expect(message.split('\n')[1]).toContain(action);
 		expect(message).not.toContain('npm install');
-		expect(message).toContain('svelte-adapter-uws-preflight');
 		expect(message).toContain(text);
 	});
 

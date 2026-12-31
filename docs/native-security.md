@@ -42,10 +42,6 @@ A direct uWebSockets.js dependency at the installation root takes precedence
 over a nested adapter default. For a hoisted workspace, set the override
 at the workspace root so all applications use the same release.
 
-Use `npm exec -- svelte-adapter-uws-preflight`, `pnpm exec svelte-adapter-uws-preflight`,
-`yarn svelte-adapter-uws-preflight` or `bunx svelte-adapter-uws-preflight` to
-check the installed binary on the deployment host.
-
 ## Request body budgets
 
 The adapter bodyLimits option bounds the bytes a request body may deliver, including

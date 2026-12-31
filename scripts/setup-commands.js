@@ -3,8 +3,7 @@ import MarkdownIt from 'markdown-it';
 // The setup examples are one command per line, with optional shell comments.
 export function setupCommand(line) {
 	return line.trim().replace(/(^|[ \t]+)#.*$/, '').replace(/[ \t]+/g, ' ')
-		.replace(/^npm run-script /, 'npm run ')
-		.replace(/^npm exec svelte-adapter-uws-preflight$/, 'npm exec -- svelte-adapter-uws-preflight');
+		.replace(/^npm run-script /, 'npm run ');
 }
 
 export function shellExamples(markdown) {

@@ -15,10 +15,8 @@ function readJson(path) {
 	return JSON.parse(readFileSync(path, 'utf8'));
 }
 
-// Check the native prerequisites before the first SvelteKit command.
 const setupSequence = [
 	'npm ci --install-links',
-	'npm exec -- svelte-adapter-uws-preflight',
 	'npm run check',
 	'npm run build',
 	'npm run smoke'
@@ -46,9 +44,8 @@ function normalizeManifestField(value) {
 	return normalized;
 }
 
-// Presence alone is not the contract - a preflight that runs after the build
-// has already missed the boundary it exists to enforce. Position is checked by
-// first occurrence, so a repeated step is rejected rather than measured.
+// The order counts as well as the presence. Position is checked by first
+// occurrence, so a repeated step is rejected rather than measured.
 function sequenceErrors(commands, label) {
 	const errors = [];
 	let previousAt = -1;

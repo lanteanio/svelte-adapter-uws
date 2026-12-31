@@ -203,8 +203,6 @@ and has no config:
   claiming to be runnable is executed against the packed tarball.
 - **check-operations-pack** - the versioned operations corpus is complete and
   its local links resolve.
-- **check-capacity-kit** - the capacity kit's phases and launch gates are
-  present and internally consistent.
 - **generate-privacy-integration --check** - the processing manifest is valid
   and each activity appears in the guide and the deployment worksheet.
 - **check-diagnostic-attribution** - every diagnostic is attributed to a

@@ -85,12 +85,10 @@ export function uwsLoadErrorMessage(pkg, cause) {
 		: 'Check your chosen addon version or install the default in your application:\n') +
 		'  ' + uwsRecovery(pkg) + '\n\n' +
 		'If GitHub is unavailable, use svelte-adapter-ws. ' +
-		'The default Linux addon requires glibc >= 2.38. ';
+		'The default Linux addon requires glibc >= 2.38.';
 	return adapterErrorMessage(ADAPTER_ERROR_IDS.NATIVE_LOAD,
 		` Node ${process.version} (ABI ${process.versions.modules}) on ${process.platform} ${process.arch}.\n` +
-		(action ? action + '\n\n' : install) +
-		'Check the install with svelte-adapter-uws-preflight (npm exec, pnpm exec, yarn or bunx).' +
-		detail
+		(action ?? install) + detail
 	);
 }
 

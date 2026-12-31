@@ -12,7 +12,7 @@ Do not edit this version in place for local policy; overlay those values and
 retain this version so an incident record can name the exact procedure used.
 
 Before launch or a capacity-affecting topology change, produce and independently
-review a passing [capacity kit v1](../../capacity/v1/README.md) result for the
+review a passing load test for the
 exact release and deployment shape. Repository microbenchmarks and an idle
 health probe are not substitutes for peak, saturation, and recovery evidence.
 

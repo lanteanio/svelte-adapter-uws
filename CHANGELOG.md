@@ -834,7 +834,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The adapter now installs uWebSockets.js from GitHub (v20.72.0 by default).
   Applications can select their own compatible version. An entry for it that
   is left in your `package.json` counts, which next.98 and next.99 ignored:
-  remove it or use v20.69.0 or newer. The start and the preflight warn about an
+  remove it or use v20.69.0 or newer. The start warns about an
   older one, which can stall large downloads. Unlike next.98 and next.99, a
   fresh server install needs GitHub access. Use svelte-adapter-ws if your
   network blocks GitHub.
@@ -1398,9 +1398,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `hooks.ws` file bundled without the Vite plugin gets the names from `$env/*`
   that a route gets when `kit.env.privatePrefix` is set. It got every other name
   as well.
-- The error for a uWebSockets.js that does not load, and `svelte-adapter-uws-preflight`,
-  no longer offer an install where it cannot help. An old glibc, musl, a Node
-  version or CPU without a binary, and Bun each get the step that does.
+- The error for a uWebSockets.js that does not load no longer offers an install where
+  it cannot help. An old glibc, musl, a Node version or CPU without a binary, and Bun
+  each get the step that does.
 - Saving a file shortly after the Vite dev server has started no longer leaves
   every route without an answer, or with a 500 on Vite 5, until the next restart.
 - Saving a file while the Vite dev server loads the WebSocket handler for the
@@ -1856,8 +1856,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   export it, otherwise in `subscribe`, or set the option.
   `authorizeWireSubscribe: false` states that every topic is public and
   prints nothing ([Wire-subscribe authorization](docs/hooks.md#wire-subscribe-authorization)).
-- The installed capacity command now validates profiles and writes failed
-  results through package manager links. Both commands support `--help`.
 - The [Compose and systemd examples](./docs/deployment.md) set `ORIGIN`,
   `ADDRESS_HEADER` and `TRUSTED_PROXIES`. Without them an app that has no `upgrade`
   hook did not start, and any other refused WebSockets and forms behind a TLS proxy.

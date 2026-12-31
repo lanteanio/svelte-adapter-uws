@@ -21,7 +21,7 @@ The package's `installTuple` describes its own wire revision, Node and peer
 ranges and tested SvelteKit versions. Its optional dependency names the
 upstream uWebSockets.js archive. Check the installed versions with
 `npm ls svelte-adapter-uws svelte-realtime svelte-adapter-uws-extensions`
-and run `npm exec -- svelte-adapter-uws-preflight` on the deployment host.
+on the deployment host.
 
 ## Abort
 

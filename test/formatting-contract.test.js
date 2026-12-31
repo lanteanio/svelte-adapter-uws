@@ -65,13 +65,6 @@ describe('the declaration matches the files it governs', () => {
 	it('JavaScript is tab-indented by default', () => {
 		expect(propertiesFor(sections, 'src/runtime/handler.js').indent_style).toBe('tab');
 	});
-
-	it('the declared capacity-kit exception is a real exception, not a blanket one', () => {
-		// It is carved out per file, so a NEW space-indented JavaScript file
-		// elsewhere is still an offense rather than quietly permitted.
-		expect(propertiesFor(sections, 'scripts/check-capacity-kit.js').indent_style).toBe('space');
-		expect(propertiesFor(sections, 'scripts/check-links.js').indent_style).toBe('tab');
-	});
 });
 
 describe('the checker can refuse', () => {
@@ -109,7 +102,7 @@ describe('editorconfig globs resolve the way the cascade needs', () => {
 	});
 
 	it('* does not cross a directory separator', () => {
-		expect(globToRegExp('docs/capacity/v1/*.json').test('docs/capacity/v1/deep/result.schema.json')).toBe(false);
+		expect(globToRegExp('docs/privacy/v1/*.json').test('docs/privacy/v1/deep/manifest.json')).toBe(false);
 	});
 
 	it('brace alternation selects any listed extension', () => {

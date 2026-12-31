@@ -21,9 +21,7 @@ npm install --save-exact svelte-adapter-uws@next svelte-adapter-uws-extensions@n
 Omit packages you do not use. The adapter brings its native addon. If you
 installed uWebSockets.js directly for 0.5, run `npm uninstall uWebSockets.js`
 after the combined install, or the application keeps running the old one. Keep
-a direct dependency only if you choose a compatible native build yourself. Run
-`npm exec -- svelte-adapter-uws-preflight`
-on the target platform with optional dependencies installed.
+a direct dependency only if you choose a compatible native build yourself.
 
 1. Apply the [adapter changes](./0.5-to-0.6.md) to server options, hooks and client code.
 2. Follow the [extensions guide](https://github.com/lanteanio/svelte-adapter-uws-extensions/blob/dev/MIGRATION.md#05x-to-06x) for any Redis or database changes your application needs.

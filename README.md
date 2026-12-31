@@ -23,7 +23,6 @@ npx sv create my-app --template minimal --types ts --no-add-ons --no-install
 cd my-app
 npm install svelte-adapter-uws@next
 npm install -D ws
-npm exec -- svelte-adapter-uws-preflight
 ```
 
 When you see `preflight OK`, replace `vite.config.ts` with the following.
@@ -83,7 +82,6 @@ Install the adapter in your app and check that its native addon loads.
 
 ```bash
 npm install svelte-adapter-uws@next
-npm exec -- svelte-adapter-uws-preflight
 ```
 
 Then change the import where you configure the adapter.
@@ -122,7 +120,6 @@ to the Vite plugins and export a named hook such as `message` from
 - [Reverse proxies](./docs/proxies.md) has tested configurations for nginx, Caddy, Apache, HAProxy and Traefik.
 - [Deployment](./docs/deployment.md) runs the built app with systemd, Docker Compose, PM2 or on a hosting platform.
 - [Docker](./docs/docker.md) packages the built app with its native dependencies.
-- [Capacity planning](./docs/capacity/v1/README.md) helps you measure how many users your server can handle.
 - [Development](./docs/development.md) explains what runs in Vite, preview and production.
 - [Testing](./docs/testing.md) covers real WebSocket connections and deterministic simulation.
 

@@ -10,25 +10,6 @@ trim_trailing_whitespace = true
 indent_style = tab
 indent_size = 4
 
-# The capacity kit is the tree's one space-indented JavaScript island, and it is
-# internally consistent. It is DECLARED rather than reindented: between them
-# these three files carry 56 template literals whose leading whitespace is
-# string content, so a mechanical retab would silently change emitted output.
-# Declaring it pins it - the conformance check now holds these files to spaces
-# just as firmly as it holds the rest of the tree to tabs, so neither can drift
-# into the other. Retabbing them is a separate, reviewable change.
-[scripts/capacity/*.mjs]
-indent_style = space
-indent_size = 2
-
-[scripts/check-capacity-kit.js]
-indent_style = space
-indent_size = 2
-
-[test/capacity-kit.test.js]
-indent_style = space
-indent_size = 2
-
 [*.{yml,yaml}]
 indent_style = space
 indent_size = 2
@@ -49,10 +30,6 @@ indent_style = space
 indent_size = 2
 
 [docs/messages.v1.json]
-indent_style = space
-indent_size = 2
-
-[docs/capacity/v1/*.json]
 indent_style = space
 indent_size = 2
 

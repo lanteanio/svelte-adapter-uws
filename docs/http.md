@@ -410,7 +410,6 @@ Those platforms still send the header.
 
 ```bash
 npm explain uWebSockets.js
-npm exec -- svelte-adapter-uws-preflight
 curl -sS -D - http://127.0.0.1:3000/healthz
 ```
 

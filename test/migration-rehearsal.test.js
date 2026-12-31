@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import {
 	cpSync,
 	existsSync,
@@ -97,42 +97,6 @@ function prepareMigratedConsumer(temp, tarball) {
 	return consumer;
 }
 
-function verifyInstalledBins(consumer) {
-	function run(name, args, expected, nodeOptions = '') {
-		const bin = path.join('node_modules', '.bin', name);
-		const windows = process.platform === 'win32';
-		const result = spawnSync(windows ? 'cmd.exe' : bin, windows ? ['/d', '/c', bin + '.cmd', ...args] : args, {
-			cwd: consumer,
-			env: { ...process.env, NODE_OPTIONS: [process.env.NODE_OPTIONS, nodeOptions].filter(Boolean).join(' ') },
-			encoding: 'utf8',
-			timeout: 30_000,
-			windowsHide: true
-		});
-		expect(result.error).toBeUndefined();
-		expect(result.status, result.stdout + result.stderr).toBe(expected);
-		return result;
-	}
-
-	for (const name of Object.keys(currentPackage.bin)) {
-		// Execute the installed files to catch missing helpers and imports
-		// that resolve against a preserved .bin link on POSIX.
-		for (const flags of ['', '--preserve-symlinks-main']) {
-			expect(run(name, ['--help'], 0, flags).stdout).toContain('Usage: ' + name);
-		}
-	}
-	const capacity = 'svelte-adapter-uws-capacity';
-	const missing = run(capacity, ['--profile', 'missing.mjs', '--validate'], 2);
-	expect(missing.stderr).toMatch(/Cannot find module .*missing\.mjs/);
-
-	cpSync(new URL('./fixtures/capacity-refusal.mjs', import.meta.url), path.join(consumer, 'profile.mjs'));
-	const args = ['--profile', 'profile.mjs'];
-	expect(run(capacity, [...args, '--validate'], 0, '--preserve-symlinks-main').stdout).toContain('capacity profile OK: unsaturated');
-	expect(run(capacity, [...args, '--output', 'result.json'], 1).stdout).toContain('capacity FAIL: unsaturated');
-	const result = JSON.parse(readFileSync(path.join(consumer, 'result.json'), 'utf8'));
-	expect(result.pass).toBe(false);
-	expect(result.gates.find(gate => gate.name === 'overload_saturation_witness').pass).toBe(false);
-}
-
 describe('0.5 to 0.6 executable migration route', () => {
 	let packDir;
 	let tarball;
@@ -166,7 +130,6 @@ describe('0.5 to 0.6 executable migration route', () => {
 		const temp = mkdtempSync(path.join(tmpdir(), 'adapter-uws-migration-'));
 		try {
 			const consumer = prepareMigratedConsumer(temp, tarball);
-			verifyInstalledBins(consumer);
 
 			const hooks = await import(pathToFileURL(path.join(consumer, 'hooks.ws.js')).href);
 			const subscriptions = new Set();

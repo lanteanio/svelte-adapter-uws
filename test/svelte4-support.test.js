@@ -83,22 +83,21 @@ describe('locked Svelte 4 support profile', () => {
 	const guide = (...steps) => [
 		'Run npm run check after installing the fixture.',
 		'~~~sh', 'cd ./test/fixtures/svelte4/', 'npm ci --install-links',
-		...steps, 'npm run build', 'npm run smoke', '~~~'
+		...steps, 'npm run smoke', '~~~'
 	].join('\n');
-	const preflight = 'npm exec -- svelte-adapter-uws-preflight';
 
 	it('reads only the setup commands and accepts equivalent npm syntax', () => {
 		const check = '  npm   run-script check   # type check';
 		const parsed = parse(workflow);
 		parsed.jobs.floor.steps.find(runs('npm run check')).run = check + '\n';
-		expect(validateSvelte4Profile(loadSvelte4Profile(), guide(preflight, check), stringify(parsed))).toEqual([]);
+		expect(validateSvelte4Profile(loadSvelte4Profile(), guide(check, 'npm run build'), stringify(parsed))).toEqual([]);
 	});
 
 	it.each([
-		[['npm run check', preflight], 'runs npm run check before ' + preflight],
-		[[preflight, 'npm run check:other'], 'is missing the step: npm run check'],
-		[[preflight, '# npm run check'], 'is missing the step: npm run check'],
-		[[preflight, 'npm run check', 'npm run-script check'], 'repeats the step npm run check, so its position cannot be checked']
+		[['npm run build', 'npm run check'], 'runs npm run build before npm run check'],
+		[['npm run check:other', 'npm run build'], 'is missing the step: npm run check'],
+		[['# npm run check', 'npm run build'], 'is missing the step: npm run check'],
+		[['npm run check', 'npm run-script check', 'npm run build'], 'repeats the step npm run check, so its position cannot be checked']
 	])('rejects invalid setup steps %j', (steps, reason) => {
 		expect(validateSvelte4Profile(loadSvelte4Profile(), guide(...steps), workflow))
 			.toContain('the published reproduce sequence ' + reason);
@@ -107,21 +106,21 @@ describe('locked Svelte 4 support profile', () => {
 	const runs = command => step => step['working-directory'] === 'test/fixtures/svelte4'
 		&& setupCommand(step.run ?? '') === command;
 
-	it('rejects a CI job that drops the newcomer preflight', () => {
+	it('rejects a CI job that drops a setup step', () => {
 		const parsed = parse(workflow);
-		parsed.jobs.floor.steps.find(runs(preflight)).run = 'echo nothing';
+		parsed.jobs.floor.steps.find(runs('npm run check')).run = 'echo nothing';
 		expect(validateSvelte4Profile(loadSvelte4Profile(), read('docs/svelte-4.md'), stringify(parsed)))
-			.toContain('the Svelte 4 CI job is missing the step: npm exec -- svelte-adapter-uws-preflight');
+			.toContain('the Svelte 4 CI job is missing the step: npm run check');
 	});
 
-	it('rejects a CI job that runs the preflight after the checks it guards', () => {
+	it('rejects a CI job that runs the setup steps in another order', () => {
 		const parsed = parse(workflow);
 		const steps = parsed.jobs.floor.steps;
-		const [movedStep] = steps.splice(steps.findIndex(runs(preflight)), 1);
-		steps.splice(steps.findIndex(runs('npm run check')) + 1, 0, movedStep);
+		const [movedStep] = steps.splice(steps.findIndex(runs('npm run check')), 1);
+		steps.splice(steps.findIndex(runs('npm run build')) + 1, 0, movedStep);
 		const moved = stringify(parsed);
 		expect(validateSvelte4Profile(loadSvelte4Profile(), read('docs/svelte-4.md'), moved))
-			.toContain('the Svelte 4 CI job runs npm run check before npm exec -- svelte-adapter-uws-preflight');
+			.toContain('the Svelte 4 CI job runs npm run build before npm run check');
 	});
 
 	it('refuses to measure the position of a step that appears twice', () => {

@@ -2792,11 +2792,9 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 		}
 	});
 
-	it('excludes historical prerelease logs from npm pack while preserving scripts/doctor.js for preflight', () => {
+	it('excludes historical prerelease logs from npm pack', () => {
 		const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 		expect(pkg.files).toContain('!docs/prereleases.md');
 		expect(pkg.files).toContain('!docs/early-prereleases.md');
-		expect(pkg.files).toContain('scripts/doctor.js');
-		expect(pkg.files).toContain('scripts/preflight.js');
 	});
 });

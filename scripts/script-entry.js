@@ -11,7 +11,7 @@ function canonicalPath(path) {
 	}
 }
 
-/** Compare both paths through directory junctions and package manager bin links. */
+/** Compare both paths through directory junctions and links. */
 export function isScriptEntry(moduleUrl, invokedPath = process.argv[1]) {
 	if (!invokedPath) return false;
 	const invoked = canonicalPath(invokedPath);

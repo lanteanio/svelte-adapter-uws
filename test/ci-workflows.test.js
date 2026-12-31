@@ -20,7 +20,7 @@ import { parse } from 'yaml';
 import { minVersion } from 'semver';
 import { LANES } from '../scripts/verify.js';
 import { checkAudit } from '../scripts/check-dependency-audits.js';
-import { setupCommand, shellExamples } from '../scripts/setup-commands.js';
+import { setupCommand } from '../scripts/setup-commands.js';
 import { floorSuites, relativeModules } from '../scripts/test-floor.js';
 
 const read = (rel) => readFileSync(fileURLToPath(new URL('../' + rel, import.meta.url)), 'utf8');
@@ -29,7 +29,6 @@ const testWorkflow = read('.github/workflows/test.yml');
 const simWorkflow = read('.github/workflows/sim-swarm.yml');
 const nvmrc = read('.nvmrc').trim();
 const pkg = JSON.parse(read('package.json'));
-const svelte4Lock = JSON.parse(read('test/fixtures/svelte4/package-lock.json'));
 const nativeDir = new URL('../node_modules/uWebSockets.js/', import.meta.url);
 const installedNativeFiles = existsSync(nativeDir) ? readdirSync(nativeDir) : null;
 
@@ -683,21 +682,10 @@ describe('the declared support floor is executed, not just declared', () => {
 				'test -f "$floor_fixture/package.json"',
 				'cd "$floor_fixture"',
 				'npm install --no-save --install-links ' + specs.join(' '),
-				'npm exec -- svelte-adapter-uws-preflight',
 				'npm run build',
 				'npm run smoke'
 			].join('\n') + '\n'
 		});
-	});
-
-	it('documents the preflight binary installed in the minimum-profile app', () => {
-		expect(shellExamples(read('README.md')).flat()).toContain('npm exec -- svelte-adapter-uws-preflight');
-		expect(pkg.bin?.['svelte-adapter-uws-preflight']).toBe('./scripts/preflight.js');
-		expect(
-			svelte4Lock.packages?.['node_modules/svelte-adapter-uws']?.bin?.[
-				'svelte-adapter-uws-preflight'
-			]
-		).toBe('scripts/preflight.js');
 	});
 
 	// The client is the only thing in this package that imports a peer at
@@ -719,7 +707,6 @@ describe('the declared support floor is executed, not just declared', () => {
 			expect(suites).toContain('test/' + name + '.test.js');
 		}
 		expect(suites).not.toContain('test/ci-workflows.test.js');
-		expect(suites).not.toContain('test/preflight.test.js');
 	});
 
 	it.each([

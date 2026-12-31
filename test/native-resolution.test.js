@@ -98,7 +98,6 @@ describe('native transport selection', () => {
 		expect(run.stderr).toContain('[ADAPTER-ERR-NATIVE-LOAD]');
 		expect(run.stderr).toContain('Native loader cause: custom native load failure');
 		expect(run.stderr).toContain('npm install ' + pkg.optionalDependencies['uWebSockets.js']);
-		expect(run.stderr).toContain('svelte-adapter-uws-preflight');
 		expect(run.stderr).toContain('Node ' + process.version + ' (ABI ' + process.versions.modules + ')');
 		expect(run.stderr).toContain(process.platform + ' ' + process.arch);
 	});
