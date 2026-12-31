@@ -2,9 +2,8 @@
 // (src/runtime/utils/egress-account.js), plus an independent enforcement oracle
 // for the same shapes.
 //
-// Three rounds of eviction design were accepted against benches that could not
-// resolve what they claimed, so the method here is as needed as the
-// numbers and is worth keeping intact:
+// A bench that cannot resolve what it claims makes any eviction design look
+// good, so the method here matters as much as the numbers. Keep it intact:
 //
 //   1. THE CLOCK ADVANCES ON EVERY PUBLISH. Every earlier bench ticked once per
 //      "window" and held the clock still for the thousands of calls inside it.

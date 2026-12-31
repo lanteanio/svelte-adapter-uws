@@ -5,7 +5,7 @@
 // error response, while a failure once the body is STREAMING can only be
 // made visible by aborting the exchange - a clean EOF on a partial body
 // reads as a complete response, which is what the send path must
-// never fabricate. A prose pass cannot check either half; both are reached
+// never fabricate. Reading the text cannot check either half; both are reached
 // here through the built runtime with a real HTTP client, and the sink
 // captures the documented event for each.
 //

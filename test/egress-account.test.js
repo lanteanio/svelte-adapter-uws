@@ -489,8 +489,8 @@ describe('the usage maps bound keys LIVE AT ONCE, not keys seen over a lifetime'
 		// window the same start, so one reclamation pass covers the whole ledger
 		// and any design looks healthy; production reads a monotonic clock per
 		// publish, the window starts fan out, and reclamation has to keep pace
-		// continuously. Two eviction designs were accepted against a frozen-clock
-		// version of this case and both were wrong on a moving one.
+		// continuously. A design can pass a frozen-clock version of this case and
+		// still be wrong on a moving one.
 		//
 		// The population is sized to sit between the reclamation floor and the
 		// bound - 3400 always-live topics plus the rooms of the window before -

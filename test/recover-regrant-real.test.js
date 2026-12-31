@@ -125,8 +125,8 @@ describeUWS('recover after revoke-then-re-grant (built runtime)', () => {
 	});
 
 	it('serves the replay when a revoke is followed by a re-grant (single)', async () => {
-		// The sibling spelling. Fixing the batch path and leaving this one is
-		// exactly how this defect survived a previous round.
+		// The same case through a single subscribe, which the batch path above
+		// does not cover.
 		const bob = await client();
 		const topic = 'park-single-regrant';
 		bob.send({ type: 'subscribe', topic, recover: { offset: 0 }, ref: 11 });

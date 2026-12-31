@@ -9,9 +9,8 @@
 // be the one that is hardest to read - a suite that passes while testing a
 // server it did not ask for.
 //
-// This is the same class the sweep already paid for once: two suites were made
-// to fail by an inherited ADDRESS_HEADER, and running them in the other order
-// passed while testing the wrong configuration.
+// An inherited ADDRESS_HEADER once made two suites fail, and running them in the
+// other order passed while testing the wrong configuration.
 
 import { describe, it, expect } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';

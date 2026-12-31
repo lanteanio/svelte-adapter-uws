@@ -8,8 +8,8 @@
 // entry promises is the one the wire shows, and that the guidance is not
 // undone by something the entry does not mention.
 //
-// Two claims are worth naming, because they are the ones a prose pass keeps
-// getting away with:
+// Two claims are worth naming, because reading the text alone does not show
+// whether they hold:
 //
 //   "no sequence number was consumed, so subscribers see no gap". That is a
 //   statement about what the NEXT successful publish carries, not about the

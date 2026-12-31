@@ -2798,7 +2798,7 @@ describe('CRDT authority parked-struct resilience and map delete overtaking', ()
 		const V = 101;
 		const W = 202;
 		try {
-			// Counterexample A1: multi-unit struct suffix [V:5..6] stripped by parked V:5 must
+			// Multi-unit struct suffix [V:5..6] stripped by parked V:5 must
 			// still apply V:6 once V:4..5 arrive (not stay suppressed by rememberDuplicate).
 			const seed = anyFrame([[V, 0, [{ any: [0, 1, 2, 3], parent: 'arr' }]]]); // V:0..3
 			expect(auth.admitUpdate('t', seed).applied).toBe(true);
@@ -2817,7 +2817,7 @@ describe('CRDT authority parked-struct resilience and map delete overtaking', ()
 			expect(checkA1.getArray('arr').toJSON()).toContain('b');
 			checkA1.destroy();
 
-			// Counterexample A2: valid prefix W:5 before contradicted W:6 must still apply once W:4 arrives.
+			// Valid prefix W:5 before contradicted W:6 must still apply once W:4 arrives.
 			expect(auth.admitUpdate('t', anyFrame([[W, 0, [{ any: [0, 1, 2, 3], parent: 'arr2' }]]])).applied).toBe(true);
 			expect(auth.admitUpdate('t', anyFrame([[W, 6, [{ any: ['p6'], o: [8, 8] }]]])).applied).toBe(true);
 			const prefixAndContra = anyFrame([[W, 5, [

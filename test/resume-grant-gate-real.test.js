@@ -8,10 +8,9 @@
 // LARGEST hole of the set: it yields a topic's message history rather than a
 // roster.
 //
-// Reported from the extensions side, where the same asymmetry was found from
-// the other direction. Ungated topics are filtered out before the hook sees
-// them, rather than the whole frame being refused, because a reconnect names
-// every topic the client held and a client legitimately holds some of them.
+// Ungated topics are filtered out before the hook sees them, rather than the
+// whole frame being refused, because a reconnect names every topic the client
+// held and a client legitimately holds some of them.
 //
 // ONE VARIANT PER TEST FILE, for the reason given in helpers/real-runtime.js.
 

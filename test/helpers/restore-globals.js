@@ -17,8 +17,7 @@
 //
 // It reproduced on roughly half of serial runs because vitest orders files by
 // their CACHED DURATIONS, so whether a stomping suite happened to run first
-// varied between runs. That is why several rounds recorded it as unexplained and
-// as "no longer reproduces".
+// varied between runs, and the failure came and went with it.
 //
 // WHY A SETUP FILE RATHER THAN FIXING EACH SUITE. A setup file is evaluated
 // before the test file it serves, so the snapshot below is taken while the
