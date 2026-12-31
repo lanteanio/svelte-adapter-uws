@@ -238,6 +238,7 @@ describe('wire-value serializer fallback', () => {
 			expect(() => encodeValue(value)).toThrow(CompactValueLimitError);
 		}
 		expect(reads).toBe(1);
+		expect(() => encodeValue({ user: fn }, { shapeIntern: true })).toThrow(CompactValueLimitError);
 		expect(decodeValue(encodeValue({ toJSON: 5, id: 7 }))).toEqual({ toJSON: 5, id: 7 });
 	});
 

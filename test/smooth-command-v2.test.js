@@ -94,9 +94,42 @@ describe('smooth.command:2 constants and backward compatibility', () => {
 		let deep = { at };
 		for (let i = 0; i < 70; i++) deep = { deep };
 		expect(() => encodeSmoothActionV2({ data: { at, deep } })).toThrow(CompactValueLimitError);
+		/** @type {any} */
+		const cycle = { at };
+		cycle.a = cycle;
+		cycle.b = cycle;
+		expect(() => encodeSmoothActionV2({ data: cycle })).toThrow(CompactValueLimitError);
+		expect(() => encodeSmoothActionV2({ data: { at, list: new Array(2e8) } })).toThrow(CompactValueLimitError);
+		// A value that is written twice counts once.
+		const long = [...new Array(30_000).fill(1), at];
+		expect(decodeSmoothCommandV2(encodeSmoothCommandBatchV2([{ id: 1, input: long }, { id: 2, input: long }]))?.entries?.[1].input).toHaveLength(30_001);
 		const plain = { dx: 1, dy: -2 };
 		expect(decodeSmoothCommandBatch(encodeSmoothCommandBatch([{ id: 1, cmd: plain }]))).toEqual([{ id: 1, cmd: plain }]);
 		expect(decodeSmoothCommandV2(encodeSmoothCommandBatchV2([{ id: 1, input: plain }]))?.entries).toEqual([{ id: 1, input: plain }]);
+	});
+
+	it('asks toJSON() the way JSON.stringify does', () => {
+		const sent = (data) => decodeSmoothCommandV2(encodeSmoothActionV2({ data }))?.data;
+		const at = new Date('2026-01-02T03:04:05.000Z');
+		const named = { toJSON: (key) => 'key ' + key };
+		expect(sent({ named, list: [named] })).toEqual({ named: 'key named', list: ['key 0'] });
+		expect(sent({ at, list: [1, , () => 1], none: { toJSON() {} }, call() {} })).toEqual({ at: at.toJSON(), list: [1, null, null] });
+		expect(sent({ at, blob: { toJSON: () => Uint8Array.of(1, 2) }, file: Uint8Array.of(3) })).toEqual({ at: at.toJSON(), blob: Uint8Array.of(1, 2), file: Uint8Array.of(3) });
+		if (typeof Buffer === 'function') expect(sent({ at, blob: Buffer.from([1, 2]) }).blob).toEqual(Uint8Array.of(1, 2));
+		for (const [proto, toJSON, value, expected] of [
+			[BigInt.prototype, function () { return String(this); }, { n: 9n }, { n: '9' }],
+			[Array.prototype, function () { return this.slice(); }, { list: [1, [2]] }, { list: [1, [2]] }]
+		]) {
+			const saved = Object.getOwnPropertyDescriptor(proto, 'toJSON');
+			Object.defineProperty(proto, 'toJSON', { configurable: true, writable: true, value: toJSON });
+			let got;
+			try { got = sent(value); } finally {
+				if (saved) Object.defineProperty(proto, 'toJSON', saved);
+				else Reflect.deleteProperty(proto, 'toJSON');
+			}
+			expect(got).toEqual(expected);
+		}
+		expect(() => encodeSmoothActionV2({ data: { toJSON() { throw new TypeError('no'); } } })).toThrow(TypeError);
 	});
 
 	it('exports pinned constants and feature flags across codec, server, and client', () => {

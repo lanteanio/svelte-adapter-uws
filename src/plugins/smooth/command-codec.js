@@ -11,6 +11,7 @@ import {
 	CompactValueJSONError,
 	CompactValueLimitError,
 	MAX_VALUE_DEPTH,
+	MAX_VALUE_NODES,
 	isBytes,
 	writePlainValue,
 	readValue
@@ -33,25 +34,42 @@ import {
 const CMD_ACTION_FLAGS_MASK = 0x0f;
 
 /**
- * The plain data that JSON would send for a value. Bytes stay bytes.
+ * The plain data that JSON would send for a value. Bytes stay bytes. It copies
+ * no more values than the frame has room for, so a cycle ends as well.
  * @param {any} value
  * @param {string} key
  * @param {number} depth
+ * @param {{ left: number }} room
  * @returns {any}
  */
-function plainForm(value, key, depth) {
+function plainForm(value, key, depth, room) {
 	if (isBytes(value) || depth > MAX_VALUE_DEPTH) return value;
 	const t = typeof value;
 	if (value !== null && (t === 'object' || t === 'function' || t === 'bigint') && typeof value.toJSON === 'function') value = value.toJSON(key);
 	if (typeof value === 'function') return undefined;
 	if (value === null || typeof value !== 'object' || isBytes(value)) return value;
-	if (Array.isArray(value)) return Array.from(value, (item, i) => plainForm(item, String(i), depth + 1));
+	if (Array.isArray(value)) {
+		takeRoom(room, value.length);
+		/** @type {any} */
+		const list = Array.from(value, (item, i) => plainForm(item, String(i), depth + 1, room));
+		// An application can give every array a toJSON(). This one was asked above.
+		if (typeof list.toJSON === 'function') list.toJSON = undefined;
+		return list;
+	}
 	const out = Object.create(null);
 	for (const name of Object.keys(value)) {
-		const field = plainForm(value[name], name, depth + 1);
-		if (field !== undefined) out[name] = field;
+		const field = plainForm(value[name], name, depth + 1, room);
+		if (field === undefined) continue;
+		takeRoom(room, 1);
+		out[name] = field;
 	}
 	return out;
+}
+
+/** @param {{ left: number }} room @param {number} count */
+function takeRoom(room, count) {
+	room.left -= count;
+	if (room.left < 0) throw new CompactValueLimitError('smooth: node limit exceeded');
 }
 
 /**
@@ -69,7 +87,7 @@ function writeCommandValue(w, value) {
 		if (!(error instanceof CompactValueJSONError)) throw error;
 		w.len = start;
 		w.valueNodes = nodes;
-		writePlainValue(w, plainForm(value, '', 0));
+		writePlainValue(w, plainForm(value, '', 0, { left: MAX_VALUE_NODES - nodes }));
 	}
 }
 
