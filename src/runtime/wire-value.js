@@ -93,6 +93,9 @@ const ENC = /* @__PURE__ */ new TextEncoder();
 // Callers can decline compact encoding while letting unrelated application errors propagate.
 export class CompactValueLimitError extends RangeError {}
 
+/** The application has its own toJSON() for the value, and this encoder does not call it. */
+export class CompactValueJSONError extends CompactValueLimitError {}
+
 /**
  * Reserve every direct child before allocating a container. Nested
  * containers then share the remaining node budget with all of their siblings.
@@ -193,8 +196,8 @@ export function readStateItem(value, key, values, index, row) {
 }
 
 /** @param {any} v */
-function isBytes(v) {
-	return v instanceof Uint8Array || (ArrayBuffer.isView(v) && Object.prototype.toString.call(v) === '[object Uint8Array]');
+export function isBytes(v) {
+	return ArrayBuffer.isView(v) && (v instanceof Uint8Array || Object.prototype.toString.call(v) === '[object Uint8Array]');
 }
 
 /**
@@ -459,22 +462,11 @@ function writeNode(w, v, depth, policy, capture, fields, shapes) {
 		writeStringValue(w, v);
 		return;
 	}
-	if ((!policy || capture?.lenient) && isBytes(v)) {
-		if (v.byteLength > MAX_VALUE_BYTES) throw new CompactValueLimitError('wire-value: byte slice limit exceeded');
-		w.u8(TAG_BYTES);
-		w.varint(v.byteLength);
-		w.bytes(/** @type {Uint8Array} */ (v));
-		return;
-	}
-	// Plain command and game values must use JSON if an application serializer
-	// can replace this value. Byte slices above retain their binary wire form.
-	if (!policy && (t === 'object' || t === 'function') && 'toJSON' in v) {
-		throw new CompactValueLimitError('wire-value: value requires JSON');
-	}
-	if (!policy && t === 'bigint' && 'toJSON' in Object(v)) {
-		throw new CompactValueLimitError('wire-value: value requires JSON');
-	}
+	// A plain value for which the application has its own toJSON() goes out as
+	// JSON. Bytes keep their binary form. Arrays and objects ask in their own
+	// branch, because one check for every kind of value is much slower.
 	if (Array.isArray(v)) {
+		if (!policy && typeof v.toJSON === 'function') throw new CompactValueJSONError('wire-value: value requires JSON');
 		const length = policy ? policy.length(v) : v.length;
 		const values = policy?.container(v, length, capture);
 		reserveChildren(w, length, depth);
@@ -488,6 +480,14 @@ function writeNode(w, v, depth, policy, capture, fields, shapes) {
 		return;
 	}
 	if (t === 'object') {
+		if ((!policy || capture?.lenient) && isBytes(v)) {
+			if (v.byteLength > MAX_VALUE_BYTES) throw new CompactValueLimitError('wire-value: byte slice limit exceeded');
+			w.u8(TAG_BYTES);
+			w.varint(v.byteLength);
+			w.bytes(/** @type {Uint8Array} */ (v));
+			return;
+		}
+		if (!policy && typeof v.toJSON === 'function') throw new CompactValueJSONError('wire-value: value requires JSON');
 		// Read each field only once. A getter can change its answer or
 		// remove later keys. Start with the maximum count and patch it
 		// only if some fields were omitted, as in JSON.stringify.
@@ -510,6 +510,7 @@ function writeNode(w, v, depth, policy, capture, fields, shapes) {
 			if (val === undefined || vt === 'symbol') continue;
 			if (vt === 'function') {
 				if (policy) policy.check(val, vt, capture);
+				else if (typeof val.toJSON === 'function') throw new CompactValueJSONError('wire-value: value requires JSON');
 				continue;
 			}
 			kept++;
@@ -531,6 +532,7 @@ function writeNode(w, v, depth, policy, capture, fields, shapes) {
 	// function / symbol / bigint at a value position: JSON would drop bigint by
 	// throwing, but here (like an array element) it degrades to null rather than
 	// failing the whole frame.
+	if (!policy && t !== 'symbol' && typeof v.toJSON === 'function') throw new CompactValueJSONError('wire-value: value requires JSON');
 	w.u8(TAG_NULL);
 }
 
@@ -550,7 +552,11 @@ class ShapeTable extends Map {
 			const key = keys[i];
 			const val = v[key];
 			const vt = typeof val;
-			if (val === undefined || vt === 'symbol' || vt === 'function') continue;
+			if (val === undefined || vt === 'symbol') continue;
+			if (vt === 'function') {
+				if (typeof val.toJSON === 'function') throw new CompactValueJSONError('wire-value: value requires JSON');
+				continue;
+			}
 			if (keptKeys.length >= MAX_VALUE_NODES - w.valueNodes) {
 				throw new CompactValueLimitError('wire-value: node limit exceeded');
 			}

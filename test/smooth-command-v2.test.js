@@ -65,13 +65,35 @@ function f32Bytes(u32) {
 }
 
 describe('smooth.command:2 constants and backward compatibility', () => {
-	it('uses JSON for commands and actions with application serializers', () => {
+	it('sends what toJSON() returns in commands and actions', () => {
 		const privateValue = { id: 7, passwordHash: 'hidden', toJSON() { return { id: this.id }; } };
-		for (const value of [privateValue, { at: new Date('2026-01-02T03:04:05.000Z') }]) {
+		const fn = Object.assign(() => 1, { toJSON: () => 2 });
+		const at = new Date('2026-01-02T03:04:05.000Z');
+		class Self { constructor() { this.id = 8; } toJSON() { return this; } }
+		const list = [1];
+		list.toJSON = () => [2];
+		for (const [value, sent] of [
+			[privateValue, { id: 7 }], [{ at }, { at: at.toJSON() }], [{ fn }, { fn: 2 }], [new Self(), { id: 8 }], [{ list }, { list: [2] }],
+			[[at, undefined, () => 1], [at.toJSON(), null, null]], [{ at, blob: Uint8Array.of(1, 2) }, { at: at.toJSON(), blob: Uint8Array.of(1, 2) }],
+			[JSON.parse('{"__proto__":{"a":1}}', (key, v) => (key === 'a' ? at : v)), JSON.parse('{"__proto__":{"a":"2026-01-02T03:04:05.000Z"}}')]
+		]) {
 			expect(() => encodeSmoothCommandBatch([{ id: 1, cmd: value }])).toThrow(CompactValueLimitError);
-			expect(() => encodeSmoothCommandBatchV2([{ id: 1, input: value }])).toThrow(CompactValueLimitError);
-			expect(() => encodeSmoothActionV2({ data: value })).toThrow(CompactValueLimitError);
+			const batch = [{ id: 1, input: { dx: 1 } }, { id: 2, input: value }, { id: 3, input: { dx: 3 } }];
+			expect(decodeSmoothCommandV2(encodeSmoothCommandBatchV2(batch))?.entries).toEqual([batch[0], { id: 2, input: sent }, batch[2]]);
+			expect(decodeSmoothCommandV2(encodeSmoothActionV2({ data: value }))?.data).toEqual(sent);
 		}
+		// One such command must not take the others of its batch with it.
+		const frames = [];
+		const bundler = createCommandBundler({ maxBatch: 3, send(bytes) { frames.push(bytes); return true; } });
+		bundler.push(1, { dx: 1 });
+		bundler.push(2, { at });
+		bundler.push(3, { dx: 3 });
+		expect(frames.map((bytes) => decodeSmoothCommandV2(bytes)?.entries)).toEqual([[{ id: 1, input: { dx: 1 } }, { id: 2, input: { at: at.toJSON() } }, { id: 3, input: { dx: 3 } }]]);
+		bundler.destroy();
+		// The limits stay, also after a value had to be written in its plain form.
+		let deep = { at };
+		for (let i = 0; i < 70; i++) deep = { deep };
+		expect(() => encodeSmoothActionV2({ data: { at, deep } })).toThrow(CompactValueLimitError);
 		const plain = { dx: 1, dy: -2 };
 		expect(decodeSmoothCommandBatch(encodeSmoothCommandBatch([{ id: 1, cmd: plain }]))).toEqual([{ id: 1, cmd: plain }]);
 		expect(decodeSmoothCommandV2(encodeSmoothCommandBatchV2([{ id: 1, input: plain }]))?.entries).toEqual([{ id: 1, input: plain }]);

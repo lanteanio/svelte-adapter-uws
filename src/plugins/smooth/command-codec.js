@@ -7,7 +7,14 @@
  */
 
 import { ByteReader, acquireScratchWriter, releaseScratchWriter } from '../../runtime/wire.js';
-import { CompactValueLimitError, writePlainValue, readValue } from '../../runtime/wire-value.js';
+import {
+	CompactValueJSONError,
+	CompactValueLimitError,
+	MAX_VALUE_DEPTH,
+	isBytes,
+	writePlainValue,
+	readValue
+} from '../../runtime/wire-value.js';
 import {
 	SMOOTH_COMMAND_MAX,
 	SMOOTH_COLLECTION_MAX,
@@ -24,6 +31,47 @@ import {
 } from './codec.js';
 
 const CMD_ACTION_FLAGS_MASK = 0x0f;
+
+/**
+ * The plain data that JSON would send for a value. Bytes stay bytes.
+ * @param {any} value
+ * @param {string} key
+ * @param {number} depth
+ * @returns {any}
+ */
+function plainForm(value, key, depth) {
+	if (isBytes(value) || depth > MAX_VALUE_DEPTH) return value;
+	const t = typeof value;
+	if (value !== null && (t === 'object' || t === 'function' || t === 'bigint') && typeof value.toJSON === 'function') value = value.toJSON(key);
+	if (typeof value === 'function') return undefined;
+	if (value === null || typeof value !== 'object' || isBytes(value)) return value;
+	if (Array.isArray(value)) return Array.from(value, (item, i) => plainForm(item, String(i), depth + 1));
+	const out = Object.create(null);
+	for (const name of Object.keys(value)) {
+		const field = plainForm(value[name], name, depth + 1);
+		if (field !== undefined) out[name] = field;
+	}
+	return out;
+}
+
+/**
+ * Write the value of one command or action. These frames have no JSON form to
+ * fall back to, so a value with its own toJSON() is written as its plain form.
+ * @param {import('../../runtime/wire.js').ByteWriter} w
+ * @param {any} value
+ */
+function writeCommandValue(w, value) {
+	const start = w.len;
+	const nodes = w.valueNodes;
+	try {
+		writePlainValue(w, value);
+	} catch (error) {
+		if (!(error instanceof CompactValueJSONError)) throw error;
+		w.len = start;
+		w.valueNodes = nodes;
+		writePlainValue(w, plainForm(value, '', 0));
+	}
+}
 
 /**
  * True when `v` is a finite number that survives IEEE-754 float32 narrowing
@@ -137,7 +185,7 @@ function buildCommandBatchV2(entries, state, options) {
 			const id = entry.id;
 			w.varint(i === 0 && useAbsolute ? id : id - prev);
 			prev = id;
-			writePlainValue(w, 'input' in entry ? entry.input : entry.cmd);
+			writeCommandValue(w, 'input' in entry ? entry.input : entry.cmd);
 		}
 		return { bytes: w.take(), hasEntries: count > 0, lastId: prev };
 	} finally {
@@ -242,7 +290,7 @@ export function encodeSmoothActionV2(opts = {}) {
 			w.f32(/** @type {number} */ (opts.y));
 		}
 		if (flags & CMD_ACTION_FLAG_ANGLE) w.f32(/** @type {number} */ (opts.angle));
-		if (flags & CMD_ACTION_FLAG_DATA) writePlainValue(w, opts.data);
+		if (flags & CMD_ACTION_FLAG_DATA) writeCommandValue(w, opts.data);
 		return w.take();
 	} finally {
 		releaseScratchWriter(w);
