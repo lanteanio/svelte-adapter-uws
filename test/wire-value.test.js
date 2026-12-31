@@ -222,6 +222,38 @@ describe('wire-value matches JSON round-trip semantics', () => {
 	});
 });
 
+describe('wire-value serializer fallback', () => {
+	it('declines application serializers before reading their fields or serializer getter', () => {
+		class User {
+			constructor() { this.id = 7; this.passwordHash = 'hidden'; }
+			toJSON() { return { id: this.id }; }
+		}
+		const list = [1];
+		list.toJSON = () => [2];
+		const fn = () => 1;
+		fn.toJSON = () => 2;
+		let reads = 0;
+		const changing = { passwordHash: 'hidden', get toJSON() { reads++; return () => ({ id: 8 }); } };
+		for (const value of [new User(), { user: new User() }, list, fn, changing, new Date('2026-01-02')]) {
+			expect(() => encodeValue(value)).toThrow(CompactValueLimitError);
+		}
+		expect(reads).toBe(0);
+	});
+
+	it('declines a BigInt serializer without calling its getter twice', () => {
+		const saved = Object.getOwnPropertyDescriptor(BigInt.prototype, 'toJSON');
+		let reads = 0;
+		try {
+			Object.defineProperty(BigInt.prototype, 'toJSON', { configurable: true, get() { reads++; return () => 'safe'; } });
+			expect(() => encodeValue(7n)).toThrow(CompactValueLimitError);
+			expect(reads).toBe(0);
+		} finally {
+			if (saved) Object.defineProperty(BigInt.prototype, 'toJSON', saved);
+			else Reflect.deleteProperty(BigInt.prototype, 'toJSON');
+		}
+	});
+});
+
 describe('wire-value robustness', () => {
 	it('throws a RangeError on a truncated buffer (caller drops the frame)', () => {
 		const full = encodeValue([1, 2, 3, 4, 5]);

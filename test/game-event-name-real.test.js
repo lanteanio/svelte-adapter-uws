@@ -8,9 +8,9 @@
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { checkGameSerialization } from './fixture/src/lib/server/game-serialization-check.js';
-import { buildBinaryFrame } from '../src/runtime/wire.js';
-import { encodeValue } from '../src/runtime/wire-value.js';
+import { checkGameSerialization, checkGameJsonParity } from './fixture/src/lib/server/game-serialization-check.js';
+import { buildBinaryFrame, parseBinaryFrame } from '../src/runtime/wire.js';
+import { encodeValue, decodeValue } from '../src/runtime/wire-value.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
 import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
@@ -22,6 +22,10 @@ const handler = {
 		const msg = JSON.parse(Buffer.from(data).toString());
 		if (msg?.type === 'game-serialization-check') {
 			checkGameSerialization(ws, platform, msg.topic);
+			return;
+		}
+		if (msg?.type === 'game-json-parity-check') {
+			checkGameJsonParity(ws, platform, msg.topic);
 			return;
 		}
 		if (msg?.type === 'game-grant') {
@@ -50,14 +54,19 @@ const SURFACES = [
 async function connect(wsUrl, wsOptions) {
 	const ws = new WebSocket(wsUrl, wsOptions);
 	const messages = [];
+	const binary = [];
 	let closed = null;
-	ws.on('message', (raw, isBinary) => { if (!isBinary) { try { messages.push(JSON.parse(raw.toString())); } catch { /* not JSON */ } } });
+	ws.on('message', (raw, isBinary) => {
+		if (isBinary) binary.push(parseBinaryFrame(raw));
+		else { try { messages.push(JSON.parse(raw.toString())); } catch { /* not JSON */ } }
+	});
 	ws.on('close', (code) => { closed = code; });
 	ws.on('error', () => {});
 	await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
 	return {
 		ws,
 		messages,
+		binary,
 		closed: () => closed,
 		send: (frame) => ws.send(typeof frame === 'string' ? frame : JSON.stringify(frame)),
 		async until(predicate, label, ms = 3000) {
@@ -143,6 +152,38 @@ for (const [surface, available, boot] of SURFACES) {
 				expect(sender.messages.find(m => m.event === 'application-serialization-checked').data).toEqual({ gameRejected: true, batchRejected: true, calls: 1, compactReads: 0, seq: 1 });
 				expect(peer.messages.filter(m => m.event).map(m => [m.event, m.data])).toEqual([['accepted-batch', 1], ['accepted-game', { x: 1 }]]);
 			} finally { sender.ws.terminate(); peer.ws.terminate(); other.ws.terminate(); }
+		});
+
+		it('sends the same serialized values to JSON and compact-capable peers', async () => {
+			const topic = 'arena:json-form:' + (++room);
+			const sender = await connect(server.wsUrl, server.wsOptions);
+			const jsonPeer = await connect(server.wsUrl, server.wsOptions);
+			const compactPeer = await connect(server.wsUrl, server.wsOptions);
+			try {
+				compactPeer.send({ type: 'hello', caps: ['game.fanout:1'] });
+				for (const peer of [jsonPeer, compactPeer]) peer.send({ type: 'subscribe', topic, ref: 1 });
+				await Promise.all([jsonPeer.until(() => jsonPeer.messages.some(m => m.type === 'subscribed' && m.ref === 1), 'JSON subscribe'), compactPeer.until(() => compactPeer.messages.some(m => m.type === 'subscribed' && m.ref === 1), 'compact subscribe')]);
+				sender.send({ type: 'game-json-parity-check', topic });
+				await sender.until(() => sender.messages.some(m => m.event === 'game-json-parity-checked'), 'publish result');
+				await jsonPeer.until(() => jsonPeer.messages.filter(m => m.topic === topic && m.event).length === 4, 'JSON events');
+				const jsonEvents = jsonPeer.messages.filter(m => m.topic === topic && m.event);
+				expect(jsonEvents.map(m => [m.seq, m.event, m.data])).toEqual([
+					[1, 'serialized', { user: { id: 1 }, nested: [{ id: 2 }], at: '2026-01-02T03:04:05.000Z', url: 'https://example.test/a' }],
+					[2, 'array', [{ id: 4 }]], [3, 'plain', { dx: 1 }], [4, 'bytes', { 0: 7, 1: 8 }]
+				]);
+				if (surface === 'Vite dev') {
+					await compactPeer.until(() => compactPeer.messages.filter(m => m.topic === topic && m.event).length === 4, 'Vite JSON events');
+					expect(compactPeer.messages.filter(m => m.topic === topic && m.event).map(m => m.data)).toEqual(jsonEvents.map(m => m.data));
+					expect(compactPeer.binary).toHaveLength(0);
+				} else {
+					await compactPeer.until(() => compactPeer.messages.filter(m => m.topic === topic && m.event).length === 2 && compactPeer.binary.length === 2, 'compact and fallback events');
+					expect(compactPeer.messages.filter(m => m.topic === topic && m.event).map(m => m.data)).toEqual(jsonEvents.slice(0, 2).map(m => m.data));
+					expect(compactPeer.binary.map(f => [f.seq, decodeValue(f.payload)])).toEqual([
+						[3, ['plain', { dx: 1 }]], [4, ['bytes', Uint8Array.of(7, 8)]]
+					]);
+				}
+				expect(JSON.stringify(compactPeer.messages)).not.toContain('passwordHash');
+			} finally { sender.ws.terminate(); jsonPeer.ws.terminate(); compactPeer.ws.terminate(); }
 		});
 
 		it.each([

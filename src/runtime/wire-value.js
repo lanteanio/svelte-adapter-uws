@@ -466,6 +466,14 @@ function writeNode(w, v, depth, policy, capture, fields, shapes) {
 		w.bytes(/** @type {Uint8Array} */ (v));
 		return;
 	}
+	// Plain command and game values must use JSON if an application serializer
+	// can replace this value. Byte slices above retain their binary wire form.
+	if (!policy && (t === 'object' || t === 'function') && 'toJSON' in v) {
+		throw new CompactValueLimitError('wire-value: value requires JSON');
+	}
+	if (!policy && t === 'bigint' && 'toJSON' in Object(v)) {
+		throw new CompactValueLimitError('wire-value: value requires JSON');
+	}
 	if (Array.isArray(v)) {
 		const length = policy ? policy.length(v) : v.length;
 		const values = policy?.container(v, length, capture);

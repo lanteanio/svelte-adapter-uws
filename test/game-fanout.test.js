@@ -332,6 +332,60 @@ describe('compact game fan-out (game.fanout:1)', () => {
 		expect(compactReads).toBe(0);
 	});
 
+	it('delivers the JSON form when a value has its own serializer', async () => {
+		server = await createTestServer({ handler: relayHandler() });
+		const jsonPeer = await connectClient(server.wsUrl);
+		const compactPeer = await connectClient(server.wsUrl);
+		send(compactPeer, { type: 'hello', caps: ['game.fanout:1'] });
+		await Promise.all([
+			subscribe(jsonPeer, TOPIC, 1),
+			subscribe(compactPeer, TOPIC, 2)
+		]);
+		class User {
+			constructor() { this.id = 7; this.passwordHash = 'hidden'; }
+			toJSON() { return { id: this.id }; }
+		}
+		const list = [new User()];
+		list.toJSON = () => [{ id: 8 }];
+		const fn = () => null;
+		fn.toJSON = () => ({ id: 9 });
+		let serializerReads = 0;
+		const changing = { passwordHash: 'hidden', get toJSON() {
+			return ++serializerReads === 1 ? () => ({ id: 10 }) : undefined;
+		} };
+		const cases = [
+			new User(), { user: new User() }, [new User()],
+			{ at: new Date('2026-01-02T03:04:05.000Z') },
+			{ url: new URL('https://example.test/a') }, list, fn, changing
+		];
+		const originalBigIntSerializer = Object.getOwnPropertyDescriptor(BigInt.prototype, 'toJSON');
+		let bigIntSerializerReads = 0;
+		try {
+			Object.defineProperty(BigInt.prototype, 'toJSON', {
+				get() { return ++bigIntSerializerReads === 1 ? function () { return String(this); } : undefined; }, configurable: true
+			});
+			cases.push({ value: 9n });
+			const expected = cases.map((value, i) => i === 7 ? { id: 10 } : i === 8 ? { value: '9' } : JSON.parse(JSON.stringify(value)));
+			for (let i = 0; i < cases.length; i++) {
+				expect(server.platform.publishGame(null, TOPIC, 'move', cases[i], i)).toEqual({ seq: i + 1, delivered: 2 });
+			}
+			await Promise.all([
+				jsonPeer.waitFor(() => dataEvents(jsonPeer).length === cases.length, 'JSON forms'),
+				compactPeer.waitFor(() => dataEvents(compactPeer).length === cases.length, 'compact peer JSON fallback')
+			]);
+			await Promise.all([sync(jsonPeer), sync(compactPeer)]);
+			expect(dataEvents(jsonPeer).map((m) => m.data)).toEqual(expected);
+			expect(dataEvents(compactPeer).map((m) => m.data)).toEqual(expected);
+			expect(compactPeer.binary).toHaveLength(0);
+			expect(JSON.stringify(compactPeer.messages)).not.toContain('passwordHash');
+			expect(serializerReads).toBe(1);
+			expect(bigIntSerializerReads).toBe(1);
+		} finally {
+			if (originalBigIntSerializer) Object.defineProperty(BigInt.prototype, 'toJSON', originalBigIntSerializer);
+			else delete BigInt.prototype.toJSON;
+		}
+	});
+
 	it('preserves room seq and delivers nothing when compact encoding throws after JSON succeeds', async () => {
 		server = await createTestServer({ handler: relayHandler() });
 		const jsonPeer = await connectClient(server.wsUrl);
@@ -342,11 +396,13 @@ describe('compact game fan-out (game.fanout:1)', () => {
 			subscribe(compactPeer, TOPIC, 2)
 		]);
 
-		const bad = {
-			toJSON() { return { ok: true }; },
-			get boom() { throw new Error('getter failed'); }
-		};
+		let reads = 0;
+		const bad = { get boom() {
+			if (++reads === 2) throw new TypeError('getter failed');
+			return true;
+		} };
 		expect(() => server.platform.publishGame(null, TOPIC, 'move', bad, 1)).toThrow(TypeError);
+		expect(reads).toBe(2);
 		const next = server.platform.publishGame(null, TOPIC, 'move', { ok: true }, 2);
 		expect(next).toEqual({ seq: 1, delivered: 2 });
 		await Promise.all([

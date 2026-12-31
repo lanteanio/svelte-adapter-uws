@@ -21,3 +21,21 @@ export function checkGameSerialization(ws, platform, topic) {
 	const accepted = platform.publishGame(ws, topic, 'accepted-game', position, 'input-1');
 	platform.send(ws, 'probe', 'application-serialization-checked', { gameRejected, batchRejected, calls, compactReads, seq: accepted.seq });
 }
+
+export function checkGameJsonParity(ws, platform, topic) {
+	class User {
+		constructor(id) { this.id = id; this.passwordHash = 'hidden'; }
+		toJSON() { return { id: this.id }; }
+	}
+	const list = [new User(3)];
+	list.toJSON = () => [{ id: 4 }];
+	platform.publishGame(ws, topic, 'serialized', {
+		user: new User(1), nested: [new User(2)],
+		at: new Date('2026-01-02T03:04:05.000Z'),
+		url: new URL('https://example.test/a')
+	});
+	platform.publishGame(ws, topic, 'array', list);
+	platform.publishGame(ws, topic, 'plain', { dx: 1 });
+	platform.publishGame(ws, topic, 'bytes', Uint8Array.of(7, 8));
+	platform.send(ws, 'probe', 'game-json-parity-checked', null);
+}

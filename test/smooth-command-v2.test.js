@@ -65,6 +65,18 @@ function f32Bytes(u32) {
 }
 
 describe('smooth.command:2 constants and backward compatibility', () => {
+	it('uses JSON for commands and actions with application serializers', () => {
+		const privateValue = { id: 7, passwordHash: 'hidden', toJSON() { return { id: this.id }; } };
+		for (const value of [privateValue, { at: new Date('2026-01-02T03:04:05.000Z') }]) {
+			expect(() => encodeSmoothCommandBatch([{ id: 1, cmd: value }])).toThrow(CompactValueLimitError);
+			expect(() => encodeSmoothCommandBatchV2([{ id: 1, input: value }])).toThrow(CompactValueLimitError);
+			expect(() => encodeSmoothActionV2({ data: value })).toThrow(CompactValueLimitError);
+		}
+		const plain = { dx: 1, dy: -2 };
+		expect(decodeSmoothCommandBatch(encodeSmoothCommandBatch([{ id: 1, cmd: plain }]))).toEqual([{ id: 1, cmd: plain }]);
+		expect(decodeSmoothCommandV2(encodeSmoothCommandBatchV2([{ id: 1, input: plain }]))?.entries).toEqual([{ id: 1, input: plain }]);
+	});
+
 	it('exports pinned constants and feature flags across codec, server, and client', () => {
 		expect(SMOOTH_COMMAND_V2_CAP).toBe('smooth.command:2');
 		expect(SMOOTH_COMMAND_V2_CAPABILITY).toBe('smooth.command:2');
