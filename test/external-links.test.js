@@ -188,6 +188,53 @@ describe('bounded redirect and soft-404 crawl', () => {
 		}
 	}, 10000);
 
+	it('asks another address when a site refuses crawlers its pages', async () => {
+		const answers = {
+			'https://www.npmjs.com/package/known': [403],
+			'https://registry.npmjs.org/known/latest': [200, '{"name":"known","version":"1.0.0"}'],
+			'https://www.npmjs.com/package/unknown': [403],
+			'https://registry.npmjs.org/unknown/latest': [404],
+			'https://www.npmjs.com/package/other': [403],
+			'https://registry.npmjs.org/other/latest': [200, '{"name":"another"}'],
+			'https://www.npmjs.com/package/gone': [404],
+			'https://github.com/owner/repo/commits/main': [429],
+			'https://github.com/owner/repo/commits/main.atom': [200, '<?xml version="1.0"?><feed></feed>'],
+			'https://github.com/owner/repo/commits/lost': [429],
+			'https://github.com/owner/repo/commits/lost.atom': [404],
+			'https://github.com/owner/repo/commits/busy': [429],
+			'https://github.com/owner/repo/commits/busy.atom': [429],
+			'https://example.com/refused': [403]
+		};
+		const fetchImpl = async (url) => {
+			if (!answers[url]) throw new Error('unexpected address ' + url);
+			return new Response(answers[url][1] ?? '', { status: answers[url][0], headers: { 'content-type': 'text/plain' } });
+		};
+		const crawl = async (url) => { const result = await crawlUrl(url, { fetchImpl }); return [result.ok, result.kind]; };
+		expect(await crawl('https://www.npmjs.com/package/known')).toEqual([true, 'stand-in']);
+		expect(await crawl('https://www.npmjs.com/package/unknown')).toEqual([false, 'http-error']);
+		expect(await crawl('https://www.npmjs.com/package/other')).toEqual([false, 'stand-in']);
+		expect(await crawl('https://www.npmjs.com/package/gone')).toEqual([false, 'http-error']);
+		expect(await crawl('https://github.com/owner/repo/commits/main')).toEqual([true, 'stand-in']);
+		expect(await crawl('https://github.com/owner/repo/commits/lost')).toEqual([false, 'http-error']);
+		expect(await crawl('https://github.com/owner/repo/commits/busy')).toEqual([false, 'rate-limited']);
+		expect(await crawl('https://example.com/refused')).toEqual([false, 'http-error']);
+	});
+
+	it('takes the login of the GitHub issue form for an answer and no other redirect', async () => {
+		const login = (form) => 'https://github.com/login?return_to=' + encodeURIComponent(form);
+		const crawl = async (from, to) => {
+			const fetchImpl = async (url) => url === from ? new Response(null, { status: 302, headers: { location: to } }) : new Response('Sign in');
+			const result = await crawlUrl(from, { fetchImpl });
+			return [result.ok, result.kind];
+		};
+		const form = 'https://github.com/lanteanio/svelte-adapter-uws/issues/new/choose';
+		expect(await crawl(form, login(form))).toEqual([true, 'login']);
+		expect(await crawl(form, login('https://github.com/lanteanio/other'))).toEqual([false, 'redirect']);
+		expect(await crawl(form, 'https://github.com/lanteanio/renamed/issues/new/choose')).toEqual([false, 'redirect']);
+		const settings = 'https://github.com/lanteanio/svelte-adapter-uws/settings';
+		expect(await crawl(settings, login(settings))).toEqual([false, 'redirect']);
+	});
+
 	it('recognizes not-found titles/headings without matching ordinary prose', () => {
 		expect(looksLikeSoft404('<title>Page not found</title>')).toBe(true);
 		expect(looksLikeSoft404('<h1>410 Gone</h1>')).toBe(true);

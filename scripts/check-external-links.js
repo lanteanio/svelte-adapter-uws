@@ -148,6 +148,38 @@ export function looksLikeSoft404(html) {
 	return candidates.some((candidate) => notFound.test(candidate));
 }
 
+/** The forms for a new issue need a GitHub account. GitHub answers 404 when the repository is gone. */
+function isFormLogin(redirects) {
+	if (redirects.length !== 1) return false;
+	const { from, to } = redirects[0];
+	const login = new URL(to);
+	return /^https:\/\/github\.com\/lanteanio\/svelte-adapter-uws\/issues\/new(?:\/choose)?$/.test(from) &&
+		login.origin === 'https://github.com' && login.pathname === '/login' && login.searchParams.get('return_to') === from;
+}
+
+/**
+ * npm refuses every crawler its package pages, and GitHub the list of commits.
+ * Both have another address that says whether the page exists.
+ *
+ * @param {string} url
+ * @returns {{ url: string, confirms: (body: string) => boolean } | null}
+ */
+function standInFor(url) {
+	const name = /^https:\/\/www\.npmjs\.com\/package\/([a-z0-9._-]+)$/.exec(url)?.[1];
+	if (name) {
+		return { url: `https://registry.npmjs.org/${name}/latest`, confirms: (body) => {
+			try { return JSON.parse(body).name === name; } catch { return false; }
+		} };
+	}
+	if (/^https:\/\/github\.com\/[^/]+\/[^/]+\/commits\/[^/?]+$/.test(url)) {
+		return { url: url + '.atom', confirms: (body) => /<feed\b/.test(body) };
+	}
+	return null;
+}
+
+/** Answers 403 to every program and has no other address to ask. A browser opens the article. */
+const BROWSERS_ONLY = new Set(['https://unetworkingab.medium.com/millions-of-active-websockets-with-node-js-7dc575746a01']);
+
 /** Crawl one URL with manual, bounded redirect handling. */
 export async function crawlUrl(startUrl, options = {}) {
 	const fetchImpl = options.fetchImpl || globalThis.fetch;
@@ -157,6 +189,8 @@ export async function crawlUrl(startUrl, options = {}) {
 	const allowPrivate = options.allowPrivate === true;
 	const redirects = [];
 	const seen = new Set();
+	/** @type {ReturnType<typeof standInFor>} */
+	let standIn = null;
 	let current = normalizedHttpUrl(startUrl);
 	if (!current) return { ok: false, kind: 'invalid-url', url: startUrl, redirects, detail: 'URL is not HTTP(S)' };
 
@@ -216,6 +250,16 @@ export async function crawlUrl(startUrl, options = {}) {
 			return { ok: false, kind: 'network-error', url: startUrl, finalUrl: current, status: response.status, redirects, detail: error?.message || String(error) };
 		}
 		clearTimeout(timer);
+		if ((response.status === 403 || response.status === 429) && !redirects.length && !standIn) {
+			standIn = standInFor(current);
+			if (standIn) {
+				current = standIn.url;
+				continue;
+			}
+			if (response.status === 403 && BROWSERS_ONLY.has(current)) {
+				return { ok: true, kind: 'browsers-only', url: startUrl, finalUrl: current, status: response.status, redirects, detail: 'the site answers browsers only, open it by hand' };
+			}
+		}
 		// A rate limit says nothing about the page. GitHub answers it to shared addresses.
 		if (response.status === 429) {
 			return { ok: false, kind: 'rate-limited', url: startUrl, finalUrl: current, status: response.status, redirects, detail: 'HTTP 429, not checked' };
@@ -228,8 +272,15 @@ export async function crawlUrl(startUrl, options = {}) {
 		if (html && looksLikeSoft404(body)) {
 			return { ok: false, kind: 'soft-404', url: startUrl, finalUrl: current, status: response.status, redirects, detail: `HTTP ${response.status} page title/heading reports not found` };
 		}
+		if (isFormLogin(redirects)) {
+			return { ok: true, kind: 'login', url: startUrl, finalUrl: current, status: response.status, redirects, detail: 'GitHub asks for a login before this form' };
+		}
 		if (redirects.length) {
 			return { ok: false, kind: 'redirect', url: startUrl, finalUrl: current, status: response.status, redirects, detail: `redirects to ${current}` };
+		}
+		if (standIn) {
+			const ok = standIn.confirms(body);
+			return { ok, kind: 'stand-in', url: startUrl, finalUrl: current, status: response.status, redirects, detail: `the page refuses crawlers, ${current} ${ok ? 'confirms it' : 'does not know it'}` };
 		}
 		return { ok: true, kind: 'ok', url: startUrl, finalUrl: current, status: response.status, redirects, detail: `HTTP ${response.status}` };
 	}
@@ -282,6 +333,7 @@ async function main() {
 	});
 	const failed = results.filter((result) => !result.ok);
 	console.log(`check-external-links: ${documents.length} documents, ${urls.size} unique HTTP(S) targets`);
+	for (const result of results) if (result.ok && result.kind !== 'ok') console.log(`  ? ${result.url} - ${result.detail}`);
 	for (const entry of invalid) console.error(`  x ${entry.relative}:${entry.line} ${entry.target} - ${entry.failure}`);
 	for (const result of failed) {
 		const sources = urls.get(result.url) || [];
@@ -293,7 +345,7 @@ async function main() {
 		console.error(`check-external-links FAILED: ${invalid.length} invalid and ${failed.length} unreachable/redirected/soft-404 target(s)`);
 		process.exit(1);
 	}
-	console.log('  OK - every external documentation target resolves directly without a soft 404.');
+	console.log('  OK - every external documentation target was found.');
 }
 
 if (isScriptEntry(import.meta.url)) {
