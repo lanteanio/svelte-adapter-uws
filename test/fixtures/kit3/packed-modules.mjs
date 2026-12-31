@@ -10,7 +10,9 @@ import { runNpm } from '../../helpers/run-npm.js';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const fixture = fileURLToPath(new URL('.', import.meta.url));
-const app = mkdtempSync(join(tmpdir(), 'kit3-uws-modules-'));
+// Kit resolves its files to their long names. The Windows temp folder can be the
+// short one, such as RUNNER~1, and the build then misses its own files.
+const app = realpathSync.native(mkdtempSync(join(tmpdir(), 'kit3-uws-modules-')));
 const installed = join(app, 'node_modules', 'svelte-adapter-uws');
 const links = [];
 
@@ -60,7 +62,7 @@ try {
 	const resolve = createRequire(join(installed, 'package.json')).resolve;
 	assert.throws(() => resolve('esbuild'), { code: 'MODULE_NOT_FOUND' });
 	// Catch a link back to the checkout even on a single-drive host.
-	assert.equal(resolve('@sveltejs/kit/package.json'), join(realpathSync(app), 'node_modules/@sveltejs/kit/package.json'));
+	assert.equal(resolve('@sveltejs/kit/package.json'), join(app, 'node_modules/@sveltejs/kit/package.json'));
 	writeFileSync(join(app, 'package.json'), '{"type":"module","private":true}');
 	mkdirSync(join(app, 'src/routes'), { recursive: true });
 	copyFileSync(join(fixture, 'src/app.html'), join(app, 'src/app.html'));
