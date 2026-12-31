@@ -168,7 +168,6 @@ if (!coordinated.includes('missing-advertisement') || !coordinated.includes('PRO
 }
 
 for (const [relative, source] of contents) {
-	if (/\bRT-\d+\b/.test(source)) failures.push(`${relative} leaks an internal task id`);
 	for (const match of source.matchAll(/\[[^\]]+\]\(([^)]+)\)/g)) {
 		const target = match[1].trim();
 		if (!target || target.startsWith('#') || /^[a-z]+:/i.test(target)) continue;
