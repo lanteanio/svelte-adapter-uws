@@ -124,7 +124,7 @@ describe('0.5 to 0.6 executable migration route', () => {
 		expect(lock['adapter.integrity']).toBe('sha512-j/Ss6JbeNQZ1tiuDgqb4s5//CTZ2EHM+LSLKOMu7NbHWcXn1zKgOcAmrJkuvQlUA2OtCB8g9GIigl3N+Y/xViw==');
 		expect(era, 'the compatibility manifest no longer records the baseline era').toBeTruthy();
 		expect(lock['uwebsockets']).toBe(era.uwebsockets);
-		expect(currentPackage.version).toMatch(new RegExp('^' + candidate.adapter.replaceAll('.', '\\.') + '\\.'));
+		expect(currentPackage.version).toMatch(new RegExp('^' + candidate.adapter.replace(/\.x$/, '').replaceAll('.', '\\.') + '\\.'));
 		expect(candidate.uwebsockets).toBe(currentPackage.optionalDependencies['uWebSockets.js']);
 
 		const temp = mkdtempSync(path.join(tmpdir(), 'adapter-uws-migration-'));

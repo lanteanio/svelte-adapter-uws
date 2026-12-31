@@ -11,8 +11,8 @@ that need no recovery action.
 This is the adapter-owned part of the ecosystem index. The sibling packages
 generate and ship their own runtime-owned references on the same release channel:
 
-- [svelte-realtime errors](https://github.com/lanteanio/svelte-realtime/blob/dev/docs/errors.md)
-- [svelte-adapter-uws-extensions errors](https://github.com/lanteanio/svelte-adapter-uws-extensions/blob/dev/docs/errors.md)
+- [svelte-realtime errors](https://github.com/lanteanio/svelte-realtime/blob/main/docs/errors.md)
+- [svelte-adapter-uws-extensions errors](https://github.com/lanteanio/svelte-adapter-uws-extensions/blob/main/docs/errors.md)
 
 | Stable ID | Code or event | Searchable message prefix |
 |---|---|---|

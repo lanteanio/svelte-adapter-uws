@@ -3,9 +3,8 @@
 ## Supported versions
 
 Security fixes target the current stable release published under npm's
-`latest` tag and the current prerelease published under the `next` tag. At the
-time this policy was added, those release lines are `0.5.x` and
-`0.6.0-next.x`, respectively. The npm dist-tags are the source of truth for
+`latest` tag, which is the `0.6.x` line, and the current prerelease under the
+`next` tag when there is a newer one. The npm dist-tags are the source of truth for
 the exact supported releases.
 
 Older releases are not supported. Before reporting a vulnerability, reproduce

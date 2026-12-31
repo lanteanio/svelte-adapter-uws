@@ -73,7 +73,7 @@ const git = {
 	tagObject: 'a'.repeat(40),
 	head: 'b'.repeat(40),
 	clean: true,
-	sourceBranch: 'origin/dev',
+	sourceBranch: 'origin/main',
 	sourceContainsHead: true
 };
 
@@ -658,7 +658,7 @@ describe('release source identity', () => {
 			[context, { ...git, clean: false }],
 			[context, { ...git, tagCommit: 'c'.repeat(40) }],
 			[context, { ...git, sourceContainsHead: false }],
-			[context, { ...git, sourceBranch: 'origin/main' }]
+			[context, { ...git, sourceBranch: 'origin/dev' }]
 		];
 		for (const [env, details] of cases) {
 			expect(validateReleaseContext(env, pkg, details).length).toBeGreaterThan(0);
@@ -675,7 +675,7 @@ describe('candidate dist-tag on the packed tarball', () => {
 		const npmCli = process.env.npm_execpath;
 		expect(npmCli, 'run under npm so npm_execpath names the CLI').toBeTruthy();
 		expect(workflow).toContain('" --tag candidate\n');
-		expect(pkg.publishConfig.tag).toBe('next');
+		expect(pkg.publishConfig.tag).toBe('latest');
 		const directory = mkdtempSync(join(tmpdir(), 'uws-publish-tag-'));
 		/** @type {Array<Record<string, string>>} */
 		const puts = [];

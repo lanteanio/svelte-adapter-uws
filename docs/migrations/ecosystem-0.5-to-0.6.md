@@ -12,10 +12,10 @@ snapshots before changing the data.
 Install the packages your application uses in **one npm command**. Installing
 one package at a time can leave npm trying to resolve 0.5 peers against 0.6.
 For an application using the adapter, extensions and realtime together, run
-the following from the application directory during the 0.6 prerelease.
+the following from the application directory.
 
 ```bash
-npm install --save-exact svelte-adapter-uws@next svelte-adapter-uws-extensions@next svelte-realtime@next
+npm install --save-exact svelte-adapter-uws@0.6 svelte-adapter-uws-extensions@0.6 svelte-realtime@0.6
 ```
 
 Omit packages you do not use. The adapter brings its native addon. If you

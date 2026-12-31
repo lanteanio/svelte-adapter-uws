@@ -5,7 +5,23 @@ All notable changes to `svelte-adapter-uws` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.6.0] - 2026-12-31
+
+This release line adds SvelteKit 3 support and keeps SvelteKit 2 support.
+The adapter installs uWebSockets.js from the upstream archive. You can
+remove the direct dependency from a 0.5 app unless you select your own build.
+
+- WebSocket hooks can authorize subscriptions and deliveries. Presence
+  and cursors share only the public fields you select beyond the default key.
+- Replay tracks each topic's generation alongside its sequence number.
+  Deploy matching browser assets and server workers together.
+- The platform exposes delivery outcomes, pressure signals and metrics.
+  Applications that publish across workers must choose one sequence authority
+  for ordered topics.
+
+Read the [0.5 to 0.6 upgrade guide](./docs/migrations/0.5-to-0.6.md)
+for changes to defaults and application code. For individual builds,
+see the [0.6 prerelease history](https://github.com/lanteanio/svelte-adapter-uws/blob/dev/docs/prereleases.md).
 
 ### Security
 
@@ -1883,24 +1899,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The docs say what each worker keeps for itself with
   [`CLUSTER_WORKERS`](./docs/clustering.md#websocket--clustering), and that
   `throttle()` and `debounce()` need `{ seq: false }` there.
-
-## [0.6.0] - Unreleased
-
-This release line adds SvelteKit 3 support and keeps SvelteKit 2 support.
-The adapter installs uWebSockets.js from the upstream archive. You can
-remove the direct dependency from a 0.5 app unless you select your own build.
-
-- WebSocket hooks can authorize subscriptions and deliveries. Presence
-  and cursors share only the public fields you select beyond the default key.
-- Replay tracks each topic's generation alongside its sequence number.
-  Deploy matching browser assets and server workers together.
-- The platform exposes delivery outcomes, pressure signals and metrics.
-  Applications that publish across workers must choose one sequence authority
-  for ordered topics.
-
-Read the [0.5 to 0.6 upgrade guide](./docs/migrations/0.5-to-0.6.md)
-for changes to defaults and application code. For individual builds,
-see the [0.6 prerelease history](https://github.com/lanteanio/svelte-adapter-uws/blob/dev/docs/prereleases.md).
 
 ## [0.5.12] - 2026-10-23
 

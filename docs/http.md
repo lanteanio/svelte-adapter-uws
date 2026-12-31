@@ -270,9 +270,8 @@ Upstream guards the banner behind `#ifndef UWS_HTTPRESPONSE_NO_WRITEMARK` in
 the build compiles against the pinned `boringssl` and `lsquic` submodules
 (`-DLIBUS_USE_QUIC -DLIBUS_USE_OPENSSL`), not system OpenSSL alone.
 
-`0.6.0-next.98` and `0.6.0-next.99` do not load a self-built addon. They bundle
-the prebuilt one, ignore the override and refuse changed files with
-`ERR_UWS_INTEGRITY`. Use a later release.
+The prereleases `0.6.0-next.98` and `0.6.0-next.99` do not load a self-built
+addon. Use 0.6.0 or later.
 
 Release tags on `uNetworking/uWebSockets.js` (such as `v20.72.0`) live on the
 `binaries` branch and contain a `source_commit` pointer to the matching C++

@@ -40,14 +40,12 @@ speak the identical wire.
 
 - **Canonical location:** `PROTOCOL.md` in the `svelte-adapter-uws` repository.
 - **Revision:** 1.
-- **Date:** 2026-12-11, the date of the last wire change. Once revision 1
-  freezes, this line carries the freeze date.
+- **Date:** 2026-12-31, the day revision 1 froze.
 - **Applies to:** `svelte-adapter-uws` 0.6.0 and later, its bundled client, and
   `svelte-realtime` built on it.
-- **Status: not yet frozen.** Revision 1 freezes when `svelte-adapter-uws`
-  releases 0.6.0 on `main`. Until then a `0.6.0-next.N`
-  prerelease may change any surface of this document incompatibly, so both ends
-  of a connection must run the same prerelease. From the 0.6.0 release on,
+- **Status: frozen** with `svelte-adapter-uws` 0.6.0. The prereleases
+  `0.6.0-next.N` could change any surface of this document incompatibly, so do not
+  mix them with each other or with 0.6.0. From the 0.6.0 release on,
   revision 1 is a backward-compatibility commitment: within the 0.6.x line the
   control-frame shapes, the data-event envelope, the binary `0x03` and `0x04` layouts, and
   the capability-token mechanics in this document will not change
@@ -60,7 +58,7 @@ speak the identical wire.
   can observe until it opts in lands inside this revision rather than as a new
   one and stays provisional until it freezes. **Section 15's wire-status line
   is the single normative status** for its surface. This paragraph and the
-  companion schema restate it. Section 15 freezes with revision 1 at the 0.6.0
+  companion schema restate it. Section 15 is frozen with revision 1 since the 0.6.0
   release. The commitment covers the exact `lantean-cap` CONNECT query carrier
   and its registered tokens
   (section 14.7, appendix C.5), the reliable-stream error registry (appendix C.6),
@@ -1609,7 +1607,7 @@ and no new framing:
   the transport). A client uses the JSON `game` frame whenever it has not
   negotiated binary ingress; the two are interchangeable on the same grant.
 
-**Wire status:** freezes with revision 1 at the 0.6.0 release. The reference
+**Wire status:** frozen with revision 1 since the 0.6.0 release. The reference
 server decodes `game:1` and fans out identically to the JSON lane (`test/relay-oracle.test.js`
 drives a real `0x03` frame end to end). Binary ingress is opt-in (section 5): a
 client that has not negotiated `wire.ingress:1` uses the JSON `game` frame and is
@@ -1659,7 +1657,7 @@ uses section 6.1's numbered header:
   poisons the topic to the JSON envelope for the connection's remainder; a client
   MUST accept the JSON envelope for a `game.fanout` topic at any time.
 
-**Wire status:** freezes with revision 1 at the 0.6.0 release. The capability is
+**Wire status:** frozen with revision 1 since the 0.6.0 release. The capability is
 opt-in and additive (section 5). A subscriber that never advertises
 `game.fanout:1` receives the JSON `game` envelope and is complete and correct. `game.fanout:1` is independent of
 `wire.ingress:1` - a connection may decode compact fan-out while sending JSON
@@ -1949,8 +1947,8 @@ author can ignore all of it:
 - The wire revision detects incompatible builds at connection setup (section 3.1).
   Capability tokens negotiate optional features within that revision.
 - A zero-`hello`, JSON-only client is a fully supported first-class client.
-- This document is revision 1, which freezes for the 0.6.x line with the 0.6.0
-  release (see Meta). From then on the shapes above are stable and only additive
+- This document is revision 1, which is frozen for the 0.6.x line since the 0.6.0
+  release (see Meta). The shapes above are stable and only additive
   changes land within revision 1.
 - Application close codes this protocol gives a meaning form a registry
   (appendix C.7). Its rows are additive within a revision: a peer that does not
@@ -2441,7 +2439,7 @@ binding. A runtime may implement either or both. The reference
 `svelte-adapter-uws` runtime does not terminate QUIC; this section is
 normative for a runtime that claims the binding.
 
-**Wire status:** freezes with revision 1 at the 0.6.0 release (see Meta).
+**Wire status:** frozen with revision 1 since the 0.6.0 release (see Meta).
 The binding is additive within revision 1. Only a session that declares
 `lantean.reliable:1` may open the stream. An older client opens none and an older server keeps section 14.4's
 close-or-ignore behavior. The inner frames and their meanings do not change.

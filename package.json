@@ -1,8 +1,8 @@
 {
 	"name": "svelte-adapter-uws",
-	"version": "0.6.0-next.99",
+	"version": "0.6.0",
 	"publishConfig": {
-		"tag": "next"
+		"tag": "latest"
 	},
 	"description": "Run SvelteKit on uWebSockets.js and serve pages and WebSockets on the same port.",
 	"author": "Kevin Radziszewski",

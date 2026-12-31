@@ -155,7 +155,7 @@ reuse; `s-maxage=0` disables shared-cache reuse and render sharing even when
 That header also applies to error pages and `__data.json`. Keep it
 out of shared layouts and hooks that handle personalized routes.
 
-Builds made with `0.6.0-next.99` or earlier ignore the value and share a
+Builds made before `0.6.0` ignore the value and share a
 response with `s-maxage=0`. To tell the two apart, import
 `handler/ssr-dedup.js` from the build: current builds export
 `SSR_SHARING_CONTRACT` (`{ version: 2, sMaxAgeZeroDeclines: true }`), older

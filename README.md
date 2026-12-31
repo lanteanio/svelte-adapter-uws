@@ -21,7 +21,7 @@ Already on `@sveltejs/adapter-node`? See [Replace adapter-node](#replace-adapter
 ```bash
 npx sv create my-app --template minimal --types ts --no-add-ons --no-install
 cd my-app
-npm install svelte-adapter-uws@next
+npm install svelte-adapter-uws
 npm install -D ws
 ```
 
@@ -81,7 +81,7 @@ before sending private data.
 Install the adapter in your app.
 
 ```bash
-npm install svelte-adapter-uws@next
+npm install svelte-adapter-uws
 ```
 
 Then change the import where you configure the adapter.

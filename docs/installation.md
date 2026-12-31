@@ -27,11 +27,11 @@ The examples use the SvelteKit 3 scaffold's `#lib/*` imports. In `package.json`,
 
 ## Adding the adapter
 
-For the 0.6 prerelease, run this in the application directory. If you also
+Run this in the application directory. If you also
 use extensions or realtime, follow the [combined install](#version-compatibility).
 
 ```bash
-npm install svelte-adapter-uws@next
+npm install svelte-adapter-uws
 ```
 
 Keep the adapter in production dependencies. Installation runs no adapter
@@ -76,7 +76,7 @@ Choose [HTTP](./http.md) or [WebSockets](./websocket.md).
 See [TypeScript setup](./development.md#typescript-setup) to type `event.platform`.
 
 Use the same release line for the adapter, svelte-realtime and
-svelte-adapter-uws-extensions. The 0.6 prereleases support SvelteKit 2 and 3
+svelte-adapter-uws-extensions. The 0.6 releases support SvelteKit 2 and 3
 and wire revision 1. The published package lists its peer ranges and tested
 Kit versions in [installTuple](./releasing.md#install-tuples).
 
@@ -84,7 +84,7 @@ If your app also uses extensions or realtime, install all the packages
 you use in one command to resolve their peers together. Omit unused packages.
 
 ```bash
-npm install --save-exact svelte-adapter-uws@next svelte-adapter-uws-extensions@next svelte-realtime@next
+npm install --save-exact svelte-adapter-uws@0.6 svelte-adapter-uws-extensions@0.6 svelte-realtime@0.6
 ```
 
 Follow the [application upgrade guide](./migrations/ecosystem-0.5-to-0.6.md)
@@ -100,7 +100,7 @@ tarball compiled with `UWS_HTTPRESPONSE_NO_WRITEMARK`; see
 [omitting the uWebSockets response header](./http.md#omitting-the-uwebsockets-response-header)).
 On a network that cannot reach GitHub, [use another adapter](#install-without-access-to-github).
 
-The stable 0.5.12 install uses a Git dependency and requires a Git client on PATH.
+An install of 0.5.12 uses a Git dependency and requires a Git client on PATH.
 
 ```bash
 npm install svelte-adapter-uws@0.5.12 github:uNetworking/uWebSockets.js#v20.69.0

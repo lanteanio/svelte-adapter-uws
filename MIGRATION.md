@@ -10,14 +10,14 @@ guides do not move when a newer transition becomes current.
 ## Version selection
 
 <!-- compatibility-migration:start -->
-For the archived [0.4.x to 0.5.x guide](./docs/migrations/0.4-to-0.5.md), pin `svelte-adapter-uws@0.5.12`. The `@latest` and `@next` dist-tags move as releases are promoted; `@next` currently follows the `0.6.0-next` prerelease line. The active [0.5.x to 0.6.x guide](./docs/migrations/0.5-to-0.6.md) follows that prerelease line. See the compatibility guidance in the [README](./docs/installation.md#version-compatibility) before choosing a dist-tag.
+For the archived [0.4.x to 0.5.x guide](./docs/migrations/0.4-to-0.5.md), pin `svelte-adapter-uws@0.5.12`. The `@latest` dist-tag names the current stable release. For an app on 0.5, read the [0.5.x to 0.6.x guide](./docs/migrations/0.5-to-0.6.md), or stay on 0.5 with `svelte-adapter-uws@0.5`. See the compatibility guidance in the [README](./docs/installation.md#version-compatibility) before choosing a dist-tag.
 <!-- compatibility-migration:end -->
 
 ## Migration paths
 
 | From  | To    | Lifecycle                                   | Guide                                             |
 | ----- | ----- | ------------------------------------------- | ------------------------------------------------- |
-| 0.5.x | 0.6.x | Active prerelease transition                | [0.5.x to 0.6.x](./docs/migrations/0.5-to-0.6.md) |
+| 0.5.x | 0.6.x | Active                                      | [0.5.x to 0.6.x](./docs/migrations/0.5-to-0.6.md) |
 | 0.4.x | 0.5.x | Archived; factual and link corrections only | [0.4.x to 0.5.x](./docs/migrations/0.4-to-0.5.md) |
 
 For upgrades spanning all three packages, follow the permanent
