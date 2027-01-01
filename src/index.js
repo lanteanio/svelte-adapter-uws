@@ -1390,13 +1390,17 @@ export default function (opts = {}) {
 			});
 			// The copied runtime lives in the app, but only the adapter declares
 			// parse5. Anchor the generated import there, including on strict
-			// installs where transitive dependencies are not hoisted.
+			// installs where transitive dependencies are not hoisted. A server
+			// without a waiting room never loads it.
 			writeFileSync(
 				out + '/utils/html-parser.js',
 				"import { createRequire } from 'node:module';\n" +
 				"import { pathToFileURL } from 'node:url';\n" +
-				"const adapter = createRequire(import.meta.resolve('svelte-adapter-uws/package.json'));\n" +
-				"export const { parse } = await import(pathToFileURL(adapter.resolve('parse5')).href);\n"
+				'export let parse;\n' +
+				'export async function loadHtmlParser() {\n' +
+				"\tconst adapter = createRequire(import.meta.resolve('svelte-adapter-uws/package.json'));\n" +
+				"\t({ parse } = await import(pathToFileURL(adapter.resolve('parse5')).href));\n" +
+				'}\n'
 			);
 			// Only the built server resolves the provider. Import failures there
 			// must reach startup, including errors in the provider's dependencies.

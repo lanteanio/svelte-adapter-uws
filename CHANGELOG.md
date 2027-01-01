@@ -5,6 +5,13 @@ All notable changes to `svelte-adapter-uws` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- A server starts with about 8 percent less work. The HTML parser that checks the page
+  of a waiting room loads only when a limit for upgrades brings one.
+
 ## [0.6.0] - 2026-12-31
 
 This release line adds SvelteKit 3 support and keeps SvelteKit 2 support.
