@@ -116,7 +116,8 @@ export function httpRequest(one, port, number, due = '', extra = '') {
 /** A process of the runner: answers each message with what the handler of its type returns. @param {Record<string, (message: any) => any>} handlers */
 export function serve(handlers) {
 	process.on('message', async (/** @type {any} */ message) => {
-		try { process.send?.({ id: message.id, result: await handlers[message.type](message) }); }
+		const handler = handlers[message.type];
+		try { process.send?.({ id: message.id, result: await handler(message) }); }
 		catch (error) { process.send?.({ id: message.id, error: String(/** @type {any} */ (error)?.stack ?? error) }); }
 	});
 	process.on('disconnect', () => process.exit(0));

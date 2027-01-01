@@ -10,8 +10,9 @@ const median = (/** @type {number[]} */ values) => {
 };
 
 /**
- * The median of every number for every path and arm, and how far the middle
- * half of the windows lies apart.
+ * The median of every number for every path and arm, and the lower quarter of the
+ * instructions: a compiler that wakes up in one of the measurements moves the
+ * median, but not that one.
  * @param {string} text
  */
 export function collect(text) {
@@ -36,18 +37,14 @@ export function collect(text) {
 		path, group, profiles, arms: new Map([...windows].map(([arm, list]) => {
 			const middle = (/** @type {(one: any) => number} */ of) => median(list.map(of));
 			const work = (/** @type {any} */ one) => one.user + one.kernel;
-			/** The middle half of the values, as a share of the median. @param {(one: any) => number} of */
-			const spread = (of) => {
-				const sorted = list.map(of).toSorted((a, b) => a - b), at = (/** @type {number} */ part) => sorted[Math.round((sorted.length - 1) * part)];
-				return (at(0.75) - at(0.25)) / median(sorted);
-			};
+			const sorted = list.map(work).toSorted((a, b) => a - b), at = (/** @type {number} */ part) => sorted[Math.round((sorted.length - 1) * part)];
 			/** @type {Record<string, number>} */
 			const by = {};
 			for (const call of new Set(list.flatMap((one) => Object.keys(one.by)))) by[call] = middle((one) => one.by[call] ?? 0);
 			return [arm, {
 				windows: list.length, work: middle(work), user: middle((one) => one.user), kernel: middle((one) => one.kernel), cpu: middle((one) => one.cpu), objects: median(list.flatMap((one) => one.objects ?? [])),
 				calls: middle((one) => one.calls), bytes: middle((one) => one.bytes), rate: middle((one) => one.rate), p50: middle((one) => one.p50), p99: middle((one) => one.p99), busy: middle((one) => one.busy),
-				memory: middle((one) => one.memory), spread: spread(work), cpuSpread: spread((one) => one.cpu), by
+				memory: middle((one) => one.memory), low: at(0.25), spread: (at(0.75) - at(0.25)) / median(sorted), by
 			}];
 		}))
 	}));
@@ -68,9 +65,14 @@ const GROUPS = { engine: 'V8', compiler: 'V8', JSON: 'V8', 'copying and memory':
 export function judge(row, { paths, rows, arm, before, again, others, json }) {
 	const mine = row.arms.get(arm), old = row.arms.get(before), control = row.arms.get(again), one = paths.find((path) => path.name === row.path);
 	const best = others.map((name) => ({ name, cpu: row.arms.get(name)?.cpu ?? Infinity })).toSorted((a, b) => a.cpu - b.cpu)[0];
-	const change = mine && old ? mine.work / old.work : NaN, noise = mine && control ? Math.abs(control.work / mine.work - 1) : NaN;
-	// Half of the spread of both arms, and what two identical servers differ by.
-	const doubt = Math.max(noise, ((mine?.spread ?? 0) + (old?.spread ?? 0)) / 2, 0.01);
+	/** Of the median and the lower quarter the one that says less. @param {any} a @param {any} b */
+	const ratio = (a, b) => {
+		const middle = a.work / b.work, low = a.low / b.low;
+		return (middle - 1) * (low - 1) <= 0 ? 1 : Math.abs(middle - 1) < Math.abs(low - 1) ? middle : low;
+	};
+	const change = mine && old ? ratio(mine, old) : NaN, noise = mine && control ? Math.abs(control.work / mine.work - 1) : NaN;
+	// Twice what two identical servers differ by, and never less than two percent.
+	const doubt = Math.max(Number.isNaN(noise) ? 0 : noise * 2, 0.02);
 	/** The least a path costs: a measured one, or the sum of others that do the same work. */
 	const least = (/** @type {string} */ name) => {
 		const other = rows.find((candidate) => candidate.path === name), entry = paths.find((path) => path.name === name);
@@ -86,7 +88,7 @@ export function judge(row, { paths, rows, arm, before, again, others, json }) {
 	}
 	return {
 		row, one, mine, old, control, change, noise, doubt, best, bare: row.arms.get('bare'), floor,
-		lost: change - 1 > doubt * 1.5 ? change - 1 : 0, won: 1 - change > doubt * 1.5 ? 1 - change : 0,
+		lost: change - 1 > doubt ? change - 1 : 0, won: 1 - change > doubt ? 1 - change : 0,
 		behind: mine && best && Number.isFinite(best.cpu) ? mine.cpu / best.cpu : NaN, distance: mine && floor ? mine.work / floor.work : NaN
 	};
 }

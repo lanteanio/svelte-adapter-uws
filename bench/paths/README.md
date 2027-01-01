@@ -10,20 +10,25 @@ node bench/paths/constants.mjs
 node bench/paths/table.mjs bench/paths/work/results.jsonl
 ```
 
+`node bench/paths/develop.mjs` measures the build and the development server with the same installed packages.
+
 It needs Linux, `perf`, a C compiler, `openssl` and the right to count system calls (root, or `kernel.perf_event_paranoid` at -1). Give the server both halves of one core of its own.
 
 | Option | What it does |
 | --- | --- |
 | `--path "publish to"`, `--path connect` | Only the paths with this in the name, or of this group. Repeat it for more |
 | `--arm uws --arm again` | Only some of the servers |
-| `--rounds 3`, `--seconds 0.7` | How often, and how long one measurement takes |
+| `--rounds 3`, `--turns 3`, `--seconds 0.7` | New server processes, measurements of each, and how long one takes |
+| `--together` | All servers at the same time, measured in turns that go back and forth. For times, on an idle machine |
+| `--limit` | The highest rate at which every reader gets every message and 99 percent within 100 ms |
+| `--objects` | Also count the bytes of JavaScript objects |
 | `--profile` | Also say who uses the time: the kernel, the library, the adapter, the app, the engine or the garbage collector |
 | `--standing` | What a server costs that has nothing to do: start, memory, and memory for a connection, a subscription and a topic |
 | `--arms file`, `--paths file`, `--app folder` | Other packages, other paths, another app. `arms.mjs` and `paths.mjs` say what such a file holds |
 
 ## How it measures
 
-All servers of a path run at the same time on the same core, and the load goes to one of them after the other, then back in the opposite order. So a slow change of the machine hits all of them. The next round starts new processes in another order.
+One server after the other starts on the same core, works until its code is compiled, and is measured several times. The next round starts new processes in another order. A rendered page needs about 100,000 requests until V8 has compiled all of it, so those paths take half a minute for each server. A server that waits for its turn cools down: V8 makes its heap smaller and throws code away. With `--together` each one works again before it is measured.
 
 `again` is the same version as `uws` in another process. What differs between the two is noise, and a difference that is not larger says nothing.
 

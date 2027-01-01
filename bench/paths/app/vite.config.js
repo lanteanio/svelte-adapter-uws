@@ -20,7 +20,7 @@ export default defineConfig({
 					// The plain handler has no subscribe hook that could decide.
 					authorizeWireSubscribe: false,
 					compression: build === 'deflate',
-					allowSystemTopicSubscribe: build === 'plugins'
+					allowSystemTopicSubscribe: build === 'plugins' || build === 'wire'
 				}
 			})
 		}),

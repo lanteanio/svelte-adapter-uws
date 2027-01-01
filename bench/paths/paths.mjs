@@ -4,6 +4,7 @@
 //   name, group   the row in the table
 //   build         which build of the app answers: plain, hooks or deflate
 //   env           extra environment of the server
+//   only, without adapters or servers that take part, or do not
 //   connections   how many clients take part
 //   hello(i)      what client i sends first. A frame with a "ref" is answered.
 //   warm          seconds to run first
@@ -158,6 +159,12 @@ const plugins = [
 	{ name: 'rate limit for each message', fan: undefined, connections: 32, send: message('limit', 100) }
 ].map((path) => ({ group: 'plugins', build: 'plugins', fan: true, connections: 50, ...path }));
 
+const wire = [
+	{ name: 'publishWire, 50 readers of binary frames', hello: () => ['{"type":"hello","caps":["bench.place:1"]}', subscribe('bench')], send: message('place', 100) },
+	{ name: 'publishWire, readers without binary frames', hello: observed('bench'), send: message('place', 100) },
+	{ name: 'shared document, one types and 50 see it', hello: () => ['{"type":"hello","caps":["crdt.protocol:1"]}', subscribe('__crdt:page')], send: () => text({ op: 'type' }) }
+].map((path) => ({ group: 'wire', build: 'wire', fan: true, timed: false, connections: 50, rate: 1000, without: ['uws-old', 'bare', 'floor'], ...path }));
+
 const two = { CLUSTER_WORKERS: '2' };
 /** @type {any[]} */
 const workers = [
@@ -208,6 +215,9 @@ const least = {
 	'group, publish to 50 members': [fifty],
 	'replay, publish to 50 readers': [fifty],
 	'replay, 100 missed messages to one': ['echo with platform.send, 10 KB'],
+	'publishWire, 50 readers of binary frames': [fifty],
+	'publishWire, readers without binary frames': [fifty],
+	'shared document, one types and 50 see it': [fifty],
 	'queue, one task for each message': [echoed],
 	'rate limit for each message': [echoed],
 	'two workers, echo with platform.send': [echoed],
@@ -219,4 +229,4 @@ const least = {
 /** @param {any} path */
 const size = ({ group, name, json }) => json ?? (/^publish|^group|^workers/.test(group) || name.includes('platform.send') ? (name.includes('10 KB') ? 10_240 : name.includes('1 KB') || name.includes('do not read') ? 1024 : 100) : 0);
 
-export const paths = [...http, ...connect, ...topics, ...messages, ...fan, ...plugins, ...workers].map((path) => ({ least: least[path.name], ...path, json: size(path) }));
+export const paths = [...http, ...connect, ...topics, ...messages, ...fan, ...plugins, ...wire, ...workers].map((path) => ({ least: least[path.name], ...path, json: size(path) }));

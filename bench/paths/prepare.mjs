@@ -23,10 +23,10 @@ export const size = (folder) => existsSync(folder) ? readdirSync(folder, { withF
 }, 0) : 0;
 
 /**
- * @param {{ arms: any[], builds: string[], app: string, work: string, node: string }} options
+ * @param {{ arms: any[], builds: string[], paths: any[], app: string, work: string, node: string }} options
  * @returns {void}
  */
-export function prepare({ arms, builds, app, work, node }) {
+export function prepare({ arms, builds, paths, app, work, node }) {
 	mkdirSync(work, { recursive: true });
 	if (!existsSync(path.join(work, 'key.pem'))) {
 		execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-days', '3650', '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1', '-keyout', path.join(work, 'key.pem'), '-out', path.join(work, 'cert.pem')], { stdio: 'ignore' });
@@ -51,6 +51,7 @@ export function prepare({ arms, builds, app, work, node }) {
 			writeFileSync(marker, text);
 		}
 		for (const build of builds) {
+			if (paths.every((one) => (one.build ?? 'plain') !== build || one.without?.includes(arm.name))) continue;
 			const record = path.join(folder, `built-${build}.json`), from = fingerprint(path.join(folder, 'src')) + readFileSync(path.join(folder, 'vite.config.js'), 'utf8').length + text;
 			if (existsSync(record) && JSON.parse(readFileSync(record, 'utf8')).from === from) continue;
 			const begun = performance.now();

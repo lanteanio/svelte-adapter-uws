@@ -222,7 +222,7 @@ async function connect(arm, one, server, round) {
  * @param {any} one @param {number} round
  */
 async function measure(one, round) {
-	const turn = arms.filter((arm) => (one.only === undefined || one.only.includes(arm.adapter)) && (arm.can === undefined || arm.can(one)));
+	const turn = arms.filter((arm) => (one.only === undefined || one.only.includes(arm.adapter)) && !one.without?.includes(arm.name) && (arm.can === undefined || arm.can(one)));
 	// Nobody is always first. An arm that needs the answer of another one comes after it.
 	const order = turn.map((_, i) => turn[(i + round * 3) % turn.length]).toSorted((a, b) => Number(a.program !== undefined) - Number(b.program !== undefined));
 	const seconds = Number(args.seconds) * (one.longer ?? 1), turns = Number(args.turns), unit = one.spread ? one.connections : 1;
@@ -331,7 +331,7 @@ const LIMIT = 100_000;
  */
 async function climb(one, round) {
 	const seconds = Math.max(2, Number(args.seconds)), unit = one.spread ? one.connections : 1;
-	const turn = arms.filter((arm) => (one.only === undefined || one.only.includes(arm.adapter)) && (arm.can === undefined || arm.can(one)));
+	const turn = arms.filter((arm) => (one.only === undefined || one.only.includes(arm.adapter)) && !one.without?.includes(arm.name) && (arm.can === undefined || arm.can(one)));
 	for (let i = 0; i < turn.length; i++) {
 		const arm = turn[(i + round) % turn.length];
 		/** @type {any} */
@@ -426,7 +426,7 @@ if (arms.some((arm) => arm.program === 'floor')) {
 	mkdirSync(args.work, { recursive: true });
 	execFileSync('cc', ['-O3', '-o', path.join(args.work, 'floor'), path.join(here, 'floor.c')], { stdio: 'inherit' });
 }
-prepare({ arms: arms.filter((arm) => arm.program === undefined), builds, app: args.app, work: args.work, node: args.node });
+prepare({ arms: arms.filter((arm) => arm.program === undefined), builds, paths, app: args.app, work: args.work, node: args.node });
 mkdirSync(path.dirname(args.out), { recursive: true });
 const version = (/** @type {any} */ arm) => existsSync(path.join(folder(arm), 'node_modules', arm.adapter, 'package.json')) ? JSON.parse(readFileSync(path.join(folder(arm), 'node_modules', arm.adapter, 'package.json'), 'utf8')).version : null;
 record({
