@@ -32,6 +32,7 @@ supposed to rewrite a source file or a committed golden.
 | One header walk in place of the static lane's lookups | `node bench/41-static-header-walk-ab.mjs` | requests/s per arm through the built `serveStatic`: the shipped framing lookup and seven header lookups, one `req.forEach` collecting the same nine values, and the lookups a second time as the control | The walk costs about as much as bench/39 priced it on top of the lookups, so replacing them saves nothing; read the walk against the control, not against zero. Loopback saturation on one asset. |
 | Resolution gate on rendered requests | `node bench/42-resolution-gate-cost.mjs` | ns per call on six paths and their mix, for the gate before and after the exact-mount change, each with and without a mounted admin route, and the old gate a second time as the control | Pure path work against the shipped route registry; excludes the request, the render and the network. A dot segment is the one shape that still pays the URL parse. |
 | Host check in the request origin, and the same-origin Origin check | `node bench/43-origin-host-check-cost.mjs` | ns per call: the old `get_origin` body, the shipped `originFromHeaders`, and the old body again as the control, without and with the three proxy headers, beside `new Request()` alone for scale; then the old and shipped `isOriginAllowed` and a control | The check is tens of nanoseconds per rendered request against microseconds for the Request alone; the Origin check runs once per upgrade or auth POST. Pure header-string work, no sockets. |
+| Many small messages to many readers, by the place they are published from | `node bench/hook-publish/run.mjs old=<build> new=<build> again=<old build>` | Per rate and build: messages/s that arrived, p50/p99 from the moment a message was due, CPU per message, and with `PERF=1` the writes and instructions for one delivered message | Linux, loopback, one server process. Read a difference against `again`, the old build a second time. A build that falls behind stops at that rate. |
 | Publish-egress ledger reclamation and eviction policy | `node bench/37-egress-ledger-ab.mjs` | ns per publish, median and p90, on four ledger shapes, plus an independent enforcement oracle | The clock advances every publish on purpose: a frozen intra-window clock gives every resident window the same start and flatters any reclamation design. Read each arm against the CONTROL column, not against zero - the control is the same module loaded twice, so its spread is that shape's noise floor, and it has run as wide as 22%. |
 
 The normal test gate does not consume these timings. It uses deterministic
@@ -134,6 +135,17 @@ command; if you change them, the changed command is the profile identity.
 | Compressed bytes on live uWS | `node bench/ws-compression-ab.mjs` | native | TCP-observed bytes/frame; loopback compression history and payload corpus constrain it. |
 | Compression CPU scaling | `node bench/ws-compression-cpu.mjs` | native | microseconds/publish by mode and subscriber count; synchronous loop isolates server work and is not end-to-end latency. |
 | Fan-out overload recovery | `node bench/ws-fanout-recovery.mjs` | native | buffered bytes, backpressured connections, recovery time, and close posture; loopback timing can vary, especially the optional close observation. |
+
+### Messages published in a hook
+
+`bench/hook-publish/app` is a small app that publishes from a message hook, a
+subscribe hook, a timer and an HTTP handler. Copy it once for each build to
+compare, run `npm install` and `npm install svelte-adapter-uws@<version or
+tarball>` in the copy, then `npx vite build`. `ADAPTER=svelte-adapter-ws` or
+`ADAPTER=svelte-adapter-bunserve` in front of the build makes one of those, and
+`bun=<build>@<path to bun>` starts it with Bun. Every step sends at a fixed rate
+whether the server keeps up or not, so a server that cannot shows it in the p99.
+The other settings are at the top of `run.mjs`.
 
 ### Memory during repeated map writes
 
