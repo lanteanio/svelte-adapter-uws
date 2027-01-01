@@ -60,6 +60,7 @@ generate and ship their own runtime-owned references on the same release channel
 | [ADAPTER-ERR-LOOP-HELD](#adapter-err-loop-held) | `ws.loop-held` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket event=ws.loop-held severity=warn] A connection sent faster than its frames could be handled, kept everything else waiting and was closed.` |
 | [ADAPTER-ERR-HTTP-LOOP-HELD](#adapter-err-http-loop-held) | `http.loop-held` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.http event=http.loop-held severity=warn] A connection sent HTTP requests faster than they could be handled, kept everything else waiting and was closed.` |
 | [ADAPTER-ERR-DESCRIPTORS-LOW](#adapter-err-descriptors-low) | `runtime.connection.descriptors-low` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.connection event=runtime.connection.descriptors-low severity=warn] New connections are closed because the process has nearly no file descriptors left.` |
+| [ADAPTER-ERR-UPGRADE-CAPACITY](#adapter-err-upgrade-capacity) | `runtime.websocket-upgrade.capacity` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket-upgrade event=runtime.websocket-upgrade.capacity severity=warn] New WebSocket connections are refused with 503.` |
 | [ADAPTER-ERR-SUBSCRIBE-OPEN](#adapter-err-subscribe-open) | `runtime.subscription.open` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.subscription event=runtime.subscription.open severity=warn] Any client can subscribe to any topic. Check access in subscribeBatch if present, or in subscribe. To require a server grant for each topic, set websocket.authorizeWireSubscribe to "strict". Set it to false to declare public access.` |
 | [ADAPTER-ERR-SUBSCRIBE-UNGRANTED](#adapter-err-subscribe-ungranted) | `runtime.subscription.ungranted` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.subscription event=runtime.subscription.ungranted severity=warn] A client subscription was refused because the handler exports upgrade and nothing granted the topic. Grant it with platform.subscribe(ws, topic), or check access in subscribeBatch if present or in subscribe. Only if every topic is public, set websocket.authorizeWireSubscribe to false.` |
 | [ADAPTER-ERR-SNAPSHOT-UNHELD](#adapter-err-snapshot-unheld) | `runtime.subscription.snapshot-unheld` | `[lantean/diagnostic source=svelte-adapter-uws component=runtime.subscription event=runtime.subscription.snapshot-unheld severity=warn] A client asked for the snapshot of a topic its connection does not hold, such as the people or the cursors of a room, and was refused. Its page stays empty. Read the topic on that page with on(topic), or grant it on the server with platform.subscribe(ws, topic).` |
@@ -181,6 +182,7 @@ Indexed events:
 - `ws.loop-held` - [ADAPTER-ERR-LOOP-HELD](#adapter-err-loop-held)
 - `http.loop-held` - [ADAPTER-ERR-HTTP-LOOP-HELD](#adapter-err-http-loop-held)
 - `runtime.connection.descriptors-low` - [ADAPTER-ERR-DESCRIPTORS-LOW](#adapter-err-descriptors-low)
+- `runtime.websocket-upgrade.capacity` - [ADAPTER-ERR-UPGRADE-CAPACITY](#adapter-err-upgrade-capacity)
 - `runtime.subscription.open` - [ADAPTER-ERR-SUBSCRIBE-OPEN](#adapter-err-subscribe-open)
 - `runtime.subscription.ungranted` - [ADAPTER-ERR-SUBSCRIBE-UNGRANTED](#adapter-err-subscribe-ungranted)
 - `runtime.subscription.snapshot-unheld` - [ADAPTER-ERR-SNAPSHOT-UNHELD](#adapter-err-snapshot-unheld)
@@ -805,6 +807,18 @@ searchable log prefix is:
 - **Next action:** Raise the limit of descriptors (ulimit -n, LimitNOFILE, nofile) if your visitors need more connections. For `address`, limit the connections of one address in the firewall or in the proxy. If that address is a proxy of yours, set ADDRESS_HEADER or TRUSTED_PROXIES.
 - **Runtime help:** `docs/errors.md#adapter-err-descriptors-low`
 - **Runtime sources:** [src/runtime/handler/lifecycle.js](../src/runtime/handler/lifecycle.js)
+
+<a id="adapter-err-upgrade-capacity"></a>
+## `ADAPTER-ERR-UPGRADE-CAPACITY`
+
+- **Code/event:** `runtime.websocket-upgrade.capacity`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-uws component=runtime.websocket-upgrade event=runtime.websocket-upgrade.capacity severity=warn] New WebSocket connections are refused with 503.`
+- **Cause:** The attribute `reason` says why. `connection_capacity`: this worker holds `upgradeAdmission.maxConnections` connections. `over_capacity`: `maxConcurrent` upgrades are being answered at this moment, often because an upgrade hook waits for something slow. `deferred_overflow`: more upgrades wait for their turn than `maxDeferred` allows. `cursor_lane`: the part of `maxConcurrent` that is set aside for cursor connections is taken. `siege`: the protection posture refuses new connections, and `ws.protection-posture.transition` in the log says what raised it. `shutdown`: the shutdown hook of the app is running.
+- **Consequence:** The client gets 503 with `Retry-After`. The bundled client tries again by itself, and the page shows what it had until then. Somebody who opens the WebSocket path in a browser gets a 503 page. Pages, files and open connections are not affected.
+- **Automatic recovery:** New connections are taken again as soon as there is room. A server that shuts down takes none any more.
+- **Next action:** Nothing for `shutdown`. Otherwise compare the limit in websocket.upgradeAdmission with the connections that your visitors need, and look for a slow upgrade hook when the reason is `over_capacity`. The first refusal of a reason is written at once. `repeated` counts the others of that minute, in a second line.
+- **Runtime help:** `docs/errors.md#adapter-err-upgrade-capacity`
+- **Runtime sources:** [src/runtime/utils/refused-upgrades.js](../src/runtime/utils/refused-upgrades.js)
 
 <a id="adapter-err-subscribe-open"></a>
 ## `ADAPTER-ERR-SUBSCRIBE-OPEN`

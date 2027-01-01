@@ -20,6 +20,7 @@ import { waitingRoomRenderer } from './waiting-room-renderer-bridge.js';
 import { PRESSURE_REASON_CODES } from './observability-manifest.js';
 import { ADAPTER_ERROR_IDS, REQUEST_CLOSED_DETAIL, adapterConsoleLine, adapterErrorMessage, adapterErrorDefinition } from './error-registry.js';
 import { emitLifecycleEvent, emitOperationalEvent, formatDiagnostic, diagnosticError } from './diagnostic.js';
+import { createRefusedUpgradeReport } from './utils/refused-upgrades.js';
 import { privateValueMetadata } from './utils/observability-privacy.js';
 import { probeOsPressureSources, emitPressureMetricTelemetry } from './utils/os-pressure.js';
 import { parseCookies, createCookies } from './cookies.js';
@@ -886,6 +887,7 @@ if (WS_ENABLED) {
 	// pacing queue is bounded by maxDeferred. State + queue live inside the
 	// factory closure.
 	const admission = createUpgradeAdmission(wsOptions.upgradeAdmission);
+	const reportRefusedUpgrade = createRefusedUpgradeReport(threadId);
 	const { tryAcquireAddress, firstMessage } = admission;
 	const needsConnectionPermit = admission.maxConnections > 0 || tryAcquireAddress !== null;
 	/** @type {{ requestId: string, traceContext: unknown, upgradeDebug: unknown, startedAt: number, requireGrants: boolean, permit: boolean | string } | null} */
@@ -2215,6 +2217,7 @@ if (WS_ENABLED) {
 				if (rejectFramingEarly()) return;
 				mUpgradeRejected?.inc({ reason: 'shutdown' });
 				traceUpgradeRejection(req, undefined, 'shutdown', res);
+				reportRefusedUpgrade('shutdown');
 				if (wsDebug) debugUpgradeRefused(debugRequestId(req), debugPeerScope(res), 503, 'shutdown');
 				serveUpgradeRefusal(SHUTDOWN_REFUSAL);
 				return;
@@ -2228,6 +2231,7 @@ if (WS_ENABLED) {
 				const reason = recordAdmissionRefusal(counters.activePosture, 'siege');
 				mUpgradeRejected?.inc({ reason });
 				traceUpgradeRejection(req, undefined, 'siege', res);
+				reportRefusedUpgrade('siege');
 				if (wsDebug) debugUpgradeRefused(debugRequestId(req), debugPeerScope(res), 503, 'siege');
 				serveUpgradeRefusal();
 				return;
@@ -2247,6 +2251,7 @@ if (WS_ENABLED) {
 				if (!isCursor) admission.noteCapacityRejection();
 				mUpgradeRejected?.inc({ reason });
 				traceUpgradeRejection(req, undefined, isCursor ? 'cursor_lane' : 'over_capacity', res);
+				reportRefusedUpgrade(reason);
 				if (wsDebug) debugUpgradeRefused(debugRequestId(req), debugPeerScope(res), 503, isCursor ? 'cursor_lane' : 'over_capacity');
 				serveUpgradeRefusal();
 				return;
@@ -2274,6 +2279,7 @@ if (WS_ENABLED) {
 				mUpgradeRejected?.inc({ reason });
 				mUpgradeDeferredRejected?.inc();
 				traceUpgradeRejection(null, hdrs, 'deferred_overflow', directPeerTrusted);
+				reportRefusedUpgrade('deferred_overflow');
 				if (wsDebug) debugUpgradeRefused(requestId, debugClientScope(clientIp), 503, 'deferred_overflow');
 				releaseInFlight();
 				serveUpgradeRefusal();
@@ -2282,6 +2288,7 @@ if (WS_ENABLED) {
 			function rejectForShutdown(hdrs, requestId, clientIp) {
 				mUpgradeRejected?.inc({ reason: 'shutdown' });
 				traceUpgradeRejection(null, hdrs, 'shutdown', directPeerTrusted);
+				reportRefusedUpgrade('shutdown');
 				if (wsDebug) debugUpgradeRefused(requestId, debugClientScope(clientIp), 503, 'shutdown');
 				releaseInFlight();
 				serveUpgradeRefusal(SHUTDOWN_REFUSAL);
@@ -2295,6 +2302,7 @@ if (WS_ENABLED) {
 				const reason = recordAdmissionRefusal(counters.activePosture, 'connection_capacity');
 				mUpgradeRejected?.inc({ reason });
 				traceUpgradeRejection(req, undefined, 'connection_capacity', res);
+				reportRefusedUpgrade('connection_capacity');
 				if (wsDebug) debugUpgradeRefused(debugRequestId(req), debugPeerScope(res), 503, 'connection_capacity');
 				releaseInFlight();
 				serveUpgradeRefusal();
@@ -4298,6 +4306,9 @@ if (WS_ENABLED) {
 		}
 		// Both capacity refusals below, the accessible page and the plain one.
 		if (navigationRefusedForFraming(res, req)) return;
+		reportRefusedUpgrade(postureLevel() === 'siege' ? 'siege'
+			: admission.connectionHeadroom === 0 ? 'connection_capacity'
+			: admission.maxConcurrent > 0 && admission.inFlight >= admission.maxConcurrent ? 'over_capacity' : 'deferred_overflow');
 		if (html) {
 			sendWaitingRoomPage(res, {
 				body: buildAccessibleCapacityRefusalPage(),
