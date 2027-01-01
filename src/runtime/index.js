@@ -25,6 +25,7 @@ import { shareStaticFiles } from './handler/static-files.js';
 import { takeWaitingConnections } from './utils/accept-queue.js';
 import { readFdLimits, fdPreflightWarning } from './utils/fd-limit.js';
 import { createSdNotify } from './utils/sd-notify.js';
+import { keepObjectsYoung } from './utils/young-objects.js';
 import { emitOperationalDiagnostic, listenFailureDiagnostic } from './utils/operational-diagnostic.js';
 import { emitLifecycleEvent, emitOperationalEvent, diagnosticError } from './diagnostic.js';
 import { ADAPTER_ERROR_IDS, adapterConsoleLine } from './error-registry.js';
@@ -1957,6 +1958,7 @@ if (is_primary) {
 		// surfaces as an unhandled promise rejection and crashes the
 		// process - which is the right behavior for boot failure.
 		await start(host, port);
+		keepObjectsYoung();
 		bootEnded();
 		// An instance that took a signal mid-boot is already draining and about to
 		// exit, so it never announces itself READY - telling the supervisor it came
@@ -2114,6 +2116,8 @@ if (is_primary) {
 			// be handed connections on its way out, or its App is already closing.
 			if (!workerExiting && !isDraining()) parentPort.postMessage({ type: 'descriptor', descriptor: getDescriptor() });
 		}
+
+		keepObjectsYoung();
 
 		// Handler graph is live: drain any relay / control traffic that arrived
 		// during init, in arrival order, then switch to live dispatch.
