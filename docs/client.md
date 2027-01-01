@@ -605,7 +605,7 @@ connection.sendQueued({ type: "join", topic: "todos" }); // platform.subscribe(w
 ```
 
 - `getSendConnection()` is `getCoreConnection()` without `onRequest()`, `overloads`, `oversized` and what the server says about itself. Both return the same object, so a page that needs those calls `getCoreConnection()` too.
-- `withManagedTopics(connection)` adds `onManaged(topic)`, `events` and `denials` for topics that the server subscribes with `platform.subscribe()`. They send no subscribe frame, so after a reconnect the server has to subscribe them again. The last reader of a topic sends the unsubscribe frame. For a topic that the page subscribes, use `on()`, which adds the rest to the same connection.
+- `withManagedTopics(connection)` adds `onManaged(topic)`, `events` and `denials` for topics that the server subscribes with `platform.subscribe()`. They send no subscribe frame, so after a reconnect the server has to subscribe them again. The last reader of a topic sends the unsubscribe frame. The events come as JSON: a bundle without `on()` and without a wire codec cannot read binary topic frames and does not ask for them. For a topic that the page subscribes, use `on()`, which adds the rest to the same connection.
 
 ## Browser content security policy
 

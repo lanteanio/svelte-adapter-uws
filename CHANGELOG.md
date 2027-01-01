@@ -12,7 +12,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `getSendConnection()` and `withManagedTopics()` in
   `svelte-adapter-uws/client/core` let a framework load only the parts of the
   connection that a page uses. A page whose topics the server subscribes loads
-  no code for subscribe frames.
+  no code for subscribe frames and for binary topic frames.
+
+### Changed
+
+- A bundle that subscribes no topic and registers no wire codec no longer asks
+  the server for binary topic frames, which it could not read. It gets the same
+  events as JSON.
 
 ## [0.6.0] - 2026-12-31
 

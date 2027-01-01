@@ -39,7 +39,7 @@ const BROTLI_BYTES = {
 	connectCore: 8560,
 	'reserved events': 7210,
 	getSendConnection: 6613,
-	withManagedTopics: 10027,
+	withManagedTopics: 8063,
 	on: 11265,
 	crud: 12025,
 	'namespace connect + status': 14009,
@@ -378,8 +378,9 @@ describe('browser client bundles', () => {
 		const { modules, text } = await bundleForBrowser(ENTRIES.withManagedTopics);
 		expect(Object.keys(modules)).toContain('src/client-managed-topics.js');
 		expect(Object.keys(modules)).not.toContain('src/client-topics.js');
-		expect(text).toContain('wire-id');
-		expect(text).not.toMatch(/"subscribe(-batch)?"|request-n/);
+		// Nor the binary frames, the offsets and the flow window of such topics.
+		expect(text).not.toMatch(/"subscribe(-batch)?"|request-n|wire-id|game\.fanout|lease-ok|highestEpoch/);
+		expect(Object.keys(modules)).not.toContain('src/client-wire.js');
 		// The release of a topic is its own frame.
 		expect(text).toContain('unsubscribe-batch');
 	});
@@ -529,9 +530,11 @@ describe('trimmed bundles run', () => {
 		return { report: JSON.parse(out.trim().split('\n').pop()), text: readFileSync(file, 'utf8') };
 	}
 
-	const CAPS = ['batch', 'batch.hoist:1', 'lease', 'wire.ingress:1', 'game.fanout:1', 'relay.resync:1', 'liveness:1', 'hello.ok:1', 'wire.id.batch:1', 'wire.noseq:1'];
+	const CAPS = ['batch', 'batch.hoist:1', 'lease', 'wire.ingress:1', 'relay.resync:1', 'liveness:1', 'hello.ok:1', 'wire.noseq:1'];
+	/** Only a bundle that can read binary topic frames asks for them. */
+	const BINARY = ['game.fanout:1', 'wire.id.batch:1'];
 
-	it('reports status from a bundle that imports only status, with the full hello', async () => {
+	it('reports status from a bundle that imports only status, and asks for no binary topic frames', async () => {
 		const { report, text } = await run('status', `
 			import { status } from 'svelte-adapter-uws/client';
 			const seen = [];
@@ -608,7 +611,7 @@ describe('trimmed bundles run', () => {
 			binary(sock, [4, 2, 7, 5, 17, 1, 2, 3]);
 			report({ applied, caps: hello(sock) });
 		`);
-		expect(report.caps).toEqual([...CAPS, 'sink.test:1']);
+		expect(report.caps).toEqual([...CAPS, ...BINARY, 'sink.test:1']);
 		expect(report.applied).toEqual([{ topic: '__sink:doc', seq: 5, schemaVersion: 2, payload: [1, 2, 3] }]);
 	});
 
@@ -710,6 +713,31 @@ describe('trimmed bundles run', () => {
 		expect(report.missing).toEqual([]);
 		expect(report.statuses).toEqual(['connecting', 'open']);
 		expect(report.seen).toEqual([42]);
-		expect(report.caps).toEqual(CAPS);
+		expect(report.caps).toEqual([...CAPS, ...BINARY]);
+	});
+
+	it('shows the topics of the server as JSON, and reads binary frames too once the full client is there', async () => {
+		const page = (/** @type {string} */ more) => `
+			import { getSendConnection, withManagedTopics } from 'svelte-adapter-uws/client/core';
+			const connection = withManagedTopics(getSendConnection());
+			const sock = sockets[0];
+			const seen = [];
+			connection.onManaged('room').subscribe((value) => { if (value) seen.push(value); });
+			${more}
+			open(sock);
+			frame(sock, { type: 'hello-ok', unsubscribeBatch: true, lease: { count: 8, ttlMs: 1000 } });
+			frame(sock, { topic: 'room', event: 'message', data: 1, seq: 1, epoch: 17 });
+			frame(sock, { type: 'batch', topic: 'room', event: 'message', events: [{ data: 2 }] });
+			frame(sock, { type: 'wire-id', topic: 'room', id: 7, cap: 'game.fanout:1' });
+			binary(sock, ${JSON.stringify(Array.from(buildBinaryGenerationFrame(1, 7, 2, 17, encodeValue(['message', 3]))))});
+			frame(sock, { topic: 'room', event: 'message', data: 4 });
+			report({ seen, caps: hello(sock) });
+		`;
+		const json = await run('managed', page(''));
+		expect(json.report.caps).toEqual(CAPS);
+		expect(json.report.seen).toEqual([{ topic: 'room', event: 'message', data: 1, seq: 1, epoch: 17 }, { topic: 'room', event: 'message', data: 2 }, { topic: 'room', event: 'message', data: 4 }]);
+		const both = await run('managed-and-own', page(`const { on } = await import('svelte-adapter-uws/client'); on('other');`), true);
+		expect(both.report.caps).toEqual([...CAPS, ...BINARY]);
+		expect(both.report.seen.map((value) => value.data)).toEqual([1, 2, 3, 4]);
 	});
 });

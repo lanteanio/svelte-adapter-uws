@@ -9,7 +9,7 @@ import { clientWritable as writable } from './client-store.js';
 import { requestNFrame } from './runtime/wire.js';
 import { monotonicNow, setTimer, clearTimer, microtask, dispersedReconnectDelay } from './client-runtime.js';
 import { formatDiagnostic } from './client-diagnostic.js';
-import { provideTopicPlane } from './client-connection.js';
+import { provideWholeTopicPlane } from './client-connection.js';
 import { chunkTopics, createManagedTopics, managedTopics } from './client-managed-topics.js';
 
 export { managedTopics, wirePrefixes } from './client-managed-topics.js';
@@ -530,7 +530,7 @@ function createSubscriptions(connection, link, openSocket, flushPendingUnsubscri
  * returns the connection. Annotated pure like `withManagedTopics`, which it
  * builds on.
  */
-export const withTopics = /* @__PURE__ */ provideTopicPlane((connection, link, plane) => {
+export const withTopics = /* @__PURE__ */ provideWholeTopicPlane((connection, link, plane) => {
 	plane = createManagedTopics(connection, link, plane);
 	plane.extend(createSubscriptions);
 	return plane;

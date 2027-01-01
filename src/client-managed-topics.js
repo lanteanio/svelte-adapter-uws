@@ -10,7 +10,7 @@
 import { clientWritable as writable, subscribeWithCleanup } from './client-store.js';
 import { microtask } from './client-runtime.js';
 import { formatDiagnostic } from './client-diagnostic.js';
-import { SOCKET_OPEN, singleton, codecs, provideTopicPlane, readBinaryFrame, recordFrameReceipt, withDenials } from './client-connection.js';
+import { SOCKET_OPEN, singleton, provideTopicPlane, recordFrameReceipt, withDenials } from './client-connection.js';
 import { utf8ByteLength } from './runtime/utils/wire-revision.js';
 
 /**
@@ -112,15 +112,11 @@ export function createManagedTopics(connection, link, plane) {
 	/** @type {Map<string, number>} */
 	const topicRefCounts = frames.topicRefCounts;
 
-	// The binary topic-ids, per-topic seqs and epochs, the flow-control window
-	// and the latest event live in the connection's frame state, which the core
-	// keeps from its first frame: a plane attached to a connection that is
-	// already open starts from everything that connection has seen.
-
-	// The decoder states of this connection's codecs, cleared on each (re)connect
-	// alongside the topic-ids.
-	/** @type {Map<string, any>} */
-	const decoderStates = new Map();
+	// The latest event and, where the bundle needs them, the binary topic-ids,
+	// per-topic seqs and epochs and the flow-control window live in the
+	// connection's frame state, which the core keeps from its first frame: a plane
+	// attached to a connection that is already open starts from everything that
+	// connection has seen.
 
 	// Starts from the latest event the connection saw before this plane
 	// attached, if any; kept in a plain variable while nobody subscribes to
@@ -193,7 +189,7 @@ export function createManagedTopics(connection, link, plane) {
 		const count = topicRefCounts.get(topic) || 0;
 		topicRefCounts.set(topic, count + 1);
 		if (count > 0) return; // Already subscribed at WS level
-		frames.inactiveTopics.delete(topic);
+		frames.retainActive?.(topic);
 		// __-prefixed topics are framework broadcast taps, not wire subscriptions:
 		// the plugin or extension that owns the topic manages server-side subscriber
 		// membership directly (via ws.subscribe / platform.subscribe), and the client
@@ -242,7 +238,7 @@ export function createManagedTopics(connection, link, plane) {
 		// Drop the managed mark (re-added on the next server-driven attach) to keep
 		// the set bounded across churn of dynamic topics.
 		if (singleton === connection) managedTopics.delete(topic);
-		frames.retainInactive(topic);
+		frames.retainInactive?.(topic);
 		own?.forget(topic);
 		topicStores.delete(topic);
 		if (debug) console.log('[ws] unsubscribe ->', topic);
@@ -386,14 +382,12 @@ export function createManagedTopics(connection, link, plane) {
 		flush: flushPendingUnsubscribes,
 		// A new attempt starts: recoveries and retries of the old socket are void.
 		attempt() {
-			frames.recoveries.clear();
+			frames.recoveries?.clear();
 			own?.clear();
 			pendingUnsubscribes = null;
 		},
-		// A new socket: the server resets its codec state and per-connection
-		// flow-control lease state (the core drops the topic-ids it reassigns).
+		// A new socket: the core has dropped what the server starts over with.
 		reset() {
-			codecs?.detach(decoderStates);
 			pendingUnsubscribes = null;
 			own?.reset();
 		},
@@ -402,7 +396,7 @@ export function createManagedTopics(connection, link, plane) {
 		event: dispatchEvent,
 		/** @param {ArrayBuffer} data */
 		binary(data) {
-			readBinaryFrame(frames.wireIds, data, debug, dispatchEvent, (match, parsed, topic) => codecs?.decode(decoderStates, match, parsed, topic, dispatchEvent));
+			frames.binary?.(data, dispatchEvent);
 		},
 		/** @param {any} msg */
 		control(msg) {
