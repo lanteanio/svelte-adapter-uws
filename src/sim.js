@@ -901,6 +901,10 @@ export async function replaySim(reproducer) {
 	// carry fatals:[] and no clusterFrames, so this stays a no-op there.
 	const sameFatals = JSON.stringify(result.fatals ?? []) === JSON.stringify(reproducer.fatals ?? []);
 	const sameCluster = JSON.stringify(result.clusterFrames ?? null) === JSON.stringify(reproducer.clusterFrames ?? null);
+	// What each client received. The state counts only how much was sent, so a
+	// payload that differs between two runs would pass without this.
+	const sameFrames = JSON.stringify(result.clientFrames ?? null) === JSON.stringify(reproducer.clientFrames ?? null);
+	const sameUncaught = JSON.stringify(result.schedulerUncaught ?? []) === JSON.stringify(reproducer.schedulerUncaught ?? []);
 	// metrics (relay accounting, restart/flap/wedge counts, live workers, listen pause)
 	// and the virtual end-time are run-determining outputs that a no-subscriber or
 	// relay-only drift can move without touching any client frame - so the gate covers
@@ -911,7 +915,7 @@ export async function replaySim(reproducer) {
 	// which compares equal). Fed by structural sizes only, so it is deterministic
 	// and a close/eviction path that drifts across runs flips `reproduced`.
 	const sameResourceGrowth = JSON.stringify(result.resourceGrowth ?? null) === JSON.stringify(reproducer.resourceGrowth ?? null);
-	result.reproduced = sameViolations && sameState && sameFatals && sameCluster && sameMetrics && sameVirtualTime && sameResourceGrowth;
+	result.reproduced = sameViolations && sameState && sameFatals && sameUncaught && sameCluster && sameFrames && sameMetrics && sameVirtualTime && sameResourceGrowth;
 	return result;
 }
 
@@ -1067,7 +1071,7 @@ export async function runSimSwarm(config = {}) {
 		determinismFailures,
 		determinismFailingSeeds,
 		gitCommit,
-		ok: failingSeeds.length === 0 && determinismFailures === 0
+		ok: seeds.length > 0 && failingSeeds.length === 0 && determinismFailures === 0
 	};
 	return { summary, runs };
 }
@@ -1135,15 +1139,16 @@ export function buildSimGoldens(swarmResult, opts = {}) {
  * Compare a golden corpus against a fresh runSimSwarm result, weighting each
  * drifted seed by its recorded weight. Pure. The runner runs exactly the corpus
  * seeds under the corpus config, so an entry is matched (fingerprint identical),
- * changed (fingerprint differs - deterministic behavior moved), or missing (seed
- * absent from the run). driftWeight is the summed weight over {changed,
- * missing}; the gate passes when there is no config mismatch and driftWeight is
- * within maxDriftWeight (default 0 - any drift on a weighted seed fails). A seed
- * present in the run but absent from the corpus is counted as 'added' and has
- * nothing to drift from, but if it failed it is listed in `newFailures` and the
- * report is not ok: no corpus says that it may. An intentional behavior change is
- * blessed by regenerating the corpus, whose diff is the reviewable record of
- * what moved.
+ * changed (fingerprint differs - deterministic behavior moved - or a replay of
+ * the seed gave another outcome), or missing (seed absent from the run).
+ * driftWeight is the summed weight over {changed, missing}; the gate passes when
+ * there is no config mismatch and driftWeight is within maxDriftWeight (default
+ * 0 - any drift on a weighted seed fails). A corpus without seeds compares
+ * nothing and never passes. A seed present in the run but absent from the corpus
+ * is counted as 'added' and has nothing to drift from, but if it failed, or did
+ * not reproduce, it is listed in `newFailures` and the report is not ok: no
+ * corpus says that it may. An intentional behavior change is blessed by
+ * regenerating the corpus, whose diff is the reviewable record of what moved.
  *
  * @param {import('./sim.js').SimGoldenCorpus} golden
  * @param {import('./sim.js').SimSwarmResult} swarmResult
@@ -1152,8 +1157,14 @@ export function buildSimGoldens(swarmResult, opts = {}) {
  */
 export function checkSimGoldens(golden, swarmResult, opts = {}) {
 	const maxDriftWeight = opts.maxDriftWeight ?? 0;
+	// Every run of a seed: with only the last one kept, two runs of one seed that
+	// differ would pass.
 	const actual = new Map();
-	for (const r of swarmResult.runs) actual.set(String(r.seed), r);
+	for (const r of swarmResult.runs) {
+		const seed = String(r.seed);
+		if (actual.has(seed)) actual.get(seed).push(r);
+		else actual.set(seed, [r]);
+	}
 
 	// The corpus fingerprints are comparable only to a run produced under the
 	// same swarm config - the fault mode above all, since it decides which
@@ -1167,6 +1178,8 @@ export function checkSimGoldens(golden, swarmResult, opts = {}) {
 			"' - fingerprints are not comparable; regenerate the corpus or fix the runner config";
 	}
 
+	if (golden.entries.length === 0) configMismatch ??= 'the corpus has no seeds, so nothing was compared';
+
 	const drifts = [];
 	let changed = 0;
 	let missing = 0;
@@ -1174,16 +1187,17 @@ export function checkSimGoldens(golden, swarmResult, opts = {}) {
 	let totalWeight = 0;
 	let driftWeight = 0;
 	for (const entry of golden.entries) {
-		const w = entry.weight ?? 1;
+		const w = Math.max(0, entry.weight ?? 1);
 		totalWeight += w;
-		const a = actual.get(String(entry.seed));
-		if (!a) {
+		const runs = actual.get(String(entry.seed));
+		if (!runs) {
 			missing++;
 			driftWeight += w;
 			drifts.push({ seed: entry.seed, weight: w, kind: 'missing', golden: { fingerprint: entry.fingerprint, digest: entry.digest }, actual: null });
 			continue;
 		}
-		if (a.fingerprint === entry.fingerprint) {
+		const a = runs.find((r) => r.fingerprint !== entry.fingerprint) ?? runs.find((r) => r.reproduced === false);
+		if (!a) {
 			matched++;
 		} else {
 			changed++;
@@ -1191,7 +1205,7 @@ export function checkSimGoldens(golden, swarmResult, opts = {}) {
 			drifts.push({
 				seed: entry.seed,
 				weight: w,
-				kind: 'changed',
+				kind: a.fingerprint === entry.fingerprint ? 'unreproduced' : 'changed',
 				golden: { fingerprint: entry.fingerprint, digest: entry.digest },
 				actual: {
 					fingerprint: a.fingerprint,
@@ -1207,8 +1221,8 @@ export function checkSimGoldens(golden, swarmResult, opts = {}) {
 	for (const r of swarmResult.runs) {
 		if (goldenSeeds.has(String(r.seed))) continue;
 		added++;
-		if (r.violations || r.fatals || r.uncaught) {
-			newFailures.push({ seed: String(r.seed), violations: r.violations, fatals: r.fatals, uncaught: r.uncaught, violationCategories: r.violationCategories });
+		if (r.ok === false || r.reproduced === false || r.violations || r.fatals || r.uncaught) {
+			newFailures.push({ seed: String(r.seed), violations: r.violations, fatals: r.fatals, uncaught: r.uncaught, violationCategories: r.violationCategories, reproduced: r.reproduced ?? null });
 		}
 	}
 
@@ -2886,8 +2900,8 @@ export async function exploreDeliveryConformance(opts = {}) {
 	}
 
 	return {
-		ok: true,
-		status: 'no discrepancy within the declared scope',
+		ok: historiesChecked > 0,
+		status: historiesChecked > 0 ? 'no discrepancy within the declared scope' : 'nothing was checked',
 		scope,
 		historiesChecked,
 		totalStepsChecked,

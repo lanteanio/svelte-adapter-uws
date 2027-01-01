@@ -12,6 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `checkSimGoldens` from the `/sim` entry is not `ok` if a seed that is missing from the
   corpus fails, and lists it in `newFailures`. It used to count such a seed as added and
   pass. A new seed without a failure still passes.
+- The helpers of the `/sim` entry no longer report success in these cases:
+  - `replaySim` compares what each client received and the uncaught errors. It used to call
+    a run reproduced when only the payload of a message differed.
+  - `checkSimGoldens` counts a seed whose replay gave another outcome as drift or as a new
+    failure, looks at every run of a seed, and fails on an empty corpus.
+  - `runSimSwarm` and `exploreDeliveryConformance` are not `ok` if they ran no seed.
 
 ## [0.6.0] - 2026-12-31
 

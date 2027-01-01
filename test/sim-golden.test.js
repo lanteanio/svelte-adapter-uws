@@ -6,7 +6,7 @@
 
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { buildSimGoldens, checkSimGoldens, runSimSwarm } from '../src/sim.js';
+import { buildSimGoldens, checkSimGoldens, exploreDeliveryConformance, replaySim, runSim, runSimSwarm } from '../src/sim.js';
 
 const digest = (over = {}) => ({ violations: 0, fatals: 0, uncaught: 0, violationCategories: [], faulted: false, ...over });
 
@@ -37,15 +37,44 @@ describe('checkSimGoldens', () => {
 		expect(report.totalWeight).toBe(3);
 	});
 
-	it('passes a clean new seed and fails on one with a violation, a fatal or an uncaught error', () => {
+	it('passes a clean new seed and fails on one with a violation, a fatal, an uncaught error or another replay', () => {
 		const golden = mkGolden([{ seed: '1', weight: 1, fingerprint: 'aaaaaaaa', digest: digest({ violations: 1, violationCategories: ['known'] }) }]);
 		const known = mkRun('1', 'aaaaaaaa', { ok: false, violations: 1, violationCategories: ['known'] });
 		expect(checkSimGoldens(golden, mkSwarm([known, mkRun('2', 'b')]))).toMatchObject({ ok: true, newFailures: [], counts: { added: 1 } });
-		for (const failure of [{ violations: 1, violationCategories: ['new'] }, { fatals: 1 }, { uncaught: 1 }]) {
+		for (const failure of [{ violations: 1, violationCategories: ['new'] }, { fatals: 1 }, { uncaught: 1 }, { reproduced: false }]) {
 			const report = checkSimGoldens(golden, mkSwarm([known, mkRun('2', 'b', { ok: false, ...failure })]));
 			expect(report).toMatchObject({ ok: false, driftWeight: 0, drifts: [], counts: { matched: 1, added: 1 } });
-			expect(report.newFailures).toEqual([{ seed: '2', violations: 0, fatals: 0, uncaught: 0, violationCategories: [], ...failure }]);
+			expect(report.newFailures).toEqual([{ seed: '2', violations: 0, fatals: 0, uncaught: 0, violationCategories: [], reproduced: null, ...failure }]);
 		}
+	});
+
+	it('counts a known seed whose replay gave another outcome as drift', () => {
+		const runs = (over) => mkSwarm([mkRun('1', 'aaaaaaaa', over), mkRun('2', 'bbbbbbbb'), mkRun('10', 'cccccccc')]);
+		const report = checkSimGoldens(mkGolden(baseEntries), runs({ ok: false, reproduced: false }));
+		expect(report).toMatchObject({ ok: false, driftWeight: 1, counts: { changed: 1, matched: 2 } });
+		expect(report.drifts).toMatchObject([{ seed: '1', kind: 'unreproduced', actual: { fingerprint: 'aaaaaaaa' } }]);
+		expect(checkSimGoldens(mkGolden(baseEntries), runs({ reproduced: true })).ok).toBe(true);
+	});
+
+	it('looks at every run of a seed', () => {
+		const golden = mkGolden([{ seed: '1', weight: 1, fingerprint: 'aaaaaaaa', digest: digest() }]);
+		expect(checkSimGoldens(golden, mkSwarm([mkRun('1', 'DIFFERENT'), mkRun('1', 'aaaaaaaa')]))).toMatchObject({ ok: false, counts: { changed: 1 } });
+		expect(checkSimGoldens(golden, mkSwarm([mkRun('1', 'aaaaaaaa'), mkRun('1', 'aaaaaaaa')])).ok).toBe(true);
+	});
+
+	it('does not pass when there is nothing to compare', async () => {
+		for (const runs of [[], [mkRun('1', 'aaaaaaaa')]]) {
+			const report = checkSimGoldens(mkGolden([]), mkSwarm(runs));
+			expect(report.ok).toBe(false);
+			expect(report.configMismatch).toContain('no seeds');
+		}
+		expect((await runSimSwarm({ seeds: [] })).summary).toMatchObject({ total: 0, ok: false });
+		expect(await exploreDeliveryConformance({ seeds: [] })).toMatchObject({ ok: false, historiesChecked: 0 });
+	});
+
+	it('does not let a negative weight pay for another drift', () => {
+		const golden = mkGolden([{ seed: '1', weight: -1, fingerprint: 'a', digest: digest() }, { seed: '2', weight: 1, fingerprint: 'b', digest: digest() }]);
+		expect(checkSimGoldens(golden, mkSwarm([mkRun('1', 'x'), mkRun('2', 'y')]))).toMatchObject({ ok: false, driftWeight: 1 });
 	});
 
 	it('fails when a weight-1 seed drifts', () => {
@@ -193,4 +222,29 @@ describe('DST golden corpus matches HEAD', () => {
 		const b = await runSimSwarm(cfg);
 		expect(a.runs.map((r) => r.fingerprint)).toEqual(b.runs.map((r) => r.fingerprint));
 	}, 60000);
+});
+
+describe('a run that gives another outcome the next time', () => {
+	/** Publishes another value in every run. */
+	function changing() {
+		let n = 0;
+		return async (api) => {
+			api.connect().subscribe('ticks');
+			await api.advance();
+			api.publish('ticks', 'tick', { n: ++n });
+			await api.advance();
+		};
+	}
+
+	it('is not reproduced when a client received something else', async () => {
+		const first = await runSim({ seed: 'payload', scenario: changing() });
+		expect((await replaySim(first)).reproduced).toBe(false);
+		expect((await replaySim(await runSim({ seed: 'payload' }))).reproduced).toBe(true);
+	});
+
+	it('does not pass as a new seed', async () => {
+		const corpus = buildSimGoldens(await runSimSwarm({ seeds: ['a'] }));
+		const fresh = { runs: [(await runSimSwarm({ seeds: ['a'] })).runs[0], ...(await runSimSwarm({ seeds: ['b'], checkRatio: 1, base: { scenario: changing() } })).runs] };
+		expect(checkSimGoldens(corpus, fresh)).toMatchObject({ ok: false, counts: { matched: 1, added: 1 }, newFailures: [{ seed: 'b', violations: 0, reproduced: false }] });
+	});
 });
