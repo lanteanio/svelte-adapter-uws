@@ -47,6 +47,8 @@ an unbound worker platform. `traceContext` is a worker member whose live getter
 can return `null`, including outside an active trace. Validation reads getters
 with their original receiver and never calls methods. It checks top-level
 runtime kinds, not nested object shape, method signatures or behavior.
+A `metrics` getter only has to be there: the first read of `platform.metrics`
+turns the built-in metrics on, so the check does not read it.
 
 ## Activating and forwarding
 

@@ -90,6 +90,16 @@ function definesMember(platform, name) {
 	return !(name in Object.prototype) && !(name in Function.prototype) && name in platform;
 }
 
+// True when reading the member would run code of the platform: a getter, or a
+// Proxy that does not describe the property.
+function runsOnRead(platform, name) {
+	for (let object = platform; object !== null; object = Object.getPrototypeOf(object)) {
+		const descriptor = Object.getOwnPropertyDescriptor(object, name);
+		if (descriptor) return descriptor.get !== undefined;
+	}
+	return true;
+}
+
 /** Check top-level member kinds at activation without invoking platform methods. */
 export function assertPlatformContract(platform, contract, options) {
 	// Validate the declaration before touching the platform, including for callers
@@ -107,6 +117,9 @@ export function assertPlatformContract(platform, contract, options) {
 				failures.push({ member: name, problem: 'missing', expected: requirement.kind });
 				continue;
 			}
+			// Reading it would turn the metrics on for the whole process, and every
+			// message then pays for them.
+			if (name === 'metrics' && runsOnRead(platform, name)) continue;
 			value = Reflect.get(platform, name, platform);
 		} catch {
 			failures.push({ member: name, problem: 'unreadable', expected: requirement.kind });
