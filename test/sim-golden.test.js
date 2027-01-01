@@ -37,6 +37,17 @@ describe('checkSimGoldens', () => {
 		expect(report.totalWeight).toBe(3);
 	});
 
+	it('passes a clean new seed and fails on one with a violation, a fatal or an uncaught error', () => {
+		const golden = mkGolden([{ seed: '1', weight: 1, fingerprint: 'aaaaaaaa', digest: digest({ violations: 1, violationCategories: ['known'] }) }]);
+		const known = mkRun('1', 'aaaaaaaa', { ok: false, violations: 1, violationCategories: ['known'] });
+		expect(checkSimGoldens(golden, mkSwarm([known, mkRun('2', 'b')]))).toMatchObject({ ok: true, newFailures: [], counts: { added: 1 } });
+		for (const failure of [{ violations: 1, violationCategories: ['new'] }, { fatals: 1 }, { uncaught: 1 }]) {
+			const report = checkSimGoldens(golden, mkSwarm([known, mkRun('2', 'b', { ok: false, ...failure })]));
+			expect(report).toMatchObject({ ok: false, driftWeight: 0, drifts: [], counts: { matched: 1, added: 1 } });
+			expect(report.newFailures).toEqual([{ seed: '2', violations: 0, fatals: 0, uncaught: 0, violationCategories: [], ...failure }]);
+		}
+	});
+
 	it('fails when a weight-1 seed drifts', () => {
 		const golden = mkGolden(baseEntries);
 		const swarm = mkSwarm([mkRun('1', 'aaaaaaaa'), mkRun('2', 'DIFFERENT'), mkRun('10', 'cccccccc')]);

@@ -290,13 +290,15 @@ export interface SimGoldenDrift {
 
 /** The result of checking a corpus against a fresh swarm. */
 export interface SimGoldenReport {
-	/** True iff there is no config mismatch and driftWeight <= maxDriftWeight. */
+	/** True iff there is no config mismatch, driftWeight <= maxDriftWeight and no new seed failed. */
 	ok: boolean;
 	totalWeight: number;
 	driftWeight: number;
 	maxDriftWeight: number;
 	/** Drifted seeds, sorted weight-desc then seed. */
 	drifts: SimGoldenDrift[];
+	/** Seeds that failed in the run and are not in the corpus. */
+	newFailures: Array<{ seed: string; violations: number; fatals: number; uncaught: number; violationCategories: string[] }>;
 	/** Non-null when the run's swarm config is incomparable to the corpus. */
 	configMismatch: string | null;
 	counts: { changed: number; missing: number; added: number; matched: number };

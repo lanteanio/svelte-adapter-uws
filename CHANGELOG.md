@@ -5,6 +5,14 @@ All notable changes to `svelte-adapter-uws` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- `checkSimGoldens` from the `/sim` entry is not `ok` if a seed that is missing from the
+  corpus fails, and lists it in `newFailures`. It used to count such a seed as added and
+  pass. A new seed without a failure still passes.
+
 ## [0.6.0] - 2026-12-31
 
 This release line adds SvelteKit 3 support and keeps SvelteKit 2 support.

@@ -1136,12 +1136,14 @@ export function buildSimGoldens(swarmResult, opts = {}) {
  * drifted seed by its recorded weight. Pure. The runner runs exactly the corpus
  * seeds under the corpus config, so an entry is matched (fingerprint identical),
  * changed (fingerprint differs - deterministic behavior moved), or missing (seed
- * absent from the run); a seed present in the run but absent from the corpus is
- * counted as 'added' but never gates. driftWeight is the summed weight over
- * {changed, missing}; the gate passes when there is no config mismatch and
- * driftWeight is within maxDriftWeight (default 0 - any drift on a weighted seed
- * fails). An intentional behavior change is blessed by regenerating the corpus,
- * whose diff is the reviewable record of what moved.
+ * absent from the run). driftWeight is the summed weight over {changed,
+ * missing}; the gate passes when there is no config mismatch and driftWeight is
+ * within maxDriftWeight (default 0 - any drift on a weighted seed fails). A seed
+ * present in the run but absent from the corpus is counted as 'added' and has
+ * nothing to drift from, but if it failed it is listed in `newFailures` and the
+ * report is not ok: no corpus says that it may. An intentional behavior change is
+ * blessed by regenerating the corpus, whose diff is the reviewable record of
+ * what moved.
  *
  * @param {import('./sim.js').SimGoldenCorpus} golden
  * @param {import('./sim.js').SimSwarmResult} swarmResult
@@ -1200,12 +1202,19 @@ export function checkSimGoldens(golden, swarmResult, opts = {}) {
 	}
 
 	let added = 0;
+	const newFailures = [];
 	const goldenSeeds = new Set(golden.entries.map((e) => String(e.seed)));
-	for (const r of swarmResult.runs) if (!goldenSeeds.has(String(r.seed))) added++;
+	for (const r of swarmResult.runs) {
+		if (goldenSeeds.has(String(r.seed))) continue;
+		added++;
+		if (r.violations || r.fatals || r.uncaught) {
+			newFailures.push({ seed: String(r.seed), violations: r.violations, fatals: r.fatals, uncaught: r.uncaught, violationCategories: r.violationCategories });
+		}
+	}
 
 	drifts.sort((x, y) => (y.weight - x.weight) || compareSeeds(x.seed, y.seed));
-	const ok = configMismatch === null && driftWeight <= maxDriftWeight;
-	return { ok, totalWeight, driftWeight, maxDriftWeight, drifts, configMismatch, counts: { changed, missing, added, matched } };
+	const ok = configMismatch === null && driftWeight <= maxDriftWeight && newFailures.length === 0;
+	return { ok, totalWeight, driftWeight, maxDriftWeight, drifts, newFailures, configMismatch, counts: { changed, missing, added, matched } };
 }
 
 // - Delivery-authorization recipient-queue conformance model -----------------
