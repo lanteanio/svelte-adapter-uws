@@ -5,12 +5,12 @@
 // install seeded virtual implementations to make behavior reproducible.
 //
 // Use `import { performance } from 'node:perf_hooks'` and
-// `import { randomUUID, randomBytes } from 'node:crypto'` so the module never
+// `import { randomFillSync, randomBytes } from 'node:crypto'` so the module never
 // relies on globals.
 
 import { AsyncResource } from 'node:async_hooks';
 import { performance } from 'node:perf_hooks';
-import { randomUUID, randomBytes as cryptoRandomBytes } from 'node:crypto';
+import { randomFillSync, randomBytes as cryptoRandomBytes } from 'node:crypto';
 
 // The default clock keeps the proven 1Hz-cached wall clock (a single variable
 // read per call - the current hot-path cost) plus a monotonic source for
@@ -42,6 +42,31 @@ const _nativeNow = performance.now.bind(performance);
 clearTimeout(_probe);
 const _outside = new AsyncResource('adapter-uws.shared-timer');
 
+const _uuidBytes = new Uint8Array(128 * 16);
+let _uuidAt = _uuidBytes.length;
+const _hex = Uint8Array.from('0123456789abcdef', (digit) => digit.charCodeAt(0));
+
+/**
+ * A version 4 UUID. Like Node's `randomUUID` it takes the random bytes of 128
+ * ids at once from the system. Node's joins more than twenty short strings and
+ * they stay joined, 480 bytes for each id that is kept, and a connection keeps
+ * two. This one is a single string.
+ */
+function uuidV4() {
+	const b = _uuidBytes, d = _hex;
+	if (_uuidAt === b.length) { randomFillSync(b); _uuidAt = 0; }
+	const i = _uuidAt;
+	_uuidAt = i + 16;
+	return String.fromCharCode(
+		d[b[i] >> 4], d[b[i] & 15], d[b[i + 1] >> 4], d[b[i + 1] & 15], d[b[i + 2] >> 4], d[b[i + 2] & 15], d[b[i + 3] >> 4], d[b[i + 3] & 15], 45,
+		d[b[i + 4] >> 4], d[b[i + 4] & 15], d[b[i + 5] >> 4], d[b[i + 5] & 15], 45,
+		52, d[b[i + 6] & 15], d[b[i + 7] >> 4], d[b[i + 7] & 15], 45,
+		d[8 | b[i + 8] >> 4 & 3], d[b[i + 8] & 15], d[b[i + 9] >> 4], d[b[i + 9] & 15], 45,
+		d[b[i + 10] >> 4], d[b[i + 10] & 15], d[b[i + 11] >> 4], d[b[i + 11] & 15], d[b[i + 12] >> 4], d[b[i + 12] & 15],
+		d[b[i + 13] >> 4], d[b[i + 13] & 15], d[b[i + 14] >> 4], d[b[i + 14] & 15], d[b[i + 15] >> 4], d[b[i + 15] & 15]
+	);
+}
+
 // One frozen environment object, one stable hidden class. In production
 // `current === defaultEnv` for the whole process lifetime (no override ever
 // installs), so V8 sees a monomorphic shape and inlines the helpers to the
@@ -56,7 +81,7 @@ const defaultEnv = Object.freeze({
 	rng: Object.freeze({
 		float: () => Math.random(),
 		u32: () => (Math.random() * 0x100000000) >>> 0,
-		uuid: () => randomUUID(),
+		uuid: uuidV4,
 		bytes: (n) => cryptoRandomBytes(n)
 	}),
 	timers: Object.freeze({

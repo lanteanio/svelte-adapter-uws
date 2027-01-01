@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Opening a WebSocket connection costs the server about a fifth less than in 0.6.0.
+- Opening a WebSocket connection costs the server about a third less than in 0.6.0, and an open one keeps about 850 bytes less.
 
 ### Fixed
 
