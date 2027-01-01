@@ -34,17 +34,23 @@ export function isValidPort(port) {
  * @returns {number | null}
  */
 export function parseIpv4(host) {
-	if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) return null;
-	const parts = host.split('.');
-	let out = 0;
-	for (let i = 0; i < 4; i++) {
-		const octet = parts[i];
-		if (octet.length > 1 && octet.charCodeAt(0) === 48) return null;
-		const n = Number(octet);
-		if (n > 255) return null;
-		out = out * 256 + n;
+	const length = host.length;
+	if (length < 7 || length > 15) return null;
+	let out = 0, dots = 0, octet = 0, digits = 0;
+	for (let i = 0; i < length; i++) {
+		const c = host.charCodeAt(i);
+		if (c === 46) {
+			if (digits === 0 || ++dots > 3) return null;
+			out = out * 256 + octet;
+			octet = digits = 0;
+		} else {
+			if (c < 48 || c > 57 || (digits > 0 && octet === 0)) return null;
+			octet = octet * 10 + c - 48;
+			digits++;
+			if (octet > 255) return null;
+		}
 	}
-	return out;
+	return dots === 3 && digits > 0 ? out * 256 + octet : null;
 }
 
 /**
@@ -256,7 +262,10 @@ export function parseIpLiteral(input, allowPort = true) {
  */
 export function canonicalizeAddress(value) {
 	if (!value) return value;
-	const parsed = parseIpLiteral(value.trim(), true);
+	const text = value.trim();
+	// A dotted quad that parses has only one spelling.
+	if (parseIpv4(text) !== null) return text;
+	const parsed = parseIpLiteral(text, true);
 	return parsed === null ? value : parsed.canonical;
 }
 
