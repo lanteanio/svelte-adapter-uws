@@ -254,9 +254,11 @@ The adapter itself never answers a page, a data request or a file with 503. It d
 
 | Where | When | In the log |
 | --- | --- | --- |
-| A WebSocket connection, or the WebSocket path opened in a browser | A limit in [`upgradeAdmission`](./adapter-options.md#websocket-options) is reached, the [protection posture](./adapter-options.md#websocket-options) is `siege`, or the shutdown hook runs | [`ADAPTER-ERR-UPGRADE-CAPACITY`](./errors.md#adapter-err-upgrade-capacity) with the reason |
+| A WebSocket connection, or a plain request to the WebSocket path | A limit in [`upgradeAdmission`](./adapter-options.md#websocket-options) is reached, the [protection posture](./adapter-options.md#websocket-options) is `siege`, or the shutdown hook runs | [`ADAPTER-ERR-UPGRADE-CAPACITY`](./errors.md#adapter-err-upgrade-capacity) with the reason |
 | `readinessCheckPath` | The server starts or [shuts down](./environment.md#graceful-shutdown) | `Ready for traffic` and `shutting down gracefully` |
 | A page or an endpoint | Your app answers so, with `error(503)` or a `Response` of its own | What your app writes |
+
+Somebody who opens the WebSocket path in a browser while it is full gets the [waiting room](./adapter-options.md#websocket-options) with status 200 and leaves no line in the log. With `waitingRoom: false` it is a page with status 503, and the line is there.
 
 A page with 503 and no such line comes from something between the browser and the server. Look at the `uWebSockets` response header: an answer without it was not written by the server. A proxy that reuses connections answers 503 or 502 when the server has just closed one that was idle for 10 seconds, or when no server listens for a moment during a restart. A reload then helps. Let your own proxy give up idle connections first, as [these configurations](./proxies.md) do. Visitors can have such a proxy as well, in a company network for example.
 

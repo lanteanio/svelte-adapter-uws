@@ -887,7 +887,7 @@ if (WS_ENABLED) {
 	// pacing queue is bounded by maxDeferred. State + queue live inside the
 	// factory closure.
 	const admission = createUpgradeAdmission(wsOptions.upgradeAdmission);
-	const reportRefusedUpgrade = createRefusedUpgradeReport(threadId);
+	const refusedUpgrades = createRefusedUpgradeReport(threadId);
 	const { tryAcquireAddress, firstMessage } = admission;
 	const needsConnectionPermit = admission.maxConnections > 0 || tryAcquireAddress !== null;
 	/** @type {{ requestId: string, traceContext: unknown, upgradeDebug: unknown, startedAt: number, requireGrants: boolean, permit: boolean | string } | null} */
@@ -2217,7 +2217,7 @@ if (WS_ENABLED) {
 				if (rejectFramingEarly()) return;
 				mUpgradeRejected?.inc({ reason: 'shutdown' });
 				traceUpgradeRejection(req, undefined, 'shutdown', res);
-				reportRefusedUpgrade('shutdown');
+				refusedUpgrades.shutdown();
 				if (wsDebug) debugUpgradeRefused(debugRequestId(req), debugPeerScope(res), 503, 'shutdown');
 				serveUpgradeRefusal(SHUTDOWN_REFUSAL);
 				return;
@@ -2231,7 +2231,7 @@ if (WS_ENABLED) {
 				const reason = recordAdmissionRefusal(counters.activePosture, 'siege');
 				mUpgradeRejected?.inc({ reason });
 				traceUpgradeRejection(req, undefined, 'siege', res);
-				reportRefusedUpgrade('siege');
+				refusedUpgrades.siege();
 				if (wsDebug) debugUpgradeRefused(debugRequestId(req), debugPeerScope(res), 503, 'siege');
 				serveUpgradeRefusal();
 				return;
@@ -2251,7 +2251,8 @@ if (WS_ENABLED) {
 				if (!isCursor) admission.noteCapacityRejection();
 				mUpgradeRejected?.inc({ reason });
 				traceUpgradeRejection(req, undefined, isCursor ? 'cursor_lane' : 'over_capacity', res);
-				reportRefusedUpgrade(reason);
+				if (isCursor) refusedUpgrades.cursor_lane();
+				else refusedUpgrades.over_capacity();
 				if (wsDebug) debugUpgradeRefused(debugRequestId(req), debugPeerScope(res), 503, isCursor ? 'cursor_lane' : 'over_capacity');
 				serveUpgradeRefusal();
 				return;
@@ -2279,7 +2280,7 @@ if (WS_ENABLED) {
 				mUpgradeRejected?.inc({ reason });
 				mUpgradeDeferredRejected?.inc();
 				traceUpgradeRejection(null, hdrs, 'deferred_overflow', directPeerTrusted);
-				reportRefusedUpgrade('deferred_overflow');
+				refusedUpgrades.deferred_overflow();
 				if (wsDebug) debugUpgradeRefused(requestId, debugClientScope(clientIp), 503, 'deferred_overflow');
 				releaseInFlight();
 				serveUpgradeRefusal();
@@ -2288,7 +2289,7 @@ if (WS_ENABLED) {
 			function rejectForShutdown(hdrs, requestId, clientIp) {
 				mUpgradeRejected?.inc({ reason: 'shutdown' });
 				traceUpgradeRejection(null, hdrs, 'shutdown', directPeerTrusted);
-				reportRefusedUpgrade('shutdown');
+				refusedUpgrades.shutdown();
 				if (wsDebug) debugUpgradeRefused(requestId, debugClientScope(clientIp), 503, 'shutdown');
 				releaseInFlight();
 				serveUpgradeRefusal(SHUTDOWN_REFUSAL);
@@ -2302,7 +2303,7 @@ if (WS_ENABLED) {
 				const reason = recordAdmissionRefusal(counters.activePosture, 'connection_capacity');
 				mUpgradeRejected?.inc({ reason });
 				traceUpgradeRejection(req, undefined, 'connection_capacity', res);
-				reportRefusedUpgrade('connection_capacity');
+				refusedUpgrades.connection_capacity();
 				if (wsDebug) debugUpgradeRefused(debugRequestId(req), debugPeerScope(res), 503, 'connection_capacity');
 				releaseInFlight();
 				serveUpgradeRefusal();
@@ -4282,8 +4283,8 @@ if (WS_ENABLED) {
 		}
 		// A framing refusal below installs its own abort callback over this one.
 		res.onAborted(() => {});
-		const atCapacity = postureLevel() === 'siege' || !admission.hasCapacity();
-		if (!atCapacity) {
+		const siege = postureLevel() === 'siege';
+		if (!siege && admission.hasCapacity()) {
 			if (navigationRefusedForFraming(res, req)) return;
 			res.cork(() => {
 				res.writeStatus('426 Upgrade Required');
@@ -4306,9 +4307,10 @@ if (WS_ENABLED) {
 		}
 		// Both capacity refusals below, the accessible page and the plain one.
 		if (navigationRefusedForFraming(res, req)) return;
-		reportRefusedUpgrade(postureLevel() === 'siege' ? 'siege'
-			: admission.connectionHeadroom === 0 ? 'connection_capacity'
-			: admission.maxConcurrent > 0 && admission.inFlight >= admission.maxConcurrent ? 'over_capacity' : 'deferred_overflow');
+		if (siege) refusedUpgrades.siege();
+		else if (admission.connectionHeadroom === 0) refusedUpgrades.connection_capacity();
+		else if (admission.maxConcurrent > 0 && admission.inFlight >= admission.maxConcurrent) refusedUpgrades.over_capacity();
+		else refusedUpgrades.deferred_overflow();
 		if (html) {
 			sendWaitingRoomPage(res, {
 				body: buildAccessibleCapacityRefusalPage(),
