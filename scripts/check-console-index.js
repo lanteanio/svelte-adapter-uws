@@ -89,6 +89,7 @@ export const EXCLUDED = new Map(Object.entries({
 	'client-stream-core.js': 'alternate transport connection opener, same audience as client.js',
 	'client-connection.js': 'the browser client connection, same audience as client.js',
 	'client-state.js': 'status, failure and notice stores of the browser client, same audience as client.js',
+	'client-managed-topics.js': 'topic stores and events of the browser client, same audience as client.js',
 	'client-topics.js': 'the browser client topic plane, same audience as client.js',
 	'client-runtime.js': 'browser client internals, same audience as client.js',
 	'plugins/channels/client.js': 'browser half of the plugin',

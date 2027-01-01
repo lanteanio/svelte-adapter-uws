@@ -35,20 +35,22 @@ const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
 // Only a larger download can exceed it. The cursor renderer is lazy.
 const BROTLI_BYTES = {
 	status: 5910,
-	connect: 13539,
+	connect: 13790,
 	connectCore: 8560,
 	'reserved events': 7210,
-	on: 11014,
-	crud: 11771,
-	'namespace connect + status': 13744,
-	full: 16647,
-	'plugins/presence/client': 14158,
-	'plugins/replay/client': 12537,
-	'plugins/crdt/client': 6665,
-	'plugins/crdt/channel': 42309,
+	getSendConnection: 6613,
+	withManagedTopics: 10027,
+	on: 11265,
+	crud: 12025,
+	'namespace connect + status': 14009,
+	full: 16858,
+	'plugins/presence/client': 14394,
+	'plugins/replay/client': 12769,
+	'plugins/crdt/client': 6904,
+	'plugins/crdt/channel': 43066,
 	'plugins/crdt/sync': 22042,
-	'plugins/cursor/client (eager)': 22660,
-	'plugins/smooth/client': 35216
+	'plugins/cursor/client (eager)': 23382,
+	'plugins/smooth/client': 35813
 };
 
 const checkedSizes = new Set();
@@ -136,6 +138,9 @@ const ENTRIES = {
 	connect: "import { connect } from 'svelte-adapter-uws/client'; globalThis.keep = [connect];",
 	connectCore: "import { connectCore } from 'svelte-adapter-uws/client'; globalThis.keep = [connectCore];",
 	'reserved events': "import { getCoreConnection, onReservedEvent } from 'svelte-adapter-uws/client/core'; globalThis.keep = [getCoreConnection, onReservedEvent];",
+	// What svelte-realtime imports for a page that only calls functions, and for one that shows rows.
+	getSendConnection: "import { getSendConnection, onReservedEvent } from 'svelte-adapter-uws/client/core'; globalThis.keep = [getSendConnection, onReservedEvent];",
+	withManagedTopics: "import { getSendConnection, onReservedEvent, withManagedTopics } from 'svelte-adapter-uws/client/core'; globalThis.keep = [getSendConnection, onReservedEvent, withManagedTopics];",
 	on: "import { on } from 'svelte-adapter-uws/client'; globalThis.keep = [on];",
 	crud: "import { crud } from 'svelte-adapter-uws/client'; globalThis.keep = [crud];",
 	// svelte-realtime's shape: a namespace import whose members are read statically.
@@ -211,10 +216,23 @@ describe('browser client bundles', () => {
 			return chunks.filter((chunk) => files.has(chunk.file)).map((chunk) => chunk.modules).join();
 		};
 		expect(loaded('status')).toContain('src/client-connection.js');
-		expect(loaded('status')).not.toMatch(/src\/client-(topics|connect|connect-options)\.js/);
+		expect(loaded('status')).not.toMatch(/src\/client-(topics|managed-topics|connect|connect-options)\.js/);
 		expect(loaded('on')).toContain('src/client-topics.js');
 		expect(loaded('on')).not.toContain('src/client-connect-options.js');
 		expect(loaded('connect')).toContain('src/client-connect-options.js');
+	});
+
+	it('loads no topic code on a page that only sends, next to one with topics of the server', () => {
+		const page = (/** @type {string} */ names) => `import { ${names} } from 'svelte-adapter-uws/client/core'; globalThis.keep = [${names}];`;
+		const chunks = viteChunks({ sends: page('getSendConnection, onReservedEvent'), shows: page('getSendConnection, onReservedEvent, withManagedTopics') });
+		const loaded = (/** @type {string} */ name) => {
+			const files = new Set([chunks.find((chunk) => chunk.name === name)?.file]);
+			for (const file of files) for (const next of chunks.find((chunk) => chunk.file === file)?.imports ?? []) files.add(next);
+			return chunks.filter((chunk) => files.has(chunk.file)).map((chunk) => chunk.modules).join();
+		};
+		expect(loaded('sends')).toContain('src/client-connection.js');
+		expect(loaded('sends')).not.toContain('src/client-managed-topics.js');
+		expect(loaded('shows')).toContain('src/client-managed-topics.js');
 	});
 
 	it('loads the binary command sender late when it is imported from its own entry', () => {
@@ -295,6 +313,7 @@ describe('browser client bundles', () => {
 			const bundle = await bundleForBrowser(contents);
 			expect(Object.keys(bundle.modules)).toContain('src/client-connection.js');
 			expect(Object.keys(bundle.modules)).not.toContain('src/client-topics.js');
+			expect(Object.keys(bundle.modules)).not.toContain('src/client-managed-topics.js');
 			expect(bundle.text).not.toContain('subscribe-batch');
 			// Nor the frame state a plane would start from, nor the source-gap
 			// notice check only a receiver runs.
@@ -335,7 +354,9 @@ describe('browser client bundles', () => {
 			['bindIngress', "import { bindIngress } from 'svelte-adapter-uws/client'; globalThis.keep = [bindIngress];", ['ingress']],
 			['registerWireCodec', "import { registerWireCodec } from 'svelte-adapter-uws/client'; globalThis.keep = [registerWireCodec];", ['codecs']],
 			['connect', connect, ['sending', 'requests', 'overloads']],
-			['connectCore', connectCore, ['sending', 'requests', 'overloads']]
+			['connectCore', connectCore, ['sending', 'requests', 'overloads']],
+			['getSendConnection', ENTRIES.getSendConnection, ['sending']],
+			['withManagedTopics', ENTRIES.withManagedTopics, ['sending']]
 		]) {
 			const { text } = await bundleForBrowser(contents);
 			expect(Object.keys(parts).filter((part) => text.includes(parts[part])), name).toEqual(expected);
@@ -343,13 +364,24 @@ describe('browser client bundles', () => {
 	});
 
 	it('keeps topics out of the core connection and a complete RPC-only import', async () => {
-		for (const contents of [ENTRIES.connectCore, ENTRIES['reserved events'], RPC_IMPORTS]) {
+		for (const contents of [ENTRIES.connectCore, ENTRIES['reserved events'], ENTRIES.getSendConnection, RPC_IMPORTS]) {
 			const bundle = await bundleForBrowser(contents);
 			expect(Object.keys(bundle.modules)).toContain('src/client-connection.js');
 			expect(Object.keys(bundle.modules)).not.toContain('src/client-topics.js');
+			expect(Object.keys(bundle.modules)).not.toContain('src/client-managed-topics.js');
 			expect(bundle.text).not.toContain('subscribe-batch');
 			expect(bundle.text).not.toContain('wire-id');
 		}
+	});
+
+	it('sends no subscribe frame on a page whose topics the server subscribes', async () => {
+		const { modules, text } = await bundleForBrowser(ENTRIES.withManagedTopics);
+		expect(Object.keys(modules)).toContain('src/client-managed-topics.js');
+		expect(Object.keys(modules)).not.toContain('src/client-topics.js');
+		expect(text).toContain('wire-id');
+		expect(text).not.toMatch(/"subscribe(-batch)?"|request-n/);
+		// The release of a topic is its own frame.
+		expect(text).toContain('unsubscribe-batch');
 	});
 
 	it('keeps dynamically imported topics out of the eager core subpath', async () => {

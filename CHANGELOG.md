@@ -5,6 +5,15 @@ All notable changes to `svelte-adapter-uws` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `getSendConnection()` and `withManagedTopics()` in
+  `svelte-adapter-uws/client/core` let a framework load only the parts of the
+  connection that a page uses. A page whose topics the server subscribes loads
+  no code for subscribe frames.
+
 ## [0.6.0] - 2026-12-31
 
 This release line adds SvelteKit 3 support and keeps SvelteKit 2 support.

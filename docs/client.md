@@ -561,9 +561,9 @@ A bundler keeps only the parts of the client that the application names. Sizes a
 |---|---:|
 | `status` | 5.9 KB |
 | `connectCore` | 8.6 KB |
-| `on` | 11.0 KB |
-| `connect` | 13.5 KB |
-| everything | 16.6 KB |
+| `on` | 11.3 KB |
+| `connect` | 13.8 KB |
+| everything | 16.9 KB |
 
 `connect()` returns a connection that can do everything, so it brings sending, server requests and the authentication and URL options with it. A page that only reads topics needs `on()` and the stores built on it, which open the connection by themselves.
 
@@ -593,6 +593,19 @@ getCoreConnection().send({ type: "rpc", id: "1", method: "ping" });
 
 - `getCoreConnection()` returns the shared connection and opens it with default options when there is none. After `close()` it stays closed until `connect()` or `connectCore()`.
 - `onReservedEvent(topic, handler)` receives the JSON events of a topic that starts with `__`, single or batched. The server sends these without a subscription. It opens no connection, so register it before or after. The listener stays through reconnects and a later `connect()`, until you call the function it returns. Listeners run in the order they were added, before topic stores see the event. Binary frames and server requests do not reach it.
+
+A framework that knows what its page uses can take the connection in parts, and a bundle keeps only the parts it names:
+
+```js
+import { getSendConnection, withManagedTopics } from "svelte-adapter-uws/client/core";
+
+const connection = withManagedTopics(getSendConnection());
+const stop = connection.onManaged("todos").subscribe((event) => event && apply(event));
+connection.sendQueued({ type: "join", topic: "todos" }); // platform.subscribe(ws, "todos") in the message hook
+```
+
+- `getSendConnection()` is `getCoreConnection()` without `onRequest()`, `overloads`, `oversized` and what the server says about itself. Both return the same object, so a page that needs those calls `getCoreConnection()` too.
+- `withManagedTopics(connection)` adds `onManaged(topic)`, `events` and `denials` for topics that the server subscribes with `platform.subscribe()`. They send no subscribe frame, so after a reconnect the server has to subscribe them again. The last reader of a topic sends the unsubscribe frame. For a topic that the page subscribes, use `on()`, which adds the rest to the same connection.
 
 ## Browser content security policy
 

@@ -789,10 +789,11 @@ let topicPlaneFactory = null;
 let frameStateFactory = null;
 
 /**
- * Build the provider client-topics.js registers its plane with. This runs when
- * this module loads, in every bundle that links a topic plane, and from then on
- * every connection keeps frame state (see createFrameState) - so one created
- * before client-topics.js loads still records what its plane will need.
+ * Build the provider that client-managed-topics.js and client-topics.js register
+ * their planes with. This runs when this module loads, in every bundle that
+ * links a topic plane, and from then on every connection keeps frame state (see
+ * createFrameState) - so one created before the plane's module loads still
+ * records what its plane will need.
  * Annotated pure so a bundle with no topic plane drops the provider, the frame
  * state and everything only they reach.
  */
@@ -803,8 +804,9 @@ function createTopicPlaneProvider() {
 	 * Provide the topic plane factory. Every connection created from now on
 	 * attaches it at creation, and the current singleton, if there is one,
 	 * attaches it here, starting from the frame state it recorded. Returns the
-	 * accessor that guarantees a connection carries the plane.
-	 * @param {(connection: any, link: any) => any} factory
+	 * accessor that guarantees a connection carries the plane. A factory gets the
+	 * plane the connection already has, to extend it.
+	 * @param {(connection: any, link: any, plane: any) => any} factory
 	 * @returns {(connection: any) => any}
 	 */
 	return function provideTopicPlane(factory) {
@@ -2399,12 +2401,12 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	}
 
 	/**
-	 * Attach the topic plane built by `factory`, once. A plane provided while
-	 * this connection already exists attaches here on its first use.
-	 * @param {(connection: any, link: any) => any} factory
+	 * Attach the topic plane of `factory`. A plane provided while this
+	 * connection already exists attaches here on its first use.
+	 * @param {(connection: any, link: any, plane: any) => any} factory
 	 */
 	function attachPlane(factory) {
-		if (plane === null) receiver = plane = factory(connection, link);
+		receiver = plane = factory(connection, link, plane);
 		return connection;
 	}
 

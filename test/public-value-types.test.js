@@ -24,7 +24,7 @@ import { upgradeResponse } from 'svelte-adapter-uws/upgrade-response';
 // @ts-expect-error The brand is private to the helper.
 import { upgradeResponseBrand } from 'svelte-adapter-uws/upgrade-response';
 import { connect, type ConnectOptions, type ResolveUrlProvider } from 'svelte-adapter-uws/client';
-import { connectCore, getCoreConnection, onReservedEvent } from 'svelte-adapter-uws/client/core';
+import { connectCore, getCoreConnection, getSendConnection, onReservedEvent, withManagedTopics } from 'svelte-adapter-uws/client/core';
 import { connectWebTransport } from 'svelte-adapter-uws/client/webtransport';
 
 const result = upgradeResponse({ id: 1 });
@@ -39,6 +39,15 @@ const sent: boolean = getCoreConnection().send({ id });
 const stopReserved: () => void = onReservedEvent<{ ok: boolean }>('__rpc', event => { const ok: boolean = event.data.ok; });
 // @ts-expect-error Other topics need a subscription.
 onReservedEvent('room', () => {});
+const sender = getSendConnection();
+const sentToo: boolean = sender.send({ id });
+// @ts-expect-error Requests are a part of their own.
+sender.onRequest(() => null);
+const managed = withManagedTopics(sender);
+managed.onManaged<{ id: number }>('room').subscribe(event => { const id: number | undefined = event?.data.id; });
+managed.denials.subscribe(denial => { const topic: string | undefined = denial?.topic; });
+// @ts-expect-error The client subscribes no topic here.
+managed.on('room');
 connect({ path: '/ws', wakeJitterMs: 200 });
 // @ts-expect-error The wake window is measured in milliseconds.
 connect({ wakeJitterMs: '200ms' });
