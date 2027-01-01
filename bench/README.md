@@ -14,6 +14,7 @@ supposed to rewrite a source file or a committed golden.
 
 | Claim or question | Exact command | Output | Interpretation limit |
 | --- | --- | --- | --- |
+| What one page, message or connection costs, on every path and for every adapter | `node bench/paths/run.mjs --server-cpus <cpus> --client-cpus <cpus>`, then `node bench/paths/table.mjs bench/paths/work/results.jsonl` | instructions, CPU time, system calls and bytes for one unit of work, for two published versions of this adapter, an identical control, `svelte-adapter-ws`, `svelte-adapter-bunserve`, uWebSockets.js without an adapter and a C program | Linux with `perf` only. Counts hold on a busy machine too, times need an idle one. [How it measures](./paths/README.md). |
 | HTTP adapter overhead by layer | `node bench/run.mjs` | requests/s, average and p99 latency, and deltas from bare uWS | Wall-clock, loopback, synthetic fixed responses; compare matched runs on one idle host. |
 | HTTP and WebSocket comparison tables | `node bench/run-compare.mjs` | adapter/uWS/Node HTTP rows plus uWS/adapter/ws/socket.io delivery | Saturation on loopback is not an Internet workload or a general library ranking. Fan-out below the expected ratio means the sender outran delivery. |
 | WebSocket implementations only | `node bench/run-ws-only.mjs` | sent/received rates and fan-out ratio for four servers | Treat received messages/s with the fan-out ratio; sent rate alone is not throughput. |
