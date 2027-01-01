@@ -2668,35 +2668,41 @@ export const WS_CONTROL_BUDGET = Symbol.for('adapter-uws.ws.control-budget');
  * assignment and pays nothing. The declaration cannot ride the upgrade object
  * instead - uWS copies that object into its own with `[[Set]]`, so a slot
  * declared there is intercepted on the way across and arrives absent.
+ *
+ * The constructor gives its argument back, so its fields are declared on that.
+ * V8 adds fields along the shapes of the connections before this one. With
+ * `Object.defineProperty` each slot took about thirteen times as long.
  */
-export const CONNECTION_SLOTS = Object.freeze([
-	WS_SUBSCRIPTIONS,
-	WS_UPGRADE_GRANTS,
-	WS_UPGRADE_STARTED,
-	WS_PENDING_SUBSCRIBES,
-	WS_PENDING_SUBSCRIBES_TOTAL,
-	WS_PENDING_CHECKS,
-	WS_REVOKED_PENDING,
-	WS_PENDING_RESUMES,
-	WS_RESUME_OFFSETS,
-	WS_PUBLISH_GRANT,
-	WS_ATTRIBUTION,
-	WS_ADDRESS_KEY,
-	WS_COALESCED,
-	WS_SESSION_ID,
-	WS_PENDING_REQUESTS,
-	WS_STATS,
-	WS_PLATFORM,
-	WS_CAPS,
-	WS_TOPIC_IDS,
-	WS_WIRE_STATE,
-	WS_SHARED_COHORTS,
-	WS_ANNOUNCED_SHARED_IDS,
-	WS_INGRESS_BINDINGS,
-	WS_LEASE,
-	WS_CONTROL_BUDGET,
-	WS_HELLO_RATE
-]);
+class ConnectionSlots extends /** @type {any} */ (function (/** @type {any} */ userData) { return userData; }) {
+	[WS_SUBSCRIPTIONS] = undefined;
+	[WS_UPGRADE_GRANTS] = undefined;
+	[WS_UPGRADE_STARTED] = undefined;
+	[WS_PENDING_SUBSCRIBES] = undefined;
+	[WS_PENDING_SUBSCRIBES_TOTAL] = undefined;
+	[WS_PENDING_CHECKS] = undefined;
+	[WS_REVOKED_PENDING] = undefined;
+	[WS_PENDING_RESUMES] = undefined;
+	[WS_RESUME_OFFSETS] = undefined;
+	[WS_PUBLISH_GRANT] = undefined;
+	[WS_ATTRIBUTION] = undefined;
+	[WS_ADDRESS_KEY] = undefined;
+	[WS_COALESCED] = undefined;
+	[WS_SESSION_ID] = undefined;
+	[WS_PENDING_REQUESTS] = undefined;
+	[WS_STATS] = undefined;
+	[WS_PLATFORM] = undefined;
+	[WS_CAPS] = undefined;
+	[WS_TOPIC_IDS] = undefined;
+	[WS_WIRE_STATE] = undefined;
+	[WS_SHARED_COHORTS] = undefined;
+	[WS_ANNOUNCED_SHARED_IDS] = undefined;
+	[WS_INGRESS_BINDINGS] = undefined;
+	[WS_LEASE] = undefined;
+	[WS_CONTROL_BUDGET] = undefined;
+	[WS_HELLO_RATE] = undefined;
+}
+
+export const CONNECTION_SLOTS = Object.freeze(Object.getOwnPropertySymbols(new ConnectionSlots({})));
 
 const connectionSlotSet = new Set(CONNECTION_SLOTS);
 
@@ -2785,12 +2791,11 @@ export function defineSlot(target, key, value) {
  * @param {any} userData - `ws.getUserData()`
  */
 export function declareConnectionSlots(userData) {
-	for (let i = 0; i < CONNECTION_SLOTS.length; i++) {
-		const key = CONNECTION_SLOTS[i];
-		if (!Object.hasOwn(userData, key)) {
-			Object.defineProperty(userData, key, { value: undefined, writable: true, enumerable: true, configurable: true });
-		}
+	if (Object.getOwnPropertySymbols(userData).length === 0) {
+		new ConnectionSlots(userData);
+		return;
 	}
+	for (const key of CONNECTION_SLOTS) if (!Object.hasOwn(userData, key)) defineSlot(userData, key, undefined);
 }
 
 /**

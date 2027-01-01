@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Opening a WebSocket connection costs the server about a fifth less than in 0.6.0.
+
 ### Fixed
 
 - `assertPlatformContract()` no longer turns the built-in metrics on. Every bus of svelte-adapter-uws-extensions calls it when it starts, so an app with a bus paid for metrics it never asked for: a publish without receivers cost about 70 percent more.
