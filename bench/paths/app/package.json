@@ -1,0 +1,13 @@
+{
+	"name": "bench-paths-app",
+	"private": true,
+	"type": "module",
+	"dependencies": {
+		"@sveltejs/kit": "3.4.1",
+		"svelte": "5.57.1"
+	},
+	"devDependencies": {
+		"@sveltejs/vite-plugin-svelte": "7.0.0",
+		"vite": "8.4.0"
+	}
+}
