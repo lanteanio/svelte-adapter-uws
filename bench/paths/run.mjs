@@ -1,7 +1,7 @@
 // Every path of every arm, side by side. See README.md in this folder.
 
 import { execFileSync, fork, spawn } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { connect as dial } from 'node:net';
 import { cpus, loadavg, release } from 'node:os';
 import path from 'node:path';
@@ -28,9 +28,13 @@ const { values: args } = parseArgs({
 		arm: { type: 'string', multiple: true },
 		path: { type: 'string', multiple: true },
 		rounds: { type: 'string', default: '3' },
+		/** The number of the first round. It decides who is measured first. */
+		from: { type: 'string', default: '1' },
 		seconds: { type: 'string', default: '0.7' },
-		/** How often every server of a round is measured, in turns that go back and forth. */
-		turns: { type: 'string', default: '2' },
+		/** How often every server is measured in a round. */
+		turns: { type: 'string', default: '3' },
+		/** All servers at the same time, measured in turns that go back and forth. */
+		together: { type: 'boolean', default: false },
 		out: { type: 'string', default: path.join(here, 'work', 'results.jsonl') },
 		/** Also say who uses the time. */
 		profile: { type: 'boolean', default: false },
@@ -211,87 +215,110 @@ async function connect(arm, one, server, round) {
 	};
 }
 
-/** @param {any} one @param {number} round */
+/**
+ * One server after the other, each warm and then measured several times. With
+ * `--together` all of them run, and the measurements take turns: for times, which
+ * change with the machine, unlike counts.
+ * @param {any} one @param {number} round
+ */
 async function measure(one, round) {
 	const turn = arms.filter((arm) => (one.only === undefined || one.only.includes(arm.adapter)) && (arm.can === undefined || arm.can(one)));
 	// Nobody is always first. An arm that needs the answer of another one comes after it.
-	const order = turn.map((_, i) => turn[(i + round) % turn.length]).toSorted((a, b) => Number(a.program !== undefined) - Number(b.program !== undefined));
-	/** @type {Map<string, any>} */
-	const running = new Map();
-	const seconds = Number(args.seconds) * (one.longer ?? 1);
+	const order = turn.map((_, i) => turn[(i + round * 3) % turn.length]).toSorted((a, b) => Number(a.program !== undefined) - Number(b.program !== undefined));
+	const seconds = Number(args.seconds) * (one.longer ?? 1), turns = Number(args.turns), unit = one.spread ? one.connections : 1;
+	const whole = (/** @type {number} */ ops) => Math.ceil(Math.max(3, ops) / unit) * unit;
+	const answer = path.join(args.work, `answer-${args.port}.bin`);
+	let place = 0;
+
+	/** Starts a server with its clients and keeps it busy until it is warm. @param {any} arm @param {number} port */
+	async function boot(arm, port) {
+		const replays = arm.program !== undefined && one.http !== undefined && !one.fan;
+		if (replays && !existsSync(answer)) return null;
+		const server = await startServer(arm, one, port, replays ? { ANSWER: answer } : {});
+		try {
+			const load = await connect(arm, one, server, round);
+			if (one.http !== undefined && !one.fan && !one.tls && turn.some((other) => other.like === arm.name)) {
+				const tag = one.etag ? /\r\netag: ?([^\r]+)/i.exec((await capture(one, port)).toString('latin1'))?.[1] : undefined;
+				writeFileSync(answer, await capture(one, port, tag === undefined ? '' : `If-None-Match: ${tag}\r\n`));
+			}
+			if (one.fan) {
+				// The compiler counts calls: a slow path needs a faster start to be as warm as the others.
+				const warm = async (/** @type {number} */ messages) => {
+					const faster = one.rate * (one.rate <= 100 ? 4 : 2), most = performance.now() + 2500;
+					for (let sent = 0; sent < messages && performance.now() < most;) {
+						const some = whole(faster / 4);
+						await load.push(some, faster);
+						sent += some * (one.per ?? 1);
+					}
+				};
+				await warm(6000);
+				return { arm, server, load, warm, ops: whole(one.rate * seconds * (one.rate <= 100 ? 2 : 1)) };
+			}
+			let ops = Math.max(one.width ?? 0, 8);
+			for (const part of [0.05, 0.25, 0.5, 1, 1, ...Array(Math.round((one.warm ?? 0) / seconds)).fill(1)]) {
+				const { took } = await load.ask(ops);
+				ops = Math.max(8, clients.length, Math.round((ops / took) * seconds * part));
+			}
+			return { arm, server, load, ops, warm: (/** @type {number} */ _) => load.ask(ops * (one.again ?? 1)) };
+		} catch (error) { await server.stop(); throw error; }
+	}
+
+	/** @param {NonNullable<Awaited<ReturnType<typeof boot>>>} running */
+	async function once({ arm, server, load, ops }) {
+		await load.refresh();
+		// A server of several processes answers with any of them.
+		const counts = args.objects && arm.program === undefined && !one.tls && one.env === undefined;
+		if (counts) await allocated(server.port);
+		const stop = await count(server.pid);
+		const result = one.fan ? await load.push(ops) : await load.ask(ops);
+		const used = await stop(), per = ops * (one.per ?? 1), objects = counts ? await allocated(server.port) : null;
+		record({
+			type: 'window', path: one.name, group: one.group, arm: arm.name, round, place: place++, ops: per, rate: per / result.took, p50: result.times.at(0.5), p99: result.times.at(0.99), bytes: result.bytes / per,
+			user: used.user / per, kernel: used.kernel / per, cycles: used.cycles / per, cpu: used.cpu / per, calls: used.calls / per, busy: used.cpu / 1e3 / used.took,
+			by: Object.fromEntries(Object.entries(used.by).map(([call, number]) => [call, +(number / per).toPrecision(4)])), objects: objects === null ? undefined : objects / per, switches: used.switches / per, faults: used.faults / per, memory: residentMemory(server.pid),
+			failed: Object.keys(result.failed).length > 0 ? result.failed : undefined
+		});
+		if (Object.keys(result.failed).length > 0) console.log(`  ${one.name}, ${arm.name}:`, result.failed, result.wrong ?? '', server.said().split('\n').slice(-3).join('\n'));
+	}
+
+	/** @param {NonNullable<Awaited<ReturnType<typeof boot>>>} running */
+	async function look({ arm, server, load, ops }) {
+		await load.refresh();
+		const stop = await sample(server.pid, path.join(args.work, `perf-${args.port}.data`));
+		for (let i = 0; i < 2; i++) await (one.fan ? load.push(ops) : load.ask(ops));
+		record({ type: 'profile', path: one.name, arm: arm.name, ...await stop() });
+	}
+
+	/** @param {NonNullable<Awaited<ReturnType<typeof boot>>>} running */
+	const end = async ({ load, server }) => { await load.close(); await server.stop(); };
+
+	rmSync(answer, { force: true });
+	if (!args.together) {
+		for (const arm of order) {
+			const running = await boot(arm, Number(args.port));
+			if (running === null) continue;
+			try {
+				for (let i = 0; i < turns; i++) await once(running);
+				if (args.profile) await look(running);
+			} finally { await end(running); }
+		}
+		return;
+	}
+	/** @type {Array<NonNullable<Awaited<ReturnType<typeof boot>>>>} */
+	const all = [];
 	try {
 		for (const [i, arm] of order.entries()) {
-			/** @type {Record<string, string>} */
-			const more = {};
-			if (arm.program !== undefined && one.http !== undefined && !one.fan) {
-				const model = running.get(arm.like)?.server;
-				if (model === undefined) continue;
-				more.ANSWER = path.join(args.work, 'answer.bin');
-				writeFileSync(more.ANSWER, await capture(one, model.port, one.etag ? `If-None-Match: ${/\r\netag: ?([^\r]+)/i.exec((await capture(one, model.port)).toString('latin1'))?.[1]}\r\n` : ''));
-			}
-			const server = await startServer(arm, one, Number(args.port) + i, more);
-			running.set(arm.name, { server });
-			const load = running.get(arm.name).load = await connect(arm, one, server, round);
-			// Warm, and find out how much work fills the time.
-			if (one.fan) {
-				const unit = one.spread ? one.connections : 1, whole = (/** @type {number} */ ops) => Math.ceil(Math.max(3, ops) / unit) * unit;
-				const ops = whole(one.rate * seconds * (one.rate <= 100 ? 2 : 1));
-				// The compiler counts calls: a slow path needs a faster start to be as warm as the others.
-				const first = performance.now();
-				for (let messages = 0; messages < 5000 && performance.now() - first < 3000;) {
-					const some = whole(one.rate * (one.rate <= 100 ? 2 : 1));
-					await load.push(some, one.rate * (one.rate <= 100 ? 4 : 1));
-					messages += some * (one.per ?? 1);
-				}
-				await load.push(whole(ops / 3));
-				running.get(arm.name).ops = ops;
-			} else {
-				let ops = Math.max(one.width ?? 0, 8);
-				for (const part of [0.05, 0.25, 0.4, 0.5, ...Array(Math.round((one.warm ?? 0) / seconds)).fill(1)]) {
-					const { took } = await load.ask(ops);
-					ops = Math.max(8, Math.round((ops / took) * seconds * part));
-				}
-				const { took } = await load.ask(ops);
-				running.get(arm.name).ops = Math.max(clients.length, Math.round((ops / took) * seconds));
-			}
+			const running = await boot(arm, Number(args.port) + i);
+			if (running !== null) all.push(running);
 		}
-		const ready = order.filter((arm) => running.has(arm.name));
-		for (const [place, arm] of Array.from({ length: Number(args.turns) }, (_, i) => i % 2 === 0 ? ready : ready.toReversed()).flat().entries()) {
-			const { server, load, ops } = running.get(arm.name);
-			await load.refresh();
+		for (const running of Array.from({ length: turns }, (_, i) => i % 2 === 0 ? all : all.toReversed()).flat()) {
 			// While the others were measured this server had nothing to do: its caches are
-			// cold, and V8 has made its heap smaller. Who comes right after its own warm-up
-			// must have no advantage.
-			const again = Math.max(1, Math.round(ops * (one.again ?? 0.5)));
-			if (one.fan) await load.push(one.spread ? ops : again, one.rate * (one.rate <= 100 ? 2 : 1));
-			else await load.ask(again);
-			// A server of several processes answers with any of them.
-			const counts = args.objects && arm.program === undefined && !one.tls && one.env === undefined;
-			if (counts) await allocated(server.port);
-			const stop = await count(server.pid);
-			const result = one.fan ? await load.push(ops) : await load.ask(ops);
-			const used = await stop(), per = ops * (one.per ?? 1), objects = counts ? await allocated(server.port) : null;
-			record({
-				type: 'window', path: one.name, group: one.group, arm: arm.name, round, place, ops: per, rate: per / result.took, p50: result.times.at(0.5), p99: result.times.at(0.99), bytes: result.bytes / per,
-				user: used.user / per, kernel: used.kernel / per, cycles: used.cycles / per, cpu: used.cpu / per, calls: used.calls / per, busy: used.cpu / 1e3 / used.took,
-				by: Object.fromEntries(Object.entries(used.by).map(([call, number]) => [call, +(number / per).toPrecision(4)])), objects: objects === null ? undefined : objects / per, switches: used.switches / per, faults: used.faults / per, memory: residentMemory(server.pid),
-				failed: Object.keys(result.failed).length > 0 ? result.failed : undefined
-			});
-			if (Object.keys(result.failed).length > 0) console.log(`  ${one.name}, ${arm.name}:`, result.failed, result.wrong ?? '', server.said().split('\n').slice(-3).join('\n'));
+			// cold, and V8 has made its heap smaller and thrown away some of its code.
+			await running.warm(3000);
+			await once(running);
 		}
-		if (args.profile) for (const arm of ready) {
-			const { server, load, ops } = running.get(arm.name);
-			await load.refresh();
-			const stop = await sample(server.pid, path.join(args.work, 'perf.data'));
-			for (let i = 0; i < 2; i++) await (one.fan ? load.push(ops) : load.ask(ops));
-			record({ type: 'profile', path: one.name, arm: arm.name, ...await stop() });
-		}
-	} finally {
-		for (const { server, load } of running.values()) {
-			await load?.close();
-			await server.stop();
-		}
-	}
+		if (args.profile) for (const running of all) await look(running);
+	} finally { for (const running of all) await end(running); }
 }
 
 /** Nobody may wait longer for one percent of the messages, in microseconds. */
@@ -397,7 +424,7 @@ async function hold(one, round) {
 const builds = [...new Set(paths.map((one) => one.build ?? 'plain'))];
 if (arms.some((arm) => arm.program === 'floor')) {
 	mkdirSync(args.work, { recursive: true });
-	execFileSync('cc', ['-O2', '-o', path.join(args.work, 'floor'), path.join(here, 'floor.c')], { stdio: 'inherit' });
+	execFileSync('cc', ['-O3', '-o', path.join(args.work, 'floor'), path.join(here, 'floor.c')], { stdio: 'inherit' });
 }
 prepare({ arms: arms.filter((arm) => arm.program === undefined), builds, app: args.app, work: args.work, node: args.node });
 mkdirSync(path.dirname(args.out), { recursive: true });
@@ -408,7 +435,7 @@ record({
 	arms: arms.map((arm) => ({ name: arm.name, version: version(arm) }))
 });
 const begun = performance.now();
-for (let round = 1; round <= Number(args.rounds); round++) {
+for (let round = Number(args.from); round < Number(args.from) + Number(args.rounds); round++) {
 	for (const one of paths) {
 		const from = performance.now();
 		try { await (args.standing ? hold : args.limit ? climb : measure)(one, round); }

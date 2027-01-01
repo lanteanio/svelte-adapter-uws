@@ -4,6 +4,8 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { family } from './counters.mjs';
 
+// The parser of the engine reads programs, this one reads messages.
+const JSON_WORK = /Json(Parser|Stringif|Data)|JSDataObjectBuilder/;
 const GARBAGE = /Scaveng|MarkCompact|Marking|Sweep|Evacuat|ConcurrentMark|GlobalHandles|YoungGeneration|MinorMark|Heap::|heap::|PagedSpace|NewSpace|FreeList|Compactor|RootVisit|Worklist|BodyDescriptor/;
 
 /** @param {string} symbol @param {string} library @param {string} thread */
@@ -17,6 +19,7 @@ function owner(symbol, library, thread) {
 		if (/\/bare\.mjs/.test(symbol)) return 'adapter';
 		return 'Node in JavaScript';
 	}
+	if (JSON_WORK.test(symbol)) return 'JSON';
 	if (GARBAGE.test(symbol) || /V8Worker|DelayedTaskSched/.test(thread) && !/Compil|compiler/.test(symbol)) return 'garbage collection';
 	if (/compiler|Compil|Turbo|Maglev|Parser|Bytecode/.test(symbol) || /V8Worker/.test(thread)) return 'compiler';
 	if (/libc|ld-linux/.test(library)) return 'copying and memory';

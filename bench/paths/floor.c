@@ -3,7 +3,7 @@
  * and make one system call for each receiver and turn of the loop. No JSON, no
  * JavaScript, no limits. It is no server for anything but this benchmark.
  *
- *   cc -O2 -o floor floor.c
+ *   cc -O3 -o floor floor.c
  *   PORT=1234 ANSWER=answer.bin ./floor     every request gets the bytes of the file
  *   PORT=1234 ./floor                       WebSocket: echo, send and publish
  */
@@ -93,7 +93,12 @@ static size_t websocket(struct client *c, char *in, size_t size) {
 		else if (length == 127) { if (size - at < 14) break; length = 0; for (int i = 0; i < 8; i++) length = length << 8 | p[2 + i]; head = 10; }
 		if (size - at < head + 4 + length) break;
 		unsigned char *key = p + head, *body = key + 4;
-		for (size_t i = 0; i < length; i++) body[i] ^= key[i & 3];
+		uint32_t part;
+		memcpy(&part, key, 4);
+		uint64_t mask = (uint64_t) part << 32 | part, word;
+		size_t i = 0;
+		for (; i + 8 <= length; i += 8) { memcpy(&word, body + i, 8); word ^= mask; memcpy(body + i, &word, 8); }
+		for (; i < length; i++) body[i] ^= key[i & 3];
 		unsigned char saved = body[length];
 		body[length] = 0;
 		if ((p[0] & 15) <= 2) message(c, p[0] & 15, (char *) body, length);

@@ -7,7 +7,7 @@
 //   connections   how many clients take part
 //   hello(i)      what client i sends first. A frame with a "ref" is answered.
 //   warm          seconds to run first
-//   again         the same before each measurement, 0.5 by default
+//   again         how much of a measurement to run before each one, 1 by default
 //   until         a piece of the frame that makes a client ready, if not those answers
 //
 // Without `fan` every client asks, waits for the answer and asks again:
@@ -66,7 +66,7 @@ const http = [
 	{ name: 'POST, 100 KB', http: { method: 'POST', url: '/body', body: JSON.stringify({ text: fill(100_000) }) }, connections: 8 },
 	{ name: 'page not found', http: (/** @type {number} */ n) => ({ url: '/nothing-' + n }), status: 404 }
 // A rendered page runs so much code that the compiler needs 100,000 of them.
-].map((path) => ({ ...(/static|prerendered|handshake/.test(path.name) ? { group: 'HTTP' } : { group: 'pages', warm: 30, again: 1 }), ...path }));
+].map((path) => ({ ...(/static|prerendered|handshake/.test(path.name) ? { group: 'HTTP' } : { group: 'pages', warm: 25, again: 2 }), ...path }));
 
 /** @type {any[]} */
 const connect = [
