@@ -57,6 +57,9 @@ const short = (/** @type {number | undefined} */ value) => value === undefined |
 const percent = (/** @type {number} */ ratio) => (ratio >= 1 ? '+' : '') + ((ratio - 1) * 100).toFixed(Math.abs(ratio - 1) < 0.1 ? 1 : 0) + ' %';
 const times = (/** @type {number} */ ratio) => Number.isFinite(ratio) ? ratio.toFixed(ratio < 10 ? 2 : 0) + 'x' : '-';
 
+/** What belongs to the engine in the last column: objects, strings, JSON, compiling. @type {Record<string, string>} */
+const GROUPS = { engine: 'V8', compiler: 'V8', JSON: 'V8', 'copying and memory': 'V8', 'Node in JavaScript': 'V8', 'framework and app': 'app', 'garbage collection': 'GC', adapter: 'our JS' };
+
 /**
  * The numbers of one row of the table.
  * @param {ReturnType<typeof collect>[number]} row
@@ -94,12 +97,15 @@ export function table(context) {
 	const judged = rows.filter((row) => row.arms.has(arm)).map((row) => judge(row, context));
 	const weight = (/** @type {ReturnType<typeof judge>} */ one) => Math.max(one.lost, Number.isNaN(one.behind) ? 0 : one.behind - 1);
 	const lines = [
-		`| path | ${before} | ${arm} | change | control | ${others.join(' | ')} | against the best | without adapter | floor | distance | system calls: now, least | who uses it |`,
+		`| path | ${before} | ${arm} | change | control | ${others.join(' | ')} | against the best | without adapter | floor | distance | system calls: now, least | who uses it, percent |`,
 		'|' + ' --- |'.repeat(11 + others.length)
 	];
 	for (const one of judged.toSorted((a, b) => weight(b) - weight(a))) {
 		const profile = one.row.profiles.get(arm);
-		const who = profile === undefined ? '' : Object.entries(profile.owners).filter(([, share]) => share >= 4).map(([name, share]) => `${name} ${Math.round(share)} %`).join(', ');
+		/** @type {Record<string, number>} */
+		const shares = {};
+		for (const [name, share] of Object.entries(profile?.owners ?? {})) { const group = GROUPS[name] ?? name; shares[group] = (shares[group] ?? 0) + Number(share); }
+		const who = Object.entries(shares).filter(([, share]) => share >= 3).sort((a, b) => b[1] - a[1]).map(([name, share]) => `${name} ${Math.round(share)}`).join(', ');
 		const cell = (/** @type {any} */ value) => value === undefined ? '-' : `${short(value.work)} / ${short(value.cpu)}`;
 		lines.push(`| ${[
 			one.row.path, cell(one.old), cell(one.mine), Number.isNaN(one.change) ? 'new' : one.lost > 0 ? `**${percent(one.change)}**` : one.won > 0 ? percent(one.change) : `${percent(one.change)} (same)`,
