@@ -25,6 +25,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `assertPlatformContract()` no longer turns the built-in metrics on. Every bus of svelte-adapter-uws-extensions calls it when it starts, so an app with a bus paid for metrics it never asked for: a publish without receivers cost about 70 percent more.
+### Changed
+
+- Many messages published in one turn of the event loop reach their readers much
+  faster. From the 33rd on, each one used to cost a system call for every reader
+  when a hook published them. They now go out together at the end of the turn. A
+  client that announces `batch` gets them in `batch` frames, also when they were
+  published one by one; the client of this package has always read those. See
+  [many messages in one turn](./docs/platform.md#many-messages-in-one-turn).
+- A WebSocket message costs the server less work: reading the shared objects that
+  count and check every message no longer takes a hash table lookup each time.
 
 ## [0.6.0] - 2026-12-31
 

@@ -34,6 +34,7 @@ const traced = {
 };
 
 export const FIXTURE_VARIANTS = {
+	turnpublishes: { out: 'build-turn-publishes', handler: './src/hooks.ws.turn-publishes.js', websocket: { allowedOrigins: '*', upgradeRateLimit: 0, compression: true, authorizeWireSubscribe: false } },
 	authnative: { out: 'build-auth-native', handler: null, websocket: { allowedOrigins: ['https://listed.test'], authPathRequireOrigin: false, authPathRateLimit: 0 } },
 	hookjoin: { out: 'build-hook-join', handler: './src/hooks.ws.hook-join.js', websocket: { allowedOrigins: '*', upgradeRateLimit: 100 } },
 	hookjoinbatch: { out: 'build-hook-join-batch', handler: './src/hooks.ws.hook-join-batch.js', websocket: { allowedOrigins: '*', upgradeRateLimit: 100 } },

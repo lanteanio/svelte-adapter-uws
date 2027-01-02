@@ -18,7 +18,13 @@ class SocketRecord {
 	holder = null;
 	at = 0;
 	turn = 0;
+	/** How much was published to it in turn `loadTurn` of the event loop, see turn-publishes.js. */
+	load = 0;
+	loadTurn = 0;
 }
+
+/** The load of a socket for which messages wait. */
+const HELD = 2 ** 29;
 
 // One private field for all of it. A few more fields on the socket itself and V8
 // turns it into a dictionary, which makes every later read of a slot slower. And
@@ -27,7 +33,35 @@ class Recorded extends Stamp {
 	#record = new SocketRecord();
 	/** @param {any} ws @returns {SocketRecord | undefined} */
 	static of(ws) { return #record in ws ? ws.#record : undefined; }
+
+	/**
+	 * Add to the load of each of these sockets. False when it is more than `most` for
+	 * one of them: the message then waits, and `hold` sets all of them.
+	 * @param {any[]} sockets @param {number} turn @param {number} load @param {number} most
+	 */
+	static add(sockets, turn, load, most) {
+		for (let i = 0; i < sockets.length; i++) {
+			const record = sockets[i].#record, sum = record.loadTurn === turn ? record.load + load : load;
+			if (sum > most) return false;
+			record.loadTurn = turn;
+			record.load = sum;
+		}
+		return true;
+	}
+	/** @param {any[]} sockets @param {number} turn */
+	static hold(sockets, turn) {
+		for (let i = 0; i < sockets.length; i++) {
+			const record = sockets[i].#record;
+			record.loadTurn = turn;
+			record.load = HELD;
+		}
+	}
+	/** @param {any} ws @param {number} turn */
+	static held(ws, turn) { return ws.#record.loadTurn === turn && ws.#record.load >= HELD; }
 }
+
+/** The same for turn-publishes.js, for sockets that are open or were. */
+export const turnLoad = { add: Recorded.add, hold: Recorded.hold, held: Recorded.held };
 
 /**
  * The record of a socket, or undefined when it has none. A Proxy or a copy of a socket

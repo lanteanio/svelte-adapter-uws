@@ -444,10 +444,13 @@ retry blindly.
 - `batch` carries N data-event envelopes (section 4) in one frame; it is sent
   only to a client that advertised the `batch` capability. A client decodes it by
   dispatching each element as if it had arrived on its own. Each entry keeps its own
-  optional `j` window (section 4). The adapter splits oversized batches
-  between entries to keep each encoded UTF-8 batch at or below 1 MiB after
-  hoisting. An entry that cannot fit the wrapper travels individually and
-  remains subject to the receiver's frame limit.
+  optional `j` window (section 4). Any data event can arrive in one, not only
+  those an application published as a list: a server may put together what it
+  publishes in one turn of its event loop, across topics and in the order it was
+  published. An entry is always a data event, never another `batch`. The adapter
+  splits oversized batches between entries to keep each encoded UTF-8 batch at or
+  below 1 MiB after hoisting. An entry that cannot fit the wrapper travels
+  individually and remains subject to the receiver's frame limit.
   When the client also advertised `batch.hoist:1` and every item in the batch
   shares the same `topic` (and optionally the same `event`), the server MAY hoist
   `topic` (and `event`, when `topic` is also hoisted) to the top-level `batch`
@@ -1020,7 +1023,7 @@ token here.
 
 | Token | Binary | schema version | Gates |
 |---|---|---|---|
-| `batch` | no | n/a | Server may coalesce multiple events into one `batch` frame. |
+| `batch` | no | n/a | Server may coalesce any data events into one `batch` frame (section 3.3). |
 | `batch.hoist:1` | no | n/a | Top-level `topic` (and optional `event`) hoisting on `batch` frames (section 3.3); effective alongside `batch`. |
 | `lease` | no | n/a | Credit-based flow control (`lease` / `request-n`, section 3.6). |
 | `hello.ok:1` | no | n/a | Coalesces post-`hello` control confirmations into one `hello-ok` frame carrying Unix-ms timestamp `t` and `unsubscribeBatch: true` (section 3.1). |

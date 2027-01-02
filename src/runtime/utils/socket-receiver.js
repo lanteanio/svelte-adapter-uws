@@ -2,6 +2,8 @@ import { leftDirectly } from './ws-symbols.js';
 import { corkSocket } from './close-frame.js';
 import { ensureSocketRecord, socketRecord } from './socket-record.js';
 
+/** @typedef {ReturnType<typeof import('./turn-publishes.js').createTurnPublishes>} TurnPublishes */
+
 /**
  * Whether `ws` is a socket that was opened, and no Proxy or copy of one. It stays one
  * when it has closed.
@@ -43,6 +45,12 @@ export function transportOf(ws) {
 	return ws[TRANSPORT] ?? Object.getPrototypeOf(ws);
 }
 
+/** What a client can tell from the publishes before it, so a socket first gets those that wait. */
+const ORDERED = new Set([
+	'send', 'end', 'close', 'subscribe', 'unsubscribe', 'publish', 'getBufferedAmount', 'ping',
+	'sendFirstFragment', 'sendFragment', 'sendLastFragment'
+]);
+
 /** The checked methods for each native prototype. @type {WeakMap<object, object>} */
 const checkedMethods = new WeakMap();
 
@@ -81,10 +89,12 @@ export function topicsAfterClose(name) {
  * instead of throwing as the others do.
  *
  * @param {any} prototype - the transport's
+ * @param {TurnPublishes} [turn] the publishes of this server that wait for the end of the turn
  * @returns {any}
  */
-export function checkedPrototype(prototype) {
-	let checked = checkedMethods.get(prototype);
+export function checkedPrototype(prototype, turn) {
+	const methods = turn?.methods ?? checkedMethods;
+	let checked = methods.get(prototype);
 	if (checked === undefined) {
 		checked = Object.create(prototype);
 		for (const name of Object.getOwnPropertyNames(prototype)) {
@@ -95,7 +105,14 @@ export function checkedPrototype(prototype) {
 				if (name === 'close' && isSocketClosed(this)) return;
 				return native.apply(this, arguments);
 			};
+			if (turn && ORDERED.has(name)) checked[name] = function () {
+				if (!isOpenedSocket(this)) throw withoutSocket(name);
+				if (name === 'close' && isSocketClosed(this)) return;
+				if (turn.waiting !== 0) turn.before(this, name, arguments[0]);
+				return native.apply(this, arguments);
+			};
 		}
+		turn?.use(prototype);
 		for (const name of ['isSubscribed', 'getTopics']) {
 			const native = checked[name];
 			if (native) checked[name] = function () {
@@ -107,15 +124,15 @@ export function checkedPrototype(prototype) {
 			if (!isOpenedSocket(this)) throw withoutSocket('cork');
 			return corkSocket(this, prototype.cork, callback);
 		};
-		if (prototype.unsubscribe) reportLeaves(checked, prototype.unsubscribe);
-		checkedMethods.set(prototype, checked);
+		if (prototype.unsubscribe) reportLeaves(checked, checked.unsubscribe);
+		methods.set(prototype, checked);
 	}
 	return checked;
 }
 
-/** Put the checked methods in front of one socket, and mark it as open. @param {any} ws */
-export function guardSocketReceiver(ws) {
-	const checked = checkedPrototype(Object.getPrototypeOf(ws));
+/** Put the checked methods in front of one socket, and mark it as open. @param {any} ws @param {TurnPublishes} [turn] */
+export function guardSocketReceiver(ws, turn) {
+	const checked = checkedPrototype(Object.getPrototypeOf(ws), turn);
 	openSocket(ws);
 	Object.setPrototypeOf(ws, checked);
 	// The simulator's sockets carry their own methods.

@@ -7,7 +7,9 @@ import { GUARDED_PUBLISH, GUARDED_SUBSCRIBE, guardSocketTopics, RAW_PUBLISH, RAW
 let transport = null;
 /** @type {any} */
 let guarded = null;
-/** @type {WeakMap<object, object | null>} */
+/** @type {import('./socket-receiver.js').TurnPublishes | undefined} */
+let turns;
+/** The guards for each checked prototype. @type {WeakMap<object, object>} */
 const guardedPrototypes = new WeakMap();
 
 /**
@@ -22,17 +24,19 @@ const guardedPrototypes = new WeakMap();
  *
  * @param {any} ws
  * @param {import('./close-frame.js').CloseGuardConfig} config
+ * @param {import('./socket-receiver.js').TurnPublishes} [turn] the publishes of this server that wait for the end of the turn
  */
-export function guardSocket(ws, config) {
+export function guardSocket(ws, config, turn) {
 	const prototype = Object.getPrototypeOf(ws);
-	if (prototype !== transport) {
-		guarded = guardedPrototype(prototype);
+	if (prototype !== transport || turn !== turns) {
+		guarded = guardedPrototype(prototype, turn);
 		transport = prototype;
+		turns = turn;
 	}
 	// A socket with methods of its own, such as a simulator's, gets guards of its own.
 	if (guarded === null || ws.end !== prototype.end || ws.subscribe !== prototype.subscribe
 		|| ws.publish !== prototype.publish || ws.unsubscribe !== prototype.unsubscribe) {
-		guardSocketReceiver(ws);
+		guardSocketReceiver(ws, turn);
 		guardCloseFrames(ws, config);
 		guardSocketTopics(ws);
 		return;
@@ -42,13 +46,12 @@ export function guardSocket(ws, config) {
 	Object.setPrototypeOf(ws, guarded);
 }
 
-/** @param {any} prototype - the transport's */
-function guardedPrototype(prototype) {
-	let guards = prototype === null ? null : guardedPrototypes.get(prototype);
-	if (guards !== undefined) return guards;
-	guards = null;
-	if (['end', 'subscribe', 'publish', 'unsubscribe'].every((name) => typeof prototype[name] === 'function')) {
-		const checked = checkedPrototype(prototype);
+/** @param {any} prototype - the transport's @param {import('./socket-receiver.js').TurnPublishes} [turn] */
+function guardedPrototype(prototype, turn) {
+	if (prototype === null || !['end', 'subscribe', 'publish', 'unsubscribe'].every((name) => typeof prototype[name] === 'function')) return null;
+	const checked = checkedPrototype(prototype, turn);
+	let guards = guardedPrototypes.get(checked);
+	if (guards === undefined) {
 		guards = Object.create(checked, {
 			[TRANSPORT]: { value: checked },
 			[RAW_SUBSCRIBE]: { value: checked.subscribe },
@@ -57,7 +60,7 @@ function guardedPrototype(prototype) {
 			subscribe: GUARDED_SUBSCRIBE,
 			publish: GUARDED_PUBLISH
 		});
+		guardedPrototypes.set(checked, /** @type {object} */ (guards));
 	}
-	guardedPrototypes.set(prototype, guards);
 	return guards;
 }
