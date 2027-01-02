@@ -53,6 +53,8 @@ export function checkSubscriptionBookkeeping(snap) {
 	for (const conn of connections) {
 		const bookkeeping = conn.bookkeeping;
 		if (!Array.isArray(bookkeeping)) return { category: 'subs.shape', context: { ws: conn.id } };
+		// A live worker has one set for both, which cannot disagree with itself.
+		if (conn.subscribed === bookkeeping) continue;
 		const subscribed = conn.subscribed || [];
 		if (bookkeeping.length !== subscribed.length) {
 			return {

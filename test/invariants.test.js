@@ -8,6 +8,13 @@ import {
 } from '../src/runtime/invariants.js';
 
 describe('checkSubscriptionBookkeeping', () => {
+	it('does not go through a list that would be compared with itself', () => {
+		const topics = ['a', 'b'];
+		topics[Symbol.iterator] = () => { throw new Error('went through the topics'); };
+		expect(checkSubscriptionBookkeeping({ connections: [{ id: 1, subscribed: topics, bookkeeping: topics }] })).toBe(null);
+		expect(() => checkSubscriptionBookkeeping({ connections: [{ id: 1, subscribed: [...'ab'], bookkeeping: topics }] })).toThrow('went through');
+	});
+
 	it('returns null when every connection agrees', () => {
 		const snap = {
 			connections: [
