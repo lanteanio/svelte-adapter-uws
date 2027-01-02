@@ -3,13 +3,14 @@ import { KNOWN_PRESSURE_OPTION_KEYS, KNOWN_EGRESS_OPTION_KEYS, KNOWN_EGRESS_CEIL
 /**
  * Every `websocket.*` option key the adapter consumes - either serialized
  * into `wsOpts` or used at build time
- * (handler / path / authPath / metrics / primaryInit / workers). Options
+ * (handler / path / authPath / metrics / primaryInit / workers /
+ * earlyConnection). Options
  * are baked into the build, so a key the adapter does not know is dropped
  * SILENTLY; the build warns on any key outside this set so a typo'd or
  * renamed option is loud instead of dead config.
  */
 export const KNOWN_WEBSOCKET_OPTION_KEYS = new Set([
-	'handler', 'path', 'authPath', 'adminPath', 'adminAuthAcknowledged', 'metrics', 'primaryInit', 'workers',
+	'handler', 'path', 'authPath', 'adminPath', 'adminAuthAcknowledged', 'metrics', 'primaryInit', 'workers', 'earlyConnection',
 	'maxPayloadLength', 'idleTimeout', 'maxBackpressure', 'closeOnBackpressureLimit', 'closeDrainTimeoutMs', 'maxTopicSeqEntries',
 	'sendPingsAutomatically', 'compression', 'allowedOrigins',
 	'upgradeTimeout', 'upgradeRateLimit', 'upgradeRateLimitWindow', 'upgradeAdmission',

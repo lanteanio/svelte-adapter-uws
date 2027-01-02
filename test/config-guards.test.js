@@ -98,13 +98,24 @@ it.each([
 	['authPathRequireOrigin', /auth preflight endpoint requires an allowed Origin/],
 	['compressCredentialedResponses', /responses to requests carrying Cookie or Authorization headers/],
 	['unsafeSameOriginWithoutHostPin', /same-origin mode may start without/],
-	['adminAuthAcknowledged', /admin\(\) handler authenticates its own requests/]
+	['adminAuthAcknowledged', /admin\(\) handler authenticates its own requests/],
+	['earlyConnection', /open its WebSocket while the browser reads the HTML/]
 ])('describes the role of the %s boolean flag without echoing its value', (option, behavior) => {
 	let error;
 	try { uws({ [option]: 'enabled' }); } catch (caught) { error = caught; }
 	expect(error?.message).toMatch(behavior);
 	expect(error.message).toMatch(/a string of 7 UTF-16 code units/);
 	expect(error.message).not.toMatch(/restricts access|WS_AUTHZ|enabled/);
+});
+
+it.each([
+	['no WebSocket', undefined, false],
+	['the default', true, true],
+	['earlyConnection: false', { earlyConnection: false }, false],
+	['a limit for silent sockets', { upgradeAdmission: { firstMessageTimeoutMs: 5000 } }, false],
+	['that limit switched off', { upgradeAdmission: { firstMessageTimeoutMs: 0 } }, true]
+])('tells the Vite plugin whether pages may open the connection early: %s', (_name, websocket, expected) => {
+	expect(adapter({ websocket }).websocketEarlyConnection).toBe(expected);
 });
 
 describe('a restrictive flag refuses a misshaped value rather than reading it as off', () => {

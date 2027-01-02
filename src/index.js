@@ -866,6 +866,10 @@ export default function (opts = {}) {
 		websocketPath: websocket?.path ?? null,
 		websocketAuthPath: websocket?.authPath ?? null,
 		websocketAuthorizeWireSubscribe: websocket?.authorizeWireSubscribe,
+		// A socket from the HTML is silent until the client has loaded, and a
+		// server with this limit closes a silent one for good.
+		websocketEarlyConnection: websocket !== null && websocket.earlyConnection !== false &&
+			!(websocket.upgradeAdmission?.firstMessageTimeoutMs > 0),
 
 		// Same contract for the metrics registry. The plugin emits the module as
 		// a chunk of the app's own SSR build, which is what makes the registry

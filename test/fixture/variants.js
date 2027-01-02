@@ -34,6 +34,13 @@ const traced = {
 };
 
 export const FIXTURE_VARIANTS = {
+	early: {
+		out: 'build-early',
+		handler: './src/hooks.ws.early.js',
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 1000 },
+		csp: { mode: 'auto', directives: { 'default-src': ['self'], 'connect-src': ['self', 'ws:'], 'style-src': ['self', 'unsafe-inline'] } }
+	},
+	earlyoff: { out: 'build-early-off', handler: './src/hooks.ws.early.js', websocket: { allowedOrigins: '*', earlyConnection: false } },
 	turnpublishes: { out: 'build-turn-publishes', handler: './src/hooks.ws.turn-publishes.js', websocket: { allowedOrigins: '*', upgradeRateLimit: 0, compression: true, authorizeWireSubscribe: false } },
 	authnative: { out: 'build-auth-native', handler: null, websocket: { allowedOrigins: ['https://listed.test'], authPathRequireOrigin: false, authPathRateLimit: 0 } },
 	hookjoin: { out: 'build-hook-join', handler: './src/hooks.ws.hook-join.js', websocket: { allowedOrigins: '*', upgradeRateLimit: 100 } },

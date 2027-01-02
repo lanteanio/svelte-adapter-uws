@@ -366,6 +366,15 @@ export const connectionDiagnostics = {
 };
 
 /**
+ * On the server: tell the build's server code that the page being rendered
+ * opens the connection when it starts (early-connection.js).
+ * @param {import('./client.js').ConnectOptions} [options]
+ */
+function reportRender(options) {
+	if (typeof window === 'undefined') /** @type {any} */ (globalThis)[Symbol.for('svelte-adapter-uws.early')]?.(options);
+}
+
+/**
  * Ensure the singleton connection exists.
  * @param {import('./client.js').ConnectOptions} [options]
  * @param {boolean} [explicit]
@@ -376,6 +385,7 @@ export const connectionDiagnostics = {
  * @returns {ReturnType<typeof createConnection>}
  */
 export function ensureConnection(options, explicit = false, urlResolver = null, authPreflight = null, retryInternalError = false, diagnostics = null) {
+	reportRender(options);
 	if (!singleton || (explicit && singletonClosed)) {
 		const followers = [...connectionFollowers];
 		const connection = createConnection(options || {}, urlResolver, authPreflight, retryInternalError, diagnostics);
@@ -405,6 +415,8 @@ export function ensureConnection(options, explicit = false, urlResolver = null, 
  * @returns {ReturnType<typeof createConnection>}
  */
 export function ensureTransportConnection(options, urlResolver, authPreflight, retryInternalError, openSocket, helloCaps, prepare) {
+	// Another transport, so the page does not open a WebSocket early.
+	reportRender({ url: 'other' });
 	if (!singleton || singletonClosed) {
 		const followers = [...connectionFollowers];
 		const connection = createConnection(options || {}, urlResolver, authPreflight, retryInternalError, connectionDiagnostics, openSocket, helloCaps);
@@ -1604,6 +1616,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 			}
 			statusStore.set('connecting');
 			if (!currentAttempt(generation)) return;
+			if (takeEarlySocket(generation)) return;
 
 			if (authPreflight) {
 				authPreflight.run(() => currentAttempt(generation), (payload, terminal, waitMs, throttle) => {
@@ -1616,6 +1629,34 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		} finally {
 			if (connectStartingGen === generation) connectStartingGen = -1;
 		}
+	}
+
+	/**
+	 * The page may have opened a socket while its HTML was read
+	 * (early-connection.js). Use it when this attempt would open the same one,
+	 * and close it otherwise.
+	 * @param {number} generation
+	 */
+	function takeEarlySocket(generation) {
+		const scope = /** @type {any} */ (globalThis);
+		const early = scope.__wsEarly;
+		if (!early) return false;
+		scope.__wsEarly = null;
+		const { url } = early.s;
+		const token = { abort() { early.s.close(); } };
+		if (openTransport || authPreflight || urlResolver || url !== getUrl()) {
+			token.abort();
+			return false;
+		}
+		resolveInFlight = resolveAbort = token;
+		// What has already arrived is delivered in a task of its own, as it would
+		// be for a new socket: after everything that subscribes in this one.
+		setTimer(() => {
+			if (resolveInFlight !== token) return;
+			resolveInFlight = resolveAbort = null;
+			dial(url, generation, early);
+		}, 0);
+		return true;
 	}
 
 	/**
@@ -1689,10 +1730,10 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		}
 	}
 
-	/** @param {string} targetUrl @param {number} generation */
-	function dial(targetUrl, generation) {
+	/** @param {string} targetUrl @param {number} generation @param {{ s: WebSocket, e: Event[] }} [early] */
+	function dial(targetUrl, generation, early) {
 		try {
-			ws = openTransport ? openTransport(targetUrl) : new WebSocket(targetUrl);
+			ws = early ? early.s : openTransport ? openTransport(targetUrl) : new WebSocket(targetUrl);
 		} catch {
 			reconnectAttemptReserved = false;
 			if (urlResolver) failAttempt(generation, urlResolver.fail());
@@ -1981,6 +2022,9 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 			followWireRevision(revision);
 			admit();
 		};
+		// The events from before, in their order. A handler ignores them once
+		// this socket is no longer the current one.
+		if (early) for (const event of early.e) /** @type {any} */ (sock)['on' + event.type]?.(event);
 	}
 
 	function exhaustReconnect() {

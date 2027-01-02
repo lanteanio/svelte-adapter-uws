@@ -50,6 +50,12 @@ export default defineConfig({
 			// holding and refusal pages, identical on both.
 			name: 'waiting',
 			testMatch: ['waiting-room.spec.js']
+		},
+		{
+			// Builds its variant too: the dev server never opens a connection
+			// from the HTML, and the default variant has authenticate().
+			name: 'early',
+			testMatch: ['early-connection.spec.js']
 		}
 	]
 });

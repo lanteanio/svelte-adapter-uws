@@ -13,6 +13,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [`ADAPTER-ERR-UPGRADE-CAPACITY`](./docs/errors.md#adapter-err-upgrade-capacity): the first
   refusal of each reason at once, the others of that minute as a number. Until now only a metric,
   a trace or `WS_DEBUG=1` showed them.
+- `getSendConnection()` and `withManagedTopics()` in
+  `svelte-adapter-uws/client/core` let a framework load only the parts of the
+  connection that a page uses. A page whose topics the server subscribes loads
+  no code for subscribe frames and for binary topic frames.
+- A page that uses the connection as it starts opens the WebSocket while the
+  browser reads the HTML, several round trips earlier than before. This needs
+  no code; `websocket.earlyConnection: false` switches it off. The `upgrade`
+  and `open` hooks of such a page run before it is interactive.
+  See [the client guide](./docs/client.md#the-connection-opens-while-the-page-loads).
+
 ### Changed
 
 - Under load, a rendered page or an answer of an endpoint takes the server 15 to 35 percent less processor time than in 0.6.0. V8 had put the objects of whole requests where they stay until a full garbage collection. The server now switches that off for its process once it is ready; see [Internal optimizations](./docs/performance.md#internal-optimizations).
@@ -35,13 +45,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [many messages in one turn](./docs/platform.md#many-messages-in-one-turn).
 - A WebSocket message costs the server less work: reading the shared objects that
   count and check every message no longer takes a hash table lookup each time.
-- `getSendConnection()` and `withManagedTopics()` in
-  `svelte-adapter-uws/client/core` let a framework load only the parts of the
-  connection that a page uses. A page whose topics the server subscribes loads
-  no code for subscribe frames and for binary topic frames.
-
-### Changed
-
 - A bundle that subscribes no topic and registers no wire codec no longer asks
   the server for binary topic frames, which it could not read. It gets the same
   events as JSON.
