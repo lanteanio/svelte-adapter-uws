@@ -9,12 +9,19 @@ import { variantOut } from './fixture/variants.js';
 import { connectRealClient, hasUWS, REAL_BOOT_BUDGET_MS, startRealRuntime } from './helpers/real-runtime.js';
 
 setFlagsFromString('--allow-natives-syntax');
-/** Whether V8 holds a string in one piece, not as a tree of the parts it was joined from. */
-const inOnePiece = new Script('(text) => %StringIsFlat(text)').runInThisContext();
-inOnePiece(''); // Compiles it while the flag is on.
+/**
+ * Whether V8 holds a string in one piece, not as a tree of the parts it was joined
+ * from. The V8 of Node 22 cannot tell.
+ * @type {((text: string) => boolean) | undefined}
+ */
+let inOnePiece;
+try {
+	inOnePiece = new Script('(text) => %StringIsFlat(text)').runInThisContext();
+	inOnePiece(''); // Compiles it while the flag is on.
+} catch { /* No such function. */ }
 setFlagsFromString('--no-allow-natives-syntax');
 
-describe.runIf(hasUWS)('memory of a connection on the built server', () => {
+describe.runIf(hasUWS && inOnePiece)('memory of a connection on the built server', () => {
 	let server, connections, client;
 	beforeAll(async () => {
 		server = await startRealRuntime();
