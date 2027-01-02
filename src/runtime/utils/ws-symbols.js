@@ -1101,9 +1101,11 @@ function accountSubscriptionDelta(delta, topic, excessDelta = 0) {
 // below the truth it stays there, and every later audit reports a negative total
 // or a summed/total gap that no live membership explains.
 //
-// A WeakMap keyed on the registry itself: one is created fresh per connection at
-// open (`userData[WS_SUBSCRIPTIONS] = new Set()`) and is never reused for another
-// connection, so a settled registry is settled for good and nothing accumulates.
+// The registry of a live connection notes it itself, where every copy of this
+// module can read it. A plain Set and the registries of the dev server and the
+// test server have an entry in a WeakMap keyed on the registry: one is created
+// fresh per connection at open and is never reused for another connection, so a
+// settled registry is settled for good and nothing accumulates.
 //
 // Held on globalThis under a `Symbol.for` key, for the same duplicated-bundle
 // reason as the accounting hook above - and it is needed here rather than
@@ -1137,6 +1139,12 @@ function subscriptionRegistryStates() {
 	}
 	cachedRegistryStates = states;
 	return states;
+}
+
+/** @param {Set<string>} subscriptions @returns {number | undefined} */
+function registryState(subscriptions) {
+	if (/** @type {any} */ (subscriptions).settled === true) return REGISTRY_SETTLED;
+	return subscriptionRegistryStates().get(subscriptions);
 }
 
 // The runtime and bundled plugins can load distinct copies of this module.
@@ -1411,7 +1419,7 @@ export function addLogicalSubscription(subscriptions, topic, validated = false) 
 		added = subscriptions.size !== size;
 	}
 	if (!added) return false;
-	if (subscriptionRegistryStates().get(subscriptions) === undefined) {
+	if (registryState(subscriptions) === undefined) {
 		accountSubscriptionDelta(1, topic, subscriptions.size > LEASE_SUB_CONTRIBUTION_CAP ? 1 : 0);
 	}
 	return true;
@@ -1431,7 +1439,7 @@ export function removeLogicalSubscription(subscriptions, topic, page = false) {
 	if (!(kept ? /** @type {any} */ (subscriptions).deleteLogical(topic) : subscriptions.delete(topic))) return false;
 	subscriptions[SERVER_JOINS]?.delete(topic);
 	forgetEarlyWire(subscriptions, topic);
-	if (subscriptionRegistryStates().get(subscriptions) === undefined) {
+	if (registryState(subscriptions) === undefined) {
 		accountSubscriptionDelta(-1, topic, subscriptions.size >= LEASE_SUB_CONTRIBUTION_CAP ? -1 : 0);
 	}
 	const listeners = /** @type {any} */ (subscriptions)[REMOVAL_LISTENERS];
@@ -1459,7 +1467,7 @@ export function removeLogicalSubscription(subscriptions, topic, page = false) {
  * @returns {boolean}
  */
 export function isSettledSubscriptionRegistry(subscriptions) {
-	return subscriptions instanceof Set && subscriptionRegistryStates().get(subscriptions) === REGISTRY_SETTLED;
+	return subscriptions instanceof Set && registryState(subscriptions) === REGISTRY_SETTLED;
 }
 
 /**
@@ -1482,11 +1490,13 @@ export function accountClosedLogicalSubscriptions(subscriptions) {
 	// releasing neither its capability counts nor its wire state. There is also
 	// nothing here to release, so releasing nothing is the honest answer.
 	if (!(subscriptions instanceof Set)) return 0;
-	const states = subscriptionRegistryStates();
-	const state = states.get(subscriptions);
+	const state = registryState(subscriptions);
 	if (state === REGISTRY_SETTLED) return 0;
 	const count = subscriptions.size;
-	states.set(subscriptions, REGISTRY_SETTLED);
+	// An entry of a WeakMap costs more than everything else here, and every
+	// connection ends once. The set of a live connection notes it itself.
+	if (state === undefined && typeof /** @type {any} */ (subscriptions).settle === 'function') /** @type {any} */ (subscriptions).settle();
+	else subscriptionRegistryStates().set(subscriptions, REGISTRY_SETTLED);
 	/** @type {any} */ (subscriptions)[EARLY_REQUESTS]?.clear();
 	// Released per topic rather than as one summed delta, so the sink's
 	// per-topic subscriber counts settle with the total. One cold call per

@@ -282,7 +282,7 @@ describe('protocol, delivery authorization, V8 hidden classes, and packaging', (
 							assert.equal(Object.getPrototypeOf(platform), server.platform);
 							assert.deepEqual(Object.keys(platform), ['requestId']);
 							assert.equal(platform.requestId, id);
-							assert.equal(platform.connectionTraceContext, null);
+							assert.equal('connectionTraceContext' in platform, false, 'nothing traces this connection');
 						}
 						const [first, second] = opened;
 						assert.equal(first.platform.connections, 4);
@@ -334,7 +334,7 @@ describe('protocol, delivery authorization, V8 hidden classes, and packaging', (
 					assert.equal(Object.getPrototypeOf(connection), platform);
 					assert.equal(connection.requestId, 'native');
 					assert.equal(Object.hasOwn(platform, 'connectionTraceContext'), false);
-					assert.equal(Object.getOwnPropertyDescriptor(connection, 'connectionTraceContext').enumerable, false);
+					assert.equal('connectionTraceContext' in connection, false, 'nothing traces this connection');
 				} finally {
 					client?.close();
 					await runtime.stop();

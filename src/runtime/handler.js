@@ -54,11 +54,12 @@ import { bumpInUserData, bumpOut, maybeWarnTopicRegistry, BATCH_FRAME_WARN_BYTES
 import { hasRef, runUserSubscribeGate, hasUserSubscribeHook, sendSubscribed, sendSubscribedBatch, sendSubscribeDenied, flushCoalescedFor } from './handler/subscribe-hooks.js';
 import { captureTransportSend, deliveryAuthorization, skippedEvents } from './handler/delivery-authorization.js';
 import { runUnsubscribeHook } from './utils/unsubscribe-hook.js';
-import { knownWsExports, createOpenContext, getMountedMessageHook, runOpenHook, runDrainHook, runCloseHook } from './utils/hook-boundary.js';
-import { subscribeRecorded, guardSocketTopics, receivedTopics } from './utils/subscription-topics.js';
-import { guardSocketReceiver, markSocketClosed, openUserData } from './utils/socket-receiver.js';
+import { knownWsExports, attestMessageHook, createOpenContext, getMountedMessageHook, runOpenHook, runDrainHook, runCloseHook } from './utils/hook-boundary.js';
+import { subscribeRecorded, receivedTopics } from './utils/subscription-topics.js';
+import { markSocketClosed, openUserData } from './utils/socket-receiver.js';
+import { guardSocket } from './utils/socket-guard.js';
 import { flushWireRetirements, sendWireRetirement } from './utils/wire-retirement.js';
-import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, beginOpen, corkUpgrade, guardCloseFrames, endWithCloseGuard, isClosePending, flushPendingClose, clearPendingClose, getCloseDeadlineIntent, isDeferredRecoveryClose } from './utils/close-frame.js';
+import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, beginOpen, corkUpgrade, endWithCloseGuard, isClosePending, flushPendingClose, clearPendingClose, getCloseDeadlineIntent, isDeferredRecoveryClose } from './utils/close-frame.js';
 import { LEAVE_CLOSE_CODE } from './utils/close-contract.js';
 import { sendControl, CONTROL_DELIVERED, CONTROL_REFUSED, CONTROL_GONE } from './handler/control-egress.js';
 import { authorizeResumeTopics, replayDeniedFrame, replayTruncatedFrame, resumedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './utils/resume-authorization.js';
@@ -2780,10 +2781,8 @@ if (WS_ENABLED) {
 			let userData;
 			let openContext;
 			try {
-				guardSocketReceiver(ws);
+				guardSocket(ws, closeGuardConfig);
 				captureTransportSend(ws);
-				guardCloseFrames(ws, closeGuardConfig);
-				guardSocketTopics(ws);
 				userData = ws.getUserData();
 				declareConnectionSlots(userData);
 				userData[WS_UPGRADE_GRANTS] = carry?.requireGrants === true;
@@ -2812,7 +2811,7 @@ if (WS_ENABLED) {
 					: (Object.hasOwn(userData, CARRY_TRACE_CONTEXT) ? (userData[CARRY_TRACE_CONTEXT] ?? null) : null);
 				const wsPlatform = Object.create(platform);
 				wsPlatform.requestId = typeof carriedRequestId === 'string' ? carriedRequestId : randomUuid();
-				Object.defineProperty(wsPlatform, 'connectionTraceContext', { value: carriedTraceContext });
+				if (carriedTraceContext !== null) Object.defineProperty(wsPlatform, 'connectionTraceContext', { value: carriedTraceContext });
 				userData[WS_PLATFORM] = wsPlatform;
 				const upgradeDebug = wsDebug
 					? (carry !== null ? carry.upgradeDebug : (Object.hasOwn(userData, CARRY_UPGRADE_DEBUG) ? userData[CARRY_UPGRADE_DEBUG] : undefined))
@@ -2853,7 +2852,8 @@ if (WS_ENABLED) {
 						bytesOut: 0
 					};
 				}
-				openContext = createOpenContext(wsModule, userData[WS_PLATFORM], ws);
+				if (wsModule.open) openContext = createOpenContext(wsModule, userData[WS_PLATFORM], ws);
+				else attestMessageHook(wsModule, ws);
 				const welcome = '{"type":"welcome","wireRevision":' + WIRE_REVISION + ',"sessionId":"' + sessionId + '","maxPayloadLength":' + (wsOptions.maxPayloadLength ?? 1048576) + '}';
 				if (sendControl(ws, welcome) !== CONTROL_DELIVERED) throw new Error('Welcome frame refused');
 				wsConnections.add(ws);
@@ -4199,7 +4199,7 @@ if (WS_ENABLED) {
 				// Dispose any per-connection wire-codec state (e.g. the cursor
 				// short-id dictionary) so a long-lived server frees it promptly.
 				detachWireStates(ws, userData);
-				Reflect.set(userData, WS_TOPIC_IDS, undefined);
+				if (userData[WS_TOPIC_IDS] !== undefined) Reflect.set(userData, WS_TOPIC_IDS, undefined);
 				// Release each shared-topic wire-id and JSON-cohort reference this
 				// connection held so the server-wide table reclaims a topic on its
 				// last cohort leave. uWS drops the cohort subscriptions natively on close.

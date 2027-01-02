@@ -13,6 +13,7 @@ import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { ADAPTER_ERROR_IDS } from '../error-registry.js';
 import { privateValueMetadata } from '../utils/observability-privacy.js';
 import { noteRefusedSubscribe } from '../utils/open-subscribe-notice.js';
+import { openUserData } from '../utils/socket-receiver.js';
 import { reportSubscribeHookError } from '../utils/hook-failure-diagnostic.js';
 import { runSubscribeHook, runSubscribeBatchHook } from '../utils/subscribe-hook-runner.js';
 
@@ -104,7 +105,7 @@ export function hasUserSubscribeHook(hooks = wsModule) {
  * @param {number | string | null} ref
  * @returns {0 | 1 | 2}
  */
-function resolveSubscribedEpoch(ws, topic) {
+function resolveSubscribedEpoch(userData, topic) {
 	// epoch is an additive best-effort field. A throw in the live topicEpoch
 	// delegate (a per-topic store authority can be wired here in a cluster)
 	// must not block the ack or be charged to counters.closedWsAborts - that counter is
@@ -113,17 +114,42 @@ function resolveSubscribedEpoch(ws, topic) {
 	// reaches the ack even on the defensive path.
 	let epoch = topicEpochValue(topic);
 	try {
-		const p = ws.getUserData()[WS_PLATFORM];
+		const p = userData[WS_PLATFORM];
 		if (p && typeof p.topicEpoch === 'function') epoch = p.topicEpoch(topic);
 	} catch { epoch = topicEpochValue(topic); }
 	return epoch;
 }
 
+/** The last epoch that was written, and its text: nearly always the same one. @type {number | undefined} */
+let writtenEpoch;
+let epochText = '';
+
+/**
+ * `JSON.stringify({ type: 'subscribed', topic, ref, epoch })`, of which only the
+ * topic differs between the answers to one frame.
+ * @param {string} topic
+ * @param {string} refText - the ref as JSON
+ * @param {unknown} epoch
+ * @returns {string}
+ */
+function subscribedFrame(topic, refText, epoch) {
+	// An application's own topicEpoch can answer anything.
+	if (typeof epoch !== 'number') return JSON.stringify({ type: 'subscribed', topic, ref: JSON.parse(refText), epoch });
+	if (epoch !== writtenEpoch) {
+		writtenEpoch = epoch;
+		epochText = ',"epoch":' + JSON.stringify(epoch) + '}';
+	}
+	return '{"type":"subscribed","topic":' + JSON.stringify(topic) + ',"ref":' + refText + epochText;
+}
+
 export function sendSubscribed(ws, topic, ref) {
-	try { answerEarlyRequests(ws.getUserData(), topic); } catch { /* the socket has closed */ }
+	let userData;
+	try {
+		userData = openUserData(ws) ?? ws.getUserData();
+		answerEarlyRequests(userData, topic);
+	} catch { /* the socket has closed */ }
 	if (ref === null) return CONTROL_DELIVERED;
-	const epoch = resolveSubscribedEpoch(ws, topic);
-	return sendControl(ws, JSON.stringify({ type: 'subscribed', topic, ref, epoch }));
+	return sendControl(ws, subscribedFrame(topic, JSON.stringify(ref), resolveSubscribedEpoch(userData, topic)));
 }
 
 /**
@@ -139,12 +165,10 @@ export function sendSubscribed(ws, topic, ref) {
 export function sendSubscribedBatch(ws, topics, ref) {
 	if (ref === null || topics.length === 0) return CONTROL_DELIVERED;
 	if (topics.length === 1) return sendSubscribed(ws, topics[0], ref);
-	const frames = new Array(topics.length);
-	for (let i = 0; i < topics.length; i++) {
-		const topic = topics[i];
-		const epoch = resolveSubscribedEpoch(ws, topic);
-		frames[i] = JSON.stringify({ type: 'subscribed', topic, ref, epoch });
-	}
+	let userData;
+	try { userData = openUserData(ws) ?? ws.getUserData(); } catch { /* the socket has closed */ }
+	const frames = new Array(topics.length), refText = JSON.stringify(ref);
+	for (let i = 0; i < topics.length; i++) frames[i] = subscribedFrame(topics[i], refText, resolveSubscribedEpoch(userData, topics[i]));
 	return sendControlBatch(ws, frames);
 }
 

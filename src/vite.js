@@ -6208,7 +6208,6 @@ export default function uws(options = {}) {
 					// The accepting instance's platform as prototype names its owner.
 					const wsPlatform = Object.create(accepting?.platform ?? platform);
 					wsPlatform.requestId = typeof carriedRequestId === 'string' ? carriedRequestId : randomUUID();
-					Object.defineProperty(wsPlatform, 'connectionTraceContext', { value: null });
 					wsPlatform[WS_RELEASE_MEMBERSHIP] = (_wrapped, ud, topic) => {
 						if (ws.readyState !== 1) return null;
 						subscriptions.get(ws)?.delete(topic);

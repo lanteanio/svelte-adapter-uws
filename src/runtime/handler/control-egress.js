@@ -36,6 +36,7 @@ import { monotonicNow } from '../runtime.js';
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from '../utils/byte-budget.js';
 import { WS_CONTROL_BUDGET, WS_PLATFORM } from '../utils/ws-symbols.js';
 import { isClosePending } from '../utils/close-frame.js';
+import { openUserData } from '../utils/socket-receiver.js';
 import { bumpOutUserData } from './pressure-metrics.js';
 import { emitOperationalEvent } from '../diagnostic.js';
 
@@ -103,7 +104,7 @@ export const CONTROL_GONE = 2;
 export function sendControl(ws, payload, receipt = null, binary = false) {
 	if (isClosePending(ws)) return CONTROL_GONE;
 	let userData = null;
-	try { userData = ws.getUserData(); }
+	try { userData = openUserData(ws) ?? ws.getUserData(); }
 	catch {
 		// No connection left to charge; the caller's own send fails anyway.
 	}
@@ -147,7 +148,7 @@ export function sendControlBatch(ws, payloads) {
 	}
 	if (isClosePending(ws)) return CONTROL_GONE;
 	let userData = null;
-	try { userData = ws.getUserData(); }
+	try { userData = openUserData(ws) ?? ws.getUserData(); }
 	catch {
 		// No connection left to charge; the send below fails and increments closedWsAborts.
 	}

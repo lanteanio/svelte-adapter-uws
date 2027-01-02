@@ -168,7 +168,7 @@ export function traceHttp(name, res, options, fn) {
 	return traceOperation(name, options, (/** @type {any} */ span) => {
 		if (span === null) return fn(span);
 		const { writeStatus } = res;
-		res.writeStatus = (line) => {
+		const tracedWriteStatus = (/** @type {any} */ line) => {
 			const status = parseInt(String(line), 10);
 			try { span.setAttribute?.('http.response.status_code', status); } catch {}
 			if (status >= 500) {
@@ -177,6 +177,7 @@ export function traceHttp(name, res, options, fn) {
 			}
 			return writeStatus.call(res, line);
 		};
+		res.writeStatus = tracedWriteStatus;
 		return fn(span);
 	});
 }

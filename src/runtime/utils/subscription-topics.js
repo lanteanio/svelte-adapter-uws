@@ -2,6 +2,7 @@ import { isValidWireTopic } from './topic.js';
 import { isClosePending } from './close-frame.js';
 import { joinedDirectly } from './ws-symbols.js';
 import { openUserData, withoutSocket } from './socket-receiver.js';
+import { Stamp } from './socket-record.js';
 
 const DERIVED_PREFIXES_KEY = Symbol.for('adapter-uws.derived-topic-prefixes');
 const OWNED_PREFIXES_KEY = Symbol.for('adapter-uws.plugin-owned-topic-prefixes');
@@ -119,6 +120,11 @@ export class LogicalSubscriptionSet extends Set {
 	#recording;
 	/** @type {Map<string, number> | undefined} */
 	#asked;
+	#settled = false;
+
+	/** The connection is over and its memberships are released, see {@link accountClosedLogicalSubscriptions}. */
+	get settled() { return #settled in this && this.#settled; }
+	settle() { this.#settled = true; }
 
 	/**
 	 * Topics server code joined with `ws.subscribe()`, also while the socket has
@@ -198,13 +204,17 @@ export class LogicalSubscriptionSet extends Set {
 // transport enrollment.
 const transportSubscribe = new WeakMap();
 
-/** Carries the raw method on the guarded socket itself, so a join looks nothing up. */
-class GuardedSocket extends /** @type {any} */ (function (/** @type {any} */ ws) { return ws; }) {
+/** On the prototype that the sockets of one endpoint share: the transport's own methods. */
+export const RAW_SUBSCRIBE = Symbol.for('adapter-uws.raw-subscribe');
+export const RAW_PUBLISH = Symbol.for('adapter-uws.raw-publish');
+
+/** Carries the raw method on a socket that is guarded by itself. */
+class GuardedSocket extends Stamp {
 	#subscribe;
 	/** @param {any} ws @param {Function} subscribe */
 	constructor(ws, subscribe) { super(ws); this.#subscribe = subscribe; }
 	/** @param {any} ws @returns {Function | undefined} */
-	static raw(ws) { return ws != null && #subscribe in ws ? ws.#subscribe : undefined; }
+	static raw(ws) { return ws == null ? undefined : ws[RAW_SUBSCRIBE] ?? (#subscribe in ws ? ws.#subscribe : undefined); }
 }
 
 function guardedSubscribe(topic) {
@@ -217,7 +227,7 @@ function guardedSubscribe(topic) {
 	return joined;
 }
 
-const SUBSCRIBE = Object.freeze({ value: guardedSubscribe, writable: true, configurable: true, enumerable: false });
+export const GUARDED_SUBSCRIBE = Object.freeze({ value: guardedSubscribe, writable: true, configurable: true, enumerable: false });
 
 /** Install the logical topic rule on a socket exposed to hooks. @param {any} ws */
 export function guardSocketSubscribe(ws) {
@@ -233,29 +243,30 @@ export function guardSocketSubscribe(ws) {
 		if (!transportSubscribe.has(proto)) transportSubscribe.set(proto, proto.subscribe);
 		new GuardedSocket(ws, transportSubscribe.get(proto));
 	}
-	Object.defineProperty(ws, 'subscribe', SUBSCRIBE);
+	Object.defineProperty(ws, 'subscribe', GUARDED_SUBSCRIBE);
 }
 
 const transportPublish = new WeakMap();
 
 function guardedPublish(topic, message, isBinary, compress) {
 	assertPublishTopic(topic);
-	const publish = transportPublish.get(this);
+	const publish = this?.[RAW_PUBLISH] ?? transportPublish.get(this);
+	if (!publish) throw withoutSocket('publish');
 	return publish.call(this, topic, message, isBinary, compress);
 }
 
-const PUBLISH = Object.freeze({ value: guardedPublish, writable: true, configurable: true, enumerable: false });
+export const GUARDED_PUBLISH = Object.freeze({ value: guardedPublish, writable: true, configurable: true, enumerable: false });
 
 /** Install the topic rules on raw APIs exposed to hooks. @param {any} ws */
 export function guardSocketTopics(ws) {
 	guardSocketSubscribe(ws);
-	if (transportPublish.has(ws)) return;
+	if (ws?.[RAW_PUBLISH] || transportPublish.has(ws)) return;
 	const publish = ws?.publish;
 	if (typeof publish !== 'function') return;
 	// Resolve an inherited transport method once per socket, outside the
 	// publish path. The captured function also marks this socket as guarded.
 	transportPublish.set(ws, publish);
-	Object.defineProperty(ws, 'publish', PUBLISH);
+	Object.defineProperty(ws, 'publish', GUARDED_PUBLISH);
 }
 
 /** The transport alone subscribes to private cohort names. @param {any} ws @param {string} topic */

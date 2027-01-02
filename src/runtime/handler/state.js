@@ -13,6 +13,7 @@ import { MAX_RELAY_STREAMS } from '../utils/relay-streams.js';
 import { createDivergenceDiagnosticStore } from '../divergence-diagnostics.js';
 import { assertPublishRateTopic, topPublishRates } from '../utils/pressure.js';
 import { detachName } from '../utils/topic.js';
+import { OpenSockets } from '../utils/open-sockets.js';
 import { receivesTopic } from '../utils/subscription-topics.js';
 import { isGapNotice, mistakesGapNotice } from '../utils/gap-notice.js';
 import { WS_SUBSCRIPTIONS } from '../utils/ws-symbols.js';
@@ -36,8 +37,8 @@ export const staticCache = new Map();
 /** Prerendered paths whose canonical URL has a trailing slash. @type {Set<string>} */
 export const prerenderedDirStyle = new Set();
 
-/** Live WebSocket connections (for fan-out walks, pressure sampling, shutdown). @type {Set<import('uWebSockets.js').WebSocket<any>>} */
-export const wsConnections = new Set();
+/** Live WebSocket connections (for fan-out walks, pressure sampling, shutdown). */
+export const wsConnections = new OpenSockets();
 export const topicSubscribers = createSubscriberIndex(wsConnections);
 
 /** Failed-open connections whose deferred 1011 close is waiting for drain or deadline. @type {Set<import('uWebSockets.js').WebSocket<any>>} */

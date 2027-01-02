@@ -251,6 +251,9 @@ and has no config:
   import by path, type-check in an app that has `checkJs` on.
 - **check-jsdoc-placement** - no JSDoc block is directly followed by another,
   so each one documents the declaration under it.
+- **check-young-functions** - server code gives a function a name before it
+  assigns it to a property, so that V8 does not keep the function and
+  everything it refers to until a full garbage collection.
 - **check-syntax** - every tracked `.js`/`.mjs` parses as a native ES module,
   not merely under vitest's transform pipeline.
 

@@ -1396,7 +1396,7 @@ export function createReplay(options = {}) {
 			// Nested sends restore the outer handoff.
 			if (unbound()) {
 				const first = { event, data, seq, epoch: state.epoch };
-				replayServers.forward = (name, kind, payload, number, proposed, source) => {
+				const forward = (name, kind, payload, number, proposed, source) => {
 					if (name !== topic || state.retired || reservation.superseded) return;
 					// The wrapper can publish to this ring again before it
 					// forwards the first row. Both stamps share one epoch.
@@ -1417,6 +1417,7 @@ export function createReplay(options = {}) {
 					platform = source;
 					return epoch;
 				};
+				replayServers.forward = forward;
 			}
 			const result = publishFn.call(platform, topic, event, data, { seq, epoch: state.epoch });
 			notePublished(platform, state, seq, reservation);
