@@ -23,7 +23,7 @@ import { isGapNotice } from '../utils/gap-notice.js';
 import { relayWatch } from './relay.js';
 import { isReplayGenerationEpoch } from '../replay-generation.js';
 import { noticeOpenSubscribe } from '../utils/open-subscribe-notice.js';
-import { deliveryAuthorization } from './delivery-authorization.js';
+import { deliveryAuthorization, turnPublishes } from './delivery-authorization.js';
 import { receiveRelayed, workerRelay } from '../utils/worker-relay.js';
 import { bumpOutUserData, stopPressureSampling } from './pressure-metrics.js';
 import { applyServerNames, certExpiryAlert, createCertWatcher, createTlsDegradedLedger, readCertIdentity } from '../utils/tls-reload.js';
@@ -491,9 +491,7 @@ export function stopTlsReload() {
  * stop instead of running on against a connection that is going away.
  */
 export function abortInFlightRequests() {
-	const reason = new DOMException('The server shut down before the request finished', 'AbortError');
-	for (const controller of requestSignals) controller.abort(reason);
-	requestSignals.clear();
+	requestSignals.abortAll(new DOMException('The server shut down before the request finished', 'AbortError'));
 }
 
 /**
@@ -859,6 +857,9 @@ export async function shutdown(ctx) {
 	if (reconnect_dispersal_ms > 0) {
 		platform.adviseReconnect({ windowMs: reconnect_dispersal_ms, close: false });
 	}
+	// What was published in this turn goes out before the close frames, put together
+	// once for all readers instead of for each one that is ended.
+	turnPublishes.flush();
 	for (const ws of [...failedOpenPendingCloses]) {
 		failedOpenPendingCloses.delete(ws);
 		clearPendingClose(ws);
@@ -909,6 +910,7 @@ export function forceCloseApp() {
 	// Gone with the app: a shutdown that a second signal overtakes must not close it again.
 	listenSocket = null;
 	try {
+		turnPublishes.flush();
 		app.close();
 	} catch {
 		/* already closed / never listened - nothing to mop up */

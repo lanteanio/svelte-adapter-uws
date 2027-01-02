@@ -402,11 +402,12 @@ export class SmoothEncodeDict extends KeyEncodeDict {
 		/** @type {Array<ReturnType<typeof createPlanSlot>>} */
 		this._planPool = [];
 		this._singlePlan = createPlanSlot();
-		this.onEvict = (evictedKey) => {
+		const onEvict = (/** @type {string} */ evictedKey) => {
 			this.baseline.delete(evictedKey);
 			this.slots.delete(evictedKey);
 			this.lastNum.delete(evictedKey);
 		};
+		this.onEvict = onEvict;
 	}
 
 	/** Reset ACK delta state (called on reconnect / detach). */
@@ -452,10 +453,11 @@ export class SmoothDecodeDict extends KeyDecodeDict {
 		this.lastNum = new Map();
 		// The acknowledged state is a stream with a single entry of its own.
 		this.ack = { maxEntries: 1, fields: this.fields, baseline: new Map(), slots: new Map(), lastNum: new Map() };
-		this.onEvict = (evictedKey) => {
+		const onEvict = (/** @type {string} */ evictedKey) => {
 			knownRows.delete(this);
 			clearKeyState(this, evictedKey);
 		};
+		this.onEvict = onEvict;
 	}
 
 	/** Reset ACK delta state (called on reconnect / detach). */

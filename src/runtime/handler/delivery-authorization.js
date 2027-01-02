@@ -2,15 +2,30 @@
 import { createDeliveryAuthorization } from '../utils/delivery-authorization.js';
 import { shouldCompressFrame } from '../utils/ws-compress.js';
 import { recordBackpressureDrop } from '../utils/backpressure.js';
-import { counters } from './state.js';
-import { openUserData } from '../utils/socket-receiver.js';
+import { capCounts, counters, topicSubscribers } from './state.js';
+import { openUserData, transportOf } from '../utils/socket-receiver.js';
+import { turnLoad } from '../utils/socket-record.js';
 import { createSkippedEvents } from '../utils/skipped-events.js';
+import { BATCH, HOIST, PLAIN, createTurnPublishes } from '../utils/turn-publishes.js';
+import { WS_CAPS } from '../utils/ws-symbols.js';
+import { BATCH_HOIST_CAP } from '../wire.js';
 
 // The worker's one delivery boundary. Its pending-byte bound defaults to the
 // transport's own (maxBackpressure) and, like that bound, closes the connection
 // on overflow when closeOnBackpressureLimit asks for it. A frame it drops past
 // the bound is counted in the same pressure window as a transport drop.
 const wsOptions = typeof WS_OPTIONS === 'undefined' ? null : WS_OPTIONS;
+
+export const turnPublishes = createTurnPublishes({
+	index: topicSubscribers,
+	load: turnLoad,
+	reads(ws) {
+		const caps = ws[WS_CAPS];
+		return !caps?.has('batch') ? PLAIN : caps.has(BATCH_HOIST_CAP) ? HOIST : BATCH;
+	},
+	batching: () => capCounts.count('batch') > 0,
+	maxBackpressure: wsOptions?.maxBackpressure
+});
 
 export const deliveryAuthorization = createDeliveryAuthorization({
 	maxPendingBytes: wsOptions?.maxBackpressure,
@@ -28,7 +43,7 @@ export const skippedEvents = createSkippedEvents((ws, frame) => deliveryAuthoriz
 let transportSend;
 export function captureTransportSend(ws) {
 	if (transportSend) return;
-	const prototype = Object.getPrototypeOf(ws);
+	const prototype = transportOf(ws);
 	if (prototype) transportSend = Object.getOwnPropertyDescriptor(prototype, 'send')?.value;
 }
 

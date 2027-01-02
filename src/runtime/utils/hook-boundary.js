@@ -2,6 +2,7 @@ import { isArrayBuffer } from 'node:util/types';
 import { recordTraceException, traceOperation, tracingEnabled } from '../tracing.js';
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { openUserData } from './socket-receiver.js';
+import { ensureSocketRecord, socketRecord } from './socket-record.js';
 import { WS_PLATFORM } from './ws-symbols.js';
 import { ADAPTER_ERROR_IDS, adapterErrorDefinition } from '../error-registry.js';
 
@@ -178,9 +179,6 @@ function reportCloseHook(err) {
 	});
 }
 
-/** @type {WeakMap<object, Function | undefined>} */
-const mountedMessageHooks = new WeakMap();
-
 /**
  * Capture the final handler's message export before open can delegate to any
  * other hook set. The read-only value is an identity attestation for consumers
@@ -194,14 +192,27 @@ const mountedMessageHooks = new WeakMap();
  * @param {object} ws
  */
 export function createOpenContext(handlers, platform, ws) {
-	const raw = handlers.message;
-	const mounted = typeof raw === 'function' ? raw : undefined;
+	const mounted = attestMessageHook(handlers, ws);
 	const context = Object.defineProperty({ platform }, 'message', {
 		value: mounted,
 		enumerable: true
 	});
-	mountedMessageHooks.set(ws, mounted);
 	return context;
+}
+
+/**
+ * The part of {@link createOpenContext} that every connection needs, for an app
+ * without an open hook.
+ *
+ * @param {any} handlers
+ * @param {object} ws
+ * @returns {Function | undefined}
+ */
+export function attestMessageHook(handlers, ws) {
+	const raw = handlers.message;
+	const mounted = typeof raw === 'function' ? raw : undefined;
+	ensureSocketRecord(ws).messageHook = mounted;
+	return mounted;
 }
 
 /**
@@ -211,7 +222,7 @@ export function createOpenContext(handlers, platform, ws) {
  * @param {object} ws
  */
 export function getMountedMessageHook(ws) {
-	return mountedMessageHooks.get(ws);
+	return socketRecord(ws)?.messageHook;
 }
 
 function lifecycleHookFailed(ws, report, closeReason, err) {
@@ -234,6 +245,8 @@ function lifecycleHookFailed(ws, report, closeReason, err) {
  * @returns {T | ArrayBuffer}
  */
 export function copyTransientArrayBuffer(value) {
+	// What a message comes as. It costs one object less than a copy of its buffer.
+	if (value instanceof Uint8Array) return value.byteLength === 0 ? new ArrayBuffer(0) : new Uint8Array(value).buffer;
 	if (value instanceof ArrayBuffer) {
 		return value.byteLength === 0
 			? new ArrayBuffer(0)

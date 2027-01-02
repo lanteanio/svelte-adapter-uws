@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The log says why WebSocket connections are refused with 503, with
+  [`ADAPTER-ERR-UPGRADE-CAPACITY`](./docs/errors.md#adapter-err-upgrade-capacity): the first
+  refusal of each reason at once, the others of that minute as a number. Until now only a metric,
+  a trace or `WS_DEBUG=1` showed them.
 - `getSendConnection()` and `withManagedTopics()` in
   `svelte-adapter-uws/client/core` let a framework load only the parts of the
   connection that a page uses. A page whose topics the server subscribes loads
@@ -21,9 +25,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Under load, a rendered page or an answer of an endpoint takes the server 15 to 35 percent less processor time than in 0.6.0. V8 had put the objects of whole requests where they stay until a full garbage collection. The server now switches that off for its process once it is ready; see [Internal optimizations](./docs/performance.md#internal-optimizations).
+- Opening and closing a WebSocket connection takes the server about a quarter less processor time than in 0.6.0, as little as in 0.5, and an open one keeps about 850 bytes less.
+- Closed connections are freed by the next short garbage collection. They used to stay until a full one, and a server with many short connections paused for 8 to 14 ms at a time, now for about 1 ms.
+- With metrics or tracing on, an answer no longer keeps its request in memory until the next full garbage collection. The same goes for a replayed publish and for the cursor and smooth state of a connection.
+- The consistency check of the open connections holds the event loop for a tenth of the time: 0.2 instead of 2.5 ms every 5 seconds for 1,000 connections with 20 topics each.
+- The answers to a frame that subscribes to many topics take less work to write.
+
+### Fixed
+
+- `assertPlatformContract()` no longer turns the built-in metrics on. Every bus of svelte-adapter-uws-extensions calls it when it starts, so an app with a bus paid for metrics it never asked for: a publish without receivers cost about 70 percent more.
+### Changed
+
+- Many messages published in one turn of the event loop reach their readers much
+  faster. From the 33rd on, each one used to cost a system call for every reader
+  when a hook published them. They now go out together at the end of the turn. A
+  client that announces `batch` gets them in `batch` frames, also when they were
+  published one by one; the client of this package has always read those. See
+  [many messages in one turn](./docs/platform.md#many-messages-in-one-turn).
+- A WebSocket message costs the server less work: reading the shared objects that
+  count and check every message no longer takes a hash table lookup each time.
 - A bundle that subscribes no topic and registers no wire codec no longer asks
   the server for binary topic frames, which it could not read. It gets the same
   events as JSON.
+### Fixed
+
+- `checkSimGoldens` from the `/sim` entry is not `ok` if a seed that is missing from the
+  corpus fails, and lists it in `newFailures`. It used to count such a seed as added and
+  pass. A new seed without a failure still passes.
+- The helpers of the `/sim` entry no longer report success in these cases:
+  - `replaySim` compares what each client received and the uncaught errors. It used to call
+    a run reproduced when only the payload of a message differed.
+  - `checkSimGoldens` counts a seed whose replay gave another outcome as drift or as a new
+    failure, looks at every run of a seed, and fails on an empty corpus.
+  - `runSimSwarm` and `exploreDeliveryConformance` are not `ok` if they ran no seed.
+### Changed
+
+- A server starts with about 8 percent less work. The HTML parser that checks the page
+  of a waiting room loads only when a limit for upgrades brings one.
+- The webhook plugin loads Node's HTTP client with the first delivery, not with its import.
+- The lists of open requests and of pages that are being rendered no longer keep finished
+  requests in memory until the next full garbage collection.
+- The cursor, CRDT, groups, presence, smooth and throttle plugins load with less than
+  half the work. They no longer load the code that admits upgrades.
+- Node no longer parses the `exports` of the package again for every file it loads.
 
 ## [0.6.0] - 2026-12-31
 

@@ -1,0 +1,11 @@
+{
+	"name": "hook-publish-bench",
+	"private": true,
+	"type": "module",
+	"devDependencies": {
+		"@sveltejs/kit": "2.70.4",
+		"@sveltejs/vite-plugin-svelte": "6.2.4",
+		"svelte": "5.57.1",
+		"vite": "7.3.8"
+	}
+}

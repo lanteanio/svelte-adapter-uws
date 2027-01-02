@@ -13,7 +13,7 @@ import { sendWireRetirement } from '../utils/wire-retirement.js';
 import { isWarmupRequest } from './warmup-registry.js';
 import { parentPort, workerData } from 'node:worker_threads';
 import { isUint8Array } from 'node:util/types';
-import { skippedEvents } from './delivery-authorization.js';
+import { skippedEvents, turnPublishes } from './delivery-authorization.js';
 import { GAP_EVENT, isGapNotice, mistakesGapNotice } from '../utils/gap-notice.js';
 import { RELAY_RESYNC_CAP } from '../utils/skipped-events.js';
 import { deliveryAuthorization, canCorkPreparedBatch, sendBorrowedFrame } from './delivery-authorization.js';
@@ -35,6 +35,7 @@ import { envelopePrefix } from './envelope-cache.js';
 import { batchRelay, batchRelayCoalesced, relayBatched, relayWatch } from './relay.js';
 import { WS_RELAY_WATCH } from '../utils/relay-watch.js';
 import { createDeliveryObserver } from '../utils/delivery-observer.js';
+import { compiledMembers } from '../utils/compiled-members.js';
 import { commitOf, PublishCommit } from '../utils/publish-commit.js';
 import { createPrepareSend, keepText, sharedPayload } from '../utils/prepared-send.js';
 import { readHlc } from './hlc.js';
@@ -226,6 +227,9 @@ const reportUnsentJsonFallback = createRelayCodecReporter({
 	}
 });
 
+/** The transport, for publishes that may wait for the end of a busy turn. */
+const publisher = turnPublishes.over(app);
+
 /**
  * platform.processId, read once: the primary's value on a worker, minted here
  * single-process.
@@ -312,7 +316,7 @@ export function publishJsonFanout(topic, envelope, compress, cache = null) {
 		? topicSubscribers.members(topic)
 		: wsConnections;
 	return deliveryAuthorization.publish(
-		app, targets, topic, envelope, false, compress, topic, cache
+		publisher, targets, topic, envelope, false, compress, topic, cache
 	);
 }
 
@@ -499,7 +503,7 @@ export function resolveSharedTopicOnSubscribe(topic) {
 	return entry;
 }
 
-export const deliveryObserver = createDeliveryObserver();
+export const deliveryObserver = compiledMembers(createDeliveryObserver());
 
 export const batchDelivery = deliveryAuthorization.batchDelivery({
 	observer: deliveryObserver,
@@ -1378,7 +1382,7 @@ export const platform = {
 					const binTargets = deliveryAuthorization.armed
 						? topicSubscribers.members(topic)
 						: wsConnections;
-					binaryResult = deliveryAuthorization.publish(app, binTargets, bin, binFrame, true, compress, topic, null);
+					binaryResult = deliveryAuthorization.publish(publisher, binTargets, bin, binFrame, true, compress, topic, null);
 					accepted = binaryResult;
 					counters.publishOutcomeHook?.(binaryResult);
 				}
@@ -1389,7 +1393,7 @@ export const platform = {
 					? topicSubscribers.members(topic)
 					: wsConnections;
 				const jsonResult = hasJsonCohort && envelope !== null
-					&& deliveryAuthorization.publish(app, jsonTargets, json, envelope, false, compress, topic, jsonCache);
+					&& deliveryAuthorization.publish(publisher, jsonTargets, json, envelope, false, compress, topic, jsonCache);
 				if (jsonResult) accepted = true;
 				counters.publishOutcomeHook?.(jsonResult);
 
@@ -1692,7 +1696,10 @@ export const platform = {
 							per = { ...(admitOpts || {}) };
 							if (excludes[i] != null) per.excludeWs = excludes[i];
 							if (entrySeq !== undefined) per.seq = entrySeq;
-							if (entryRelayed !== null) per.onCommit = (c) => { entryRelayed[i] = c.relayed; };
+							if (entryRelayed !== null) {
+								const noteRelayed = (c) => { entryRelayed[i] = c.relayed; };
+								per.onCommit = noteRelayed;
+							}
 						}
 						ok = builtinPublishWire.call(platform, topic, event, datas[i], wire, per, BATCH_PREPARED, prepared[i]) || ok;
 						committed = i + 1;

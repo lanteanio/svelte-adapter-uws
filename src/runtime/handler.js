@@ -17,13 +17,15 @@ import { server } from './_init.js';
 import { wsModule } from './ws-handler-bridge.js';
 import { metricsRegistry } from './metrics-bridge.js';
 import { waitingRoomRenderer } from './waiting-room-renderer-bridge.js';
+import { loadHtmlParser } from './utils/html-parser.js';
 import { PRESSURE_REASON_CODES } from './observability-manifest.js';
 import { ADAPTER_ERROR_IDS, REQUEST_CLOSED_DETAIL, adapterConsoleLine, adapterErrorMessage, adapterErrorDefinition } from './error-registry.js';
 import { emitLifecycleEvent, emitOperationalEvent, formatDiagnostic, diagnosticError } from './diagnostic.js';
+import { createRefusedUpgradeReport } from './utils/refused-upgrades.js';
 import { privateValueMetadata } from './utils/observability-privacy.js';
 import { probeOsPressureSources, emitPressureMetricTelemetry } from './utils/os-pressure.js';
 import { parseCookies, createCookies } from './cookies.js';
-import { mimeLookup, parse_as_bytes, parse_origin, writeChunkWithBackpressure, drainCoalesced, computePressureReason, computeTopPublishers, nextTopicSeq, createHlc, processEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, esc, isValidWireTopic, createScopedTopic, isOriginAllowed, isAuthOriginAccepted, canonicalizeAllowedOrigins, describeUnsafeSameOriginConfig, addressScope, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, SHUTDOWN_REFUSAL, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, createPreAttachCounter, readFdLimits, countOpenFds, applyCapacityReason, createPosture, recordAdmissionRefusal, resolveRequestId, assert, fatal, readAssertionCounts, wireAssertionMetrics, beginPendingSubscribe, runningServerGrants, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, joinedByServer, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, pendingSubscribeTotal, hasAnyPrefixSubscribeGate, runPrefixSubscribeGate, setSubscriptionAccountingHook, addWireSubscription, leaveAsPage, accountClosedLogicalSubscriptions, isSettledSubscriptionRegistry, isSubscriptionSettled, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, CARRY_TRACE_CONTEXT, WS_CAPS, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, WS_ANNOUNCED_SHARED_IDS, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX, WS_UPGRADE_GRANTS, WS_UPGRADE_STARTED, landPendingSubscribe } from './utils.js';
+import { mimeLookup, parse_as_bytes, parse_origin, writeChunkWithBackpressure, drainCoalesced, computePressureReason, computeTopPublishers, nextTopicSeq, createHlc, processEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, esc, isValidWireTopic, createScopedTopic, isOriginAllowed, isAuthOriginAccepted, canonicalizeAllowedOrigins, describeUnsafeSameOriginConfig, addressScope, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, hasWaitingRoom, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, SHUTDOWN_REFUSAL, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, createPreAttachCounter, readFdLimits, countOpenFds, applyCapacityReason, createPosture, recordAdmissionRefusal, resolveRequestId, assert, fatal, readAssertionCounts, wireAssertionMetrics, beginPendingSubscribe, runningServerGrants, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, joinedByServer, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, pendingSubscribeTotal, hasAnyPrefixSubscribeGate, runPrefixSubscribeGate, setSubscriptionAccountingHook, addWireSubscription, leaveAsPage, accountClosedLogicalSubscriptions, isSettledSubscriptionRegistry, isSubscriptionSettled, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, CARRY_TRACE_CONTEXT, WS_CAPS, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, WS_ANNOUNCED_SHARED_IDS, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX, WS_UPGRADE_GRANTS, WS_UPGRADE_STARTED, landPendingSubscribe } from './utils.js';
 import { buildBinaryFrame, allocWireId, wireIdAnnounce, createCapCounts, leasePressureValue, leaseGrantSize, leaseReportedSaturation, samplePressureValue, leaseGrantFrame, controlFrameTooLargeFrame, isControlFramePrefix, DEFAULT_GRANT, WIRE_CLOCK_SYNC_TAG, buildClockSyncPong, parseClockSyncPing, HELLO_OK_CAP, WIRE_ID_BATCH_CAP, WIRE_NO_SEQ_CAP, helloOkFrame, evictUnsubscribedTopicWireIds } from './wire.js';
 import { WIRE_REVISION, incompatibleHello } from './utils/wire-revision.js';
 import { filterHelloCaps, allowHelloFrame } from './utils/hello-caps.js';
@@ -51,13 +53,14 @@ import { cacheDir, clientDir, prerenderedDir, _t_static, serveStatic, DECODE_CAC
 import { registerAdmissionMetrics, createMetricRegistry, isBuiltInMetricsRegistry, withAdapterMetricsRegistration, replayBuiltInAdapterMetrics } from './utils/metrics.js';
 import { bumpInUserData, bumpOut, maybeWarnTopicRegistry, BATCH_FRAME_WARN_BYTES, warnLargeBatchFrame, grantSizeFor, resolvePressureThresholds, setOsPressureSources, startPressureSampling, stopPressureSampling } from './handler/pressure-metrics.js';
 import { hasRef, runUserSubscribeGate, hasUserSubscribeHook, sendSubscribed, sendSubscribedBatch, sendSubscribeDenied, flushCoalescedFor } from './handler/subscribe-hooks.js';
-import { captureTransportSend, deliveryAuthorization, skippedEvents } from './handler/delivery-authorization.js';
+import { captureTransportSend, deliveryAuthorization, skippedEvents, turnPublishes } from './handler/delivery-authorization.js';
 import { runUnsubscribeHook } from './utils/unsubscribe-hook.js';
-import { knownWsExports, createOpenContext, getMountedMessageHook, runOpenHook, runDrainHook, runCloseHook } from './utils/hook-boundary.js';
-import { subscribeRecorded, guardSocketTopics, receivedTopics } from './utils/subscription-topics.js';
-import { guardSocketReceiver, markSocketClosed, openUserData } from './utils/socket-receiver.js';
+import { knownWsExports, attestMessageHook, createOpenContext, getMountedMessageHook, runOpenHook, runDrainHook, runCloseHook } from './utils/hook-boundary.js';
+import { subscribeRecorded, receivedTopics } from './utils/subscription-topics.js';
+import { markSocketClosed, openUserData } from './utils/socket-receiver.js';
+import { guardSocket } from './utils/socket-guard.js';
 import { flushWireRetirements, sendWireRetirement } from './utils/wire-retirement.js';
-import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, beginOpen, corkUpgrade, guardCloseFrames, endWithCloseGuard, isClosePending, flushPendingClose, clearPendingClose, getCloseDeadlineIntent, isDeferredRecoveryClose } from './utils/close-frame.js';
+import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, beginOpen, corkUpgrade, endWithCloseGuard, isClosePending, flushPendingClose, clearPendingClose, getCloseDeadlineIntent, isDeferredRecoveryClose } from './utils/close-frame.js';
 import { LEAVE_CLOSE_CODE } from './utils/close-contract.js';
 import { sendControl, CONTROL_DELIVERED, CONTROL_REFUSED, CONTROL_GONE } from './handler/control-egress.js';
 import { authorizeResumeTopics, replayDeniedFrame, replayTruncatedFrame, resumedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './utils/resume-authorization.js';
@@ -886,6 +889,7 @@ if (WS_ENABLED) {
 	// pacing queue is bounded by maxDeferred. State + queue live inside the
 	// factory closure.
 	const admission = createUpgradeAdmission(wsOptions.upgradeAdmission);
+	const refusedUpgrades = createRefusedUpgradeReport(threadId);
 	const { tryAcquireAddress, firstMessage } = admission;
 	const needsConnectionPermit = admission.maxConnections > 0 || tryAcquireAddress !== null;
 	/** @type {{ requestId: string, traceContext: unknown, upgradeDebug: unknown, startedAt: number, requireGrants: boolean, permit: boolean | string } | null} */
@@ -977,6 +981,7 @@ if (WS_ENABLED) {
 	// here (or null when off); when null the gate emits today's bare 503.
 	// On by default whenever any ceiling or bounded pacing can reject; the
 	// escape is `waitingRoom: false`.
+	if (hasWaitingRoom(wsOptions.upgradeAdmission)) await loadHtmlParser();
 	const WAITING_ROOM = resolveWaitingRoom(wsOptions.upgradeAdmission, waitingRoomRenderer);
 
 	// Admission observability. Opt-in via either the static `websocket.metrics`
@@ -2215,6 +2220,7 @@ if (WS_ENABLED) {
 				if (rejectFramingEarly()) return;
 				mUpgradeRejected?.inc({ reason: 'shutdown' });
 				traceUpgradeRejection(req, undefined, 'shutdown', res);
+				refusedUpgrades.shutdown();
 				if (wsDebug) debugUpgradeRefused(debugRequestId(req), debugPeerScope(res), 503, 'shutdown');
 				serveUpgradeRefusal(SHUTDOWN_REFUSAL);
 				return;
@@ -2228,6 +2234,7 @@ if (WS_ENABLED) {
 				const reason = recordAdmissionRefusal(counters.activePosture, 'siege');
 				mUpgradeRejected?.inc({ reason });
 				traceUpgradeRejection(req, undefined, 'siege', res);
+				refusedUpgrades.siege();
 				if (wsDebug) debugUpgradeRefused(debugRequestId(req), debugPeerScope(res), 503, 'siege');
 				serveUpgradeRefusal();
 				return;
@@ -2247,6 +2254,8 @@ if (WS_ENABLED) {
 				if (!isCursor) admission.noteCapacityRejection();
 				mUpgradeRejected?.inc({ reason });
 				traceUpgradeRejection(req, undefined, isCursor ? 'cursor_lane' : 'over_capacity', res);
+				if (isCursor) refusedUpgrades.cursor_lane();
+				else refusedUpgrades.over_capacity();
 				if (wsDebug) debugUpgradeRefused(debugRequestId(req), debugPeerScope(res), 503, isCursor ? 'cursor_lane' : 'over_capacity');
 				serveUpgradeRefusal();
 				return;
@@ -2274,6 +2283,7 @@ if (WS_ENABLED) {
 				mUpgradeRejected?.inc({ reason });
 				mUpgradeDeferredRejected?.inc();
 				traceUpgradeRejection(null, hdrs, 'deferred_overflow', directPeerTrusted);
+				refusedUpgrades.deferred_overflow();
 				if (wsDebug) debugUpgradeRefused(requestId, debugClientScope(clientIp), 503, 'deferred_overflow');
 				releaseInFlight();
 				serveUpgradeRefusal();
@@ -2282,6 +2292,7 @@ if (WS_ENABLED) {
 			function rejectForShutdown(hdrs, requestId, clientIp) {
 				mUpgradeRejected?.inc({ reason: 'shutdown' });
 				traceUpgradeRejection(null, hdrs, 'shutdown', directPeerTrusted);
+				refusedUpgrades.shutdown();
 				if (wsDebug) debugUpgradeRefused(requestId, debugClientScope(clientIp), 503, 'shutdown');
 				releaseInFlight();
 				serveUpgradeRefusal(SHUTDOWN_REFUSAL);
@@ -2295,6 +2306,7 @@ if (WS_ENABLED) {
 				const reason = recordAdmissionRefusal(counters.activePosture, 'connection_capacity');
 				mUpgradeRejected?.inc({ reason });
 				traceUpgradeRejection(req, undefined, 'connection_capacity', res);
+				refusedUpgrades.connection_capacity();
 				if (wsDebug) debugUpgradeRefused(debugRequestId(req), debugPeerScope(res), 503, 'connection_capacity');
 				releaseInFlight();
 				serveUpgradeRefusal();
@@ -2771,10 +2783,8 @@ if (WS_ENABLED) {
 			let userData;
 			let openContext;
 			try {
-				guardSocketReceiver(ws);
+				guardSocket(ws, closeGuardConfig, turnPublishes);
 				captureTransportSend(ws);
-				guardCloseFrames(ws, closeGuardConfig);
-				guardSocketTopics(ws);
 				userData = ws.getUserData();
 				declareConnectionSlots(userData);
 				userData[WS_UPGRADE_GRANTS] = carry?.requireGrants === true;
@@ -2803,7 +2813,7 @@ if (WS_ENABLED) {
 					: (Object.hasOwn(userData, CARRY_TRACE_CONTEXT) ? (userData[CARRY_TRACE_CONTEXT] ?? null) : null);
 				const wsPlatform = Object.create(platform);
 				wsPlatform.requestId = typeof carriedRequestId === 'string' ? carriedRequestId : randomUuid();
-				Object.defineProperty(wsPlatform, 'connectionTraceContext', { value: carriedTraceContext });
+				if (carriedTraceContext !== null) Object.defineProperty(wsPlatform, 'connectionTraceContext', { value: carriedTraceContext });
 				userData[WS_PLATFORM] = wsPlatform;
 				const upgradeDebug = wsDebug
 					? (carry !== null ? carry.upgradeDebug : (Object.hasOwn(userData, CARRY_UPGRADE_DEBUG) ? userData[CARRY_UPGRADE_DEBUG] : undefined))
@@ -2844,7 +2854,8 @@ if (WS_ENABLED) {
 						bytesOut: 0
 					};
 				}
-				openContext = createOpenContext(wsModule, userData[WS_PLATFORM], ws);
+				if (wsModule.open) openContext = createOpenContext(wsModule, userData[WS_PLATFORM], ws);
+				else attestMessageHook(wsModule, ws);
 				const welcome = '{"type":"welcome","wireRevision":' + WIRE_REVISION + ',"sessionId":"' + sessionId + '","maxPayloadLength":' + (wsOptions.maxPayloadLength ?? 1048576) + '}';
 				if (sendControl(ws, welcome) !== CONTROL_DELIVERED) throw new Error('Welcome frame refused');
 				wsConnections.add(ws);
@@ -2958,7 +2969,7 @@ if (WS_ENABLED) {
 						// The shape question is the shared policy's, not this
 						// surface's, because all three surfaces have to answer it
 						// the same way and this one used to answer it differently.
-						return runAdmittedMessageHook(messageAdmission, getMountedMessageHook(ws), ws, { data: message, isBinary, msg, platform: connPlatform }, rejectApplicationMessage, true);
+						return runAdmittedMessageHook(messageAdmission, getMountedMessageHook(ws), ws, { data: msgBytes, isBinary, msg, platform: connPlatform }, rejectApplicationMessage, true);
 					}
 					msg = parsed;
 					if (msg.type === 'subscribe' && typeof msg.topic === 'string') {
@@ -4059,7 +4070,7 @@ if (WS_ENABLED) {
 				// Delegate everything else to the user's handler (if provided).
 				// `msg` is the JSON-parsed envelope when the prefix matched + parsed
 				// to an object + no control type matched; otherwise undefined.
-				return runAdmittedMessageHook(messageAdmission, getMountedMessageHook(ws), ws, { data: message, isBinary, msg, platform: connPlatform }, rejectApplicationMessage, true);
+				return runAdmittedMessageHook(messageAdmission, getMountedMessageHook(ws), ws, { data: msgBytes, isBinary, msg, platform: connPlatform }, rejectApplicationMessage, true);
 			} catch (error) {
 				containMessageWorkFailure(ws, error);
 			}
@@ -4072,7 +4083,7 @@ if (WS_ENABLED) {
 		dropped: (ws, message) => {
 			// uWS owns `message` and guarantees it only for this callback. Retain
 			// the exact event and byte count, never the transient ArrayBuffer.
-			recordBackpressureDrop(counters, message);
+			recordBackpressureDrop(counters, turnPublishes.dropped(message));
 			skippedEvents.lost(ws, openUserData(ws));
 		},
 
@@ -4190,7 +4201,7 @@ if (WS_ENABLED) {
 				// Dispose any per-connection wire-codec state (e.g. the cursor
 				// short-id dictionary) so a long-lived server frees it promptly.
 				detachWireStates(ws, userData);
-				Reflect.set(userData, WS_TOPIC_IDS, undefined);
+				if (userData[WS_TOPIC_IDS] !== undefined) Reflect.set(userData, WS_TOPIC_IDS, undefined);
 				// Release each shared-topic wire-id and JSON-cohort reference this
 				// connection held so the server-wide table reclaims a topic on its
 				// last cohort leave. uWS drops the cohort subscriptions natively on close.
@@ -4274,8 +4285,8 @@ if (WS_ENABLED) {
 		}
 		// A framing refusal below installs its own abort callback over this one.
 		res.onAborted(() => {});
-		const atCapacity = postureLevel() === 'siege' || !admission.hasCapacity();
-		if (!atCapacity) {
+		const siege = postureLevel() === 'siege';
+		if (!siege && admission.hasCapacity()) {
 			if (navigationRefusedForFraming(res, req)) return;
 			res.cork(() => {
 				res.writeStatus('426 Upgrade Required');
@@ -4298,6 +4309,10 @@ if (WS_ENABLED) {
 		}
 		// Both capacity refusals below, the accessible page and the plain one.
 		if (navigationRefusedForFraming(res, req)) return;
+		if (siege) refusedUpgrades.siege();
+		else if (admission.connectionHeadroom === 0) refusedUpgrades.connection_capacity();
+		else if (admission.maxConcurrent > 0 && admission.inFlight >= admission.maxConcurrent) refusedUpgrades.over_capacity();
+		else refusedUpgrades.deferred_overflow();
 		if (html) {
 			sendWaitingRoomPage(res, {
 				body: buildAccessibleCapacityRefusalPage(),

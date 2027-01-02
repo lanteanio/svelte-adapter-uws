@@ -317,10 +317,10 @@ export const BACKPRESSURE_SAMPLE_THRESHOLD_BYTES = 64 * 1024;
  * retain only its byte length and never the buffer itself.
  *
  * @param {{ droppedFramesWindow: number, droppedBytesWindow: number }} target
- * @param {{ byteLength: number }} message
+ * @param {{ byteLength: number, events?: number }} message `events` when the frame carried several
  */
 export function recordBackpressureDrop(target, message) {
-	target.droppedFramesWindow++;
+	target.droppedFramesWindow += message.events ?? 1;
 	target.droppedBytesWindow += message.byteLength;
 }
 

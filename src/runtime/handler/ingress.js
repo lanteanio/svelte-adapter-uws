@@ -29,13 +29,8 @@
  */
 
 import { CONTROL_FRAME_LIMIT, parseBinaryFrame } from '../wire.js';
-import {
-	WS_INGRESS_BINDINGS,
-	WS_PLATFORM,
-	MAX_INGRESS_BINDINGS_PER_CONNECTION,
-	MAX_INGRESS_TARGET_BYTES,
-	defineSlot
-} from '../utils.js';
+import { MAX_INGRESS_BINDINGS_PER_CONNECTION, MAX_INGRESS_TARGET_BYTES } from '../utils/caps.js';
+import { WS_INGRESS_BINDINGS, WS_PLATFORM, defineSlot } from '../utils/ws-symbols.js';
 
 /** The `0x03` ingress control token a client advertises in `hello.caps`. */
 export const WIRE_INGRESS_CAP = 'wire.ingress:1';

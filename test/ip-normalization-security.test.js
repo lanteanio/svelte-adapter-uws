@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { rateLimitKey, createSlidingWindowLimiter } from '../src/runtime/utils/rate-limiter.js';
-import { addressScope } from '../src/runtime/utils/address.js';
+import { addressScope, canonicalizeAddress, parseIpv4 } from '../src/runtime/utils/address.js';
 import { createTrustedProxyMatcher, createClientIpResolver } from '../src/runtime/utils/trusted-proxies.js';
 
 const KEY_LEN = 128;
@@ -15,6 +15,18 @@ function newLimiter(maxPerWindow = 4) {
 		maxKeyLen: KEY_LEN
 	});
 }
+
+describe('a dotted quad', () => {
+	it.each([['0.0.0.0', 0], ['1.2.3.4', 0x01020304], ['10.0.100.9', 0x0a006409], ['127.0.0.1', 0x7f000001], ['255.255.255.255', 0xffffffff]])('%s is an address in its only spelling', (text, number) => {
+		expect(parseIpv4(text)).toBe(number);
+		expect(canonicalizeAddress(text)).toBe(text);
+		expect(canonicalizeAddress(' ' + text + '\n')).toBe(text);
+	});
+
+	it.each(['', '1', '1.2.3', '1.2.3.', '.1.2.3', '1..2.3', '1.2.3.4.5', '1.2.3.4.', '256.1.1.1', '1.1.1.256', '1.1.1.1000', '01.2.3.4', '1.2.3.00', '1.2.3.4a', '1.2.3.-4', '+1.2.3.4', '1e1.2.3.4', '0x1.2.3.4', '1.2.3.\u0664', ' 1.2.3.4', '1.2.3.4\n'])('%j is none', (text) => {
+		expect(parseIpv4(text)).toBe(null);
+	});
+});
 
 describe('rate-limiter ephemeral-port bypass prevention', () => {
 	it('strips brackets and ephemeral ports on every non-folded IPv6 branch', () => {

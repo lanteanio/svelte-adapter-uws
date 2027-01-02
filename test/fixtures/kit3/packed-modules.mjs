@@ -88,7 +88,10 @@ try {
 	assert.equal((await load('server/tracing-provider')).default.startSpan('trace'), 'trace');
 	assert.equal((await load('server/waiting-room-renderer')).default(), 'rendered');
 	assert.equal((await load('server/metrics-registry')).default.label, 'metrics');
-	assert.equal(typeof (await load('utils/html-parser')).parse, 'function');
+	const parser = await load('utils/html-parser');
+	assert.equal(parser.parse, undefined, 'only a waiting room needs the parser');
+	await parser.loadHtmlParser();
+	assert.equal(typeof parser.parse, 'function');
 
 	build({ websocket: true }, false);
 	unlinkSync(hooks);

@@ -25,6 +25,12 @@ export class RequestAbort {
 	reason = undefined;
 	/** @type {AbortController | null} */
 	controller = null;
+	/** Its place among the requests in flight. @type {RequestSignals | null} */
+	list = null;
+	/** @type {RequestAbort | null} */
+	next = null;
+	/** @type {RequestAbort | null} */
+	previous = null;
 
 	/** @param {any} [reason] The default is the AbortError of `AbortController.abort()`. */
 	abort(reason) {
@@ -38,6 +44,54 @@ export class RequestAbort {
 	adopt(controller) {
 		this.controller = controller;
 		if (this.aborted) controller.abort(this.reason);
+	}
+}
+
+/**
+ * The requests in flight, linked through themselves in the order they came.
+ *
+ * Not a Set: one that turns over with every request makes a new table every few
+ * requests, and V8 keeps each old table linked to the next. Once one of them is
+ * in the old generation, every collection of the young one copies the tables
+ * and the requests behind it instead of dropping them.
+ */
+export class RequestSignals {
+	size = 0;
+	/** @type {RequestAbort | null} */
+	first = null;
+	/** @type {RequestAbort | null} */
+	last = null;
+
+	/** @param {RequestAbort} signal */
+	add(signal) {
+		if (signal.list !== null) return;
+		signal.list = this;
+		signal.previous = this.last;
+		if (this.last === null) this.first = signal;
+		else this.last.next = signal;
+		this.last = signal;
+		this.size++;
+	}
+
+	/** @param {RequestAbort} signal */
+	delete(signal) {
+		if (signal.list !== this) return;
+		const { next, previous } = signal;
+		if (previous === null) this.first = next;
+		else previous.next = next;
+		if (next === null) this.last = previous;
+		else next.previous = previous;
+		// A finished request must not lead to the ones that came after it.
+		signal.list = signal.next = signal.previous = null;
+		this.size--;
+	}
+
+	/** End every request in flight. An abort listener may finish others meanwhile. @param {any} reason */
+	abortAll(reason) {
+		for (let signal = this.first; signal !== null; signal = this.first) {
+			this.delete(signal);
+			signal.abort(reason);
+		}
 	}
 }
 

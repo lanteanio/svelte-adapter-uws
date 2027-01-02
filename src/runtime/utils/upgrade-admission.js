@@ -1016,6 +1016,16 @@ function waitingRoomTemplateValues(ctx) {
 }
 
 /**
+ * Whether any limit can refuse an upgrade, and the page for it is not turned off.
+ * @param {any} upgradeAdmission
+ * @returns {boolean}
+ */
+export function hasWaitingRoom(upgradeAdmission) {
+	const ua = upgradeAdmission;
+	return !!ua && ((ua.maxConcurrent ?? 0) > 0 || (ua.maxConnections ?? 0) > 0 || (ua.perTickBudget ?? 0) > 0) && ua.waitingRoom !== false;
+}
+
+/**
  * Resolve the waiting-room configuration once at handler setup. Returns a
  * ready-to-use object (with the rendering and jitter helpers bound to the
  * resolved settings) or `null` when the waiting room is off.
@@ -1034,9 +1044,8 @@ function waitingRoomTemplateValues(ctx) {
  * @returns {null | { path: string, admitCheckPath: string, pollIntervalMs: number, retryAfterSeconds: number, jitteredRetryAfter(spread?: number): number, estimateSeconds(queueDepth: number): number, renderPage(queueDepth?: number): string, renderResponse(queueDepth?: number, request?: { method: string, url: string, headers: { get(name: string): string | null } }): { body: string, lang: string | null, dir: string | null, headers: Array<[string, string]>, varyAcceptLanguage: boolean } }}
  */
 export function resolveWaitingRoom(upgradeAdmission, rendererModule = null) {
-	const ua = upgradeAdmission;
-	const wr = ua && ua.waitingRoom;
-	if (!(ua && ((ua.maxConcurrent ?? 0) > 0 || (ua.maxConnections ?? 0) > 0 || (ua.perTickBudget ?? 0) > 0) && wr !== false)) return null;
+	if (!hasWaitingRoom(upgradeAdmission)) return null;
+	const wr = upgradeAdmission.waitingRoom;
 
 	const cfg = (wr && typeof wr === 'object') ? wr : {};
 	const path = typeof cfg.path === 'string' ? cfg.path : '/__waiting-room';

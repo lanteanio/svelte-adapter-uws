@@ -1,5 +1,6 @@
 import { isUtf8 } from 'node:buffer';
-import { isSocketClosed, withoutSocket } from './socket-receiver.js';
+import { isOpenedSocket, isSocketClosed, TRANSPORT, transportOf, withoutSocket } from './socket-receiver.js';
+import { ensureSocketRecord, socketRecord } from './socket-record.js';
 import { types } from 'node:util';
 import { noteRevocationReason } from './revocation-reason.js';
 import { createFixedDelayQueue } from './timing-wheel.js';
@@ -122,9 +123,6 @@ export function closeFrameReason(code, reason) {
 /** Shared UTF-8 decoder used on the cold deferred-close path to snapshot mutable byte reasons into an immutable string. */
 const closeReasonDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
 const closeReasonEncoder = new TextEncoder();
-
-/** Per-socket shared guard configuration (populated only when backpressure-safe close is configured). @type {WeakMap<object, CloseGuardConfig>} */
-const guardConfigs = new WeakMap();
 
 /**
  * Sockets whose close frame is deferred waiting for backpressure to drain.
@@ -392,8 +390,8 @@ export function corkUpgrade(res, late, upgrade) {
  * @param {unknown} [reason]
  */
 function guardedEnd(code, reason) {
-	if (this == null || !Object.hasOwn(this, 'end')) throw withoutSocket('end');
-	const proto = Object.getPrototypeOf(this);
+	if (this == null || !(isOpenedSocket(this) || Object.hasOwn(this, 'end'))) throw withoutSocket('end');
+	const proto = transportOf(this);
 	const nativeEnd = proto !== null ? proto.end : undefined;
 	if (typeof nativeEnd !== 'function') {
 		throw new TypeError('socket prototype has no end() method');
@@ -411,7 +409,7 @@ function guardedEnd(code, reason) {
 		noteRevocationReason(code, sent);
 	}
 	const normalizedCode = /** @type {number | undefined} */ (code);
-	const cfg = guardConfigs.get(this);
+	const cfg = socketRecord(this)?.closeConfig;
 	if (cfg !== undefined && cfg.maxBackpressure > 0 && typeof proto.getBufferedAmount === 'function') {
 		let buffered = 0;
 		try { buffered = proto.getBufferedAmount.call(this); }
@@ -432,7 +430,7 @@ function guardedEnd(code, reason) {
 	return invokeNativeEnd(this, nativeEnd, normalizedCode, sent);
 }
 
-const GUARDED_END = Object.freeze({ value: guardedEnd, writable: true, configurable: true, enumerable: false });
+export const GUARDED_END = Object.freeze({ value: guardedEnd, writable: true, configurable: true, enumerable: false });
 
 /**
  * Dispatch a trusted adapter close through this socket's close guard without
@@ -447,7 +445,7 @@ export function endWithCloseGuard(ws, code, reason) {
 }
 
 /**
- * Route every `end()` on one of the adapter's sockets through the close rule,
+ * Route every `end()` on one socket through the close rule,
  * the application's calls included. Installed on the socket itself, not on
  * the transport's shared prototype, so a uWS server the application runs
  * beside the adapter keeps the transport's own behaviour. Non-enumerable,
@@ -465,11 +463,12 @@ export function endWithCloseGuard(ws, code, reason) {
  * @param {CloseGuardConfig} [config]
  */
 export function guardCloseFrames(ws, config) {
+	if (/** @type {any} */ (ws)[TRANSPORT] !== undefined) return;
 	const hasOwnEnd = Object.hasOwn(ws, 'end');
-	if (hasOwnEnd && guardConfigs.has(ws)) return;
+	if (hasOwnEnd && socketRecord(ws)?.closeConfig !== undefined) return;
 	const proto = Object.getPrototypeOf(ws);
 	if (proto === null || typeof proto.end !== 'function') return;
-	if (config != null) guardConfigs.set(ws, config);
+	if (config != null) ensureSocketRecord(ws).closeConfig = config;
 	if (hasOwnEnd) return;
 	Object.defineProperty(ws, 'end', GUARDED_END);
 }
@@ -541,7 +540,7 @@ export function flushPendingClose(ws) {
 	if (pendingClosesState.count === 0) return false;
 	const entry = pendingCloses.get(ws);
 	if (entry === undefined) return false;
-	const proto = Object.getPrototypeOf(ws);
+	const proto = transportOf(ws);
 	if (proto !== null && typeof proto.getBufferedAmount === 'function') {
 		let buffered = 0;
 		try { buffered = proto.getBufferedAmount.call(ws); }

@@ -1,6 +1,4 @@
 // @ts-check
-import { request as httpRequest } from 'node:http';
-import { request as httpsRequest } from 'node:https';
 import { lookup as nodeDnsLookup } from 'node:dns';
 import { createHmac, createHash, timingSafeEqual } from 'node:crypto';
 import { checkUrl, classifyAddress, createPinnedLookup, validateRedirectHop } from '../../safe-url.js';
@@ -603,11 +601,12 @@ async function resolveRedirect(currentUrl, location, config) {
  * immediately once headers arrive so a slow receiver cannot hold sockets open.
  * Resolves `{ status, location }`; rejects on network error / timeout.
  */
-function httpDeliver(url, lookup, headers, body, timeoutMs) {
+async function httpDeliver(url, lookup, headers, body, timeoutMs) {
+	const parsed = new URL(url);
+	// Node loads its whole fetch client with an import of node:http. That is a
+	// tenth of the start of a server, and most servers never deliver a webhook.
+	const { request } = await (parsed.protocol === 'https:' ? import('node:https') : import('node:http'));
 	return new Promise((resolve, reject) => {
-		let parsed;
-		try { parsed = new URL(url); } catch (err) { reject(err); return; }
-		const doRequest = parsed.protocol === 'https:' ? httpsRequest : httpRequest;
 		const options = { method: 'POST', headers, agent: false };
 		if (lookup) /** @type {any} */ (options).lookup = lookup;
 
@@ -619,7 +618,7 @@ function httpDeliver(url, lookup, headers, body, timeoutMs) {
 		const clearDeadline = () => { if (deadline) { clearTimer(deadline); deadline = null; } };
 
 		try {
-			req = doRequest(parsed, options, (res) => {
+			req = request(parsed, options, (res) => {
 				const status = res.statusCode || 0;
 				const location = res.headers['location'];
 				// The decision is known from the status line and `agent: false` never

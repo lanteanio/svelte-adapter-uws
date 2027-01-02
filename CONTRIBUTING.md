@@ -251,6 +251,9 @@ and has no config:
   import by path, type-check in an app that has `checkJs` on.
 - **check-jsdoc-placement** - no JSDoc block is directly followed by another,
   so each one documents the declaration under it.
+- **check-young-functions** - server code gives a function a name before it
+  assigns it to a property, so that V8 does not keep the function and
+  everything it refers to until a full garbage collection.
 - **check-syntax** - every tracked `.js`/`.mjs` parses as a native ES module,
   not merely under vitest's transform pipeline.
 
@@ -457,6 +460,7 @@ replays that exact interleaving bit-for-bit.
 |---|---|
 | `src/` entry modules | `adapter.js` exports the package root. The smaller entry points cover `shutdown`, `upgrade-response`, `connection`, `subscriptions`, `egress`, `platform-contract`, `safe-url`, `observability` and `internal/native`. |
 | `src/build-*.js`, `src/vite-*.js` | Build and development helpers shared by the adapter and the Vite plugin. |
+| `src/package.json` | The `type` and the `sideEffects` of `package.json` with paths from `src/`. Node parses the `exports` of the nearest `package.json` again for every module it loads, so the modules have one without them. `test/package-scope.test.js` keeps both equal. |
 | `src/index.js` | The build-time adapter: option validation, the SvelteKit `adapt()` hook, the Rollup bundling of the app's WebSocket handler, and the placeholder replace map that bakes build-time options into the copied runtime. |
 | `src/runtime/**` | Everything copied into the app's build output and executed under uWS in production. `handler.js` plus `handler/**` (request path, WebSocket path, platform API, config), `utils/**` (shared pure helpers), `wire*.js` (the frame codec), `runtime.js` (the clock/RNG/timer seam), `sim-*.js` (the in-memory app the simulator drives). |
 | `src/vite.js` | The dev-server surface. Speaks the same wire over the `ws` library. |

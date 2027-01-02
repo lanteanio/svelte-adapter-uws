@@ -6,6 +6,7 @@
 // which would hand importers a frozen snapshot of the value at import time.
 
 import { createSubscriberIndex } from './subscriber-index.js';
+import { compiledMembers } from '../utils/compiled-members.js';
 import { createCapCounts } from '../wire.js';
 import { KNOWN_CAPABILITIES } from '../utils/hello-caps.js';
 import { processMonotonicNow } from '../runtime.js';
@@ -13,9 +14,11 @@ import { MAX_RELAY_STREAMS } from '../utils/relay-streams.js';
 import { createDivergenceDiagnosticStore } from '../divergence-diagnostics.js';
 import { assertPublishRateTopic, topPublishRates } from '../utils/pressure.js';
 import { detachName } from '../utils/topic.js';
+import { OpenSockets } from '../utils/open-sockets.js';
 import { receivesTopic } from '../utils/subscription-topics.js';
 import { isGapNotice, mistakesGapNotice } from '../utils/gap-notice.js';
 import { WS_SUBSCRIPTIONS } from '../utils/ws-symbols.js';
+import { RequestSignals } from '../utils/request-signal.js';
 
 /** Pooled HttpResponse abort-flag objects, reused to avoid per-request allocation. @type {{ aborted: boolean }[]} */
 export const statePool = [];
@@ -23,9 +26,8 @@ export const statePool = [];
 /**
  * What ends the `request.signal` of each in-flight SSR and admin request.
  * Shutdown aborts whatever is still here when its drain budget runs out.
- * @type {Set<import('../utils/request-signal.js').RequestAbort>}
  */
-export const requestSignals = new Set();
+export const requestSignals = new RequestSignals();
 
 /** Envelope prefixes by event and then topic. @type {Map<string, Map<string, string>>} */
 export const envelopePrefixCache = new Map();
@@ -36,9 +38,9 @@ export const staticCache = new Map();
 /** Prerendered paths whose canonical URL has a trailing slash. @type {Set<string>} */
 export const prerenderedDirStyle = new Set();
 
-/** Live WebSocket connections (for fan-out walks, pressure sampling, shutdown). @type {Set<import('uWebSockets.js').WebSocket<any>>} */
-export const wsConnections = new Set();
-export const topicSubscribers = createSubscriberIndex(wsConnections);
+/** Live WebSocket connections (for fan-out walks, pressure sampling, shutdown). */
+export const wsConnections = new OpenSockets();
+export const topicSubscribers = compiledMembers(createSubscriberIndex(wsConnections));
 
 /** Failed-open connections whose deferred 1011 close is waiting for drain or deadline. @type {Set<import('uWebSockets.js').WebSocket<any>>} */
 export const failedOpenPendingCloses = new Set();
@@ -1059,7 +1061,7 @@ export const publishRateListeners = new Set();
 export const lastPublishWarnAt = new Map();
 
 /** Binary-wire (0x03) capability accounting + topic-id space, shared with the test/dev platforms via wire.js. */
-export const capCounts = createCapCounts(KNOWN_CAPABILITIES);
+export const capCounts = compiledMembers(createCapCounts(KNOWN_CAPABILITIES));
 
 /** Sockets currently advertising `game.fanout:1`, maintained beside `capCounts` so room checks scan only compact peers. @type {Set<any>} */
 export const gameFanoutSockets = new Set();

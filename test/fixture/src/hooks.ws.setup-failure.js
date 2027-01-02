@@ -4,14 +4,14 @@ let closes = 0;
 export function upgrade({ headers }) {
 	const failure = headers['x-setup-failure'];
 	if (failure === 'early') {
-		const targetKey = Symbol.for('adapter-uws.ws.subscriptions');
-		const original = Object.defineProperty;
-		Object.defineProperty = function (target, key, descriptor) {
-			if (key === targetKey) {
-				Object.defineProperty = original;
+		// Asked about the user data right before its slots are declared.
+		const original = Object.getOwnPropertySymbols;
+		Object.getOwnPropertySymbols = function (target) {
+			if (target?.failure === failure) {
+				Object.getOwnPropertySymbols = original;
 				throw new Error('fixture early setup failed');
 			}
-			return original(target, key, descriptor);
+			return original(target);
 		};
 	} else if (failure === 'platform') {
 		const original = Object.create;
@@ -49,6 +49,15 @@ export function upgrade({ headers }) {
 				throw new Error('fixture connection registration failed');
 			}
 			return result;
+		};
+		// Production keeps its sockets in a list.
+		const push = Array.prototype.push;
+		Array.prototype.push = function (...values) {
+			if (typeof values[0]?.getUserData === 'function') {
+				Array.prototype.push = push;
+				throw new Error('fixture connection registration failed');
+			}
+			return push.apply(this, values);
 		};
 	}
 	return { failure };

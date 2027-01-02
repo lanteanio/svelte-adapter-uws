@@ -14,6 +14,7 @@ import {
 } from '../src/runtime/utils/metrics.js';
 import { mergeSamples } from '../src/runtime/utils/metrics-merge.js';
 import { createMetricsCollections } from '../src/runtime/metrics-collector.js';
+import { assertPlatformContract, PLATFORM_CONTRACT } from '../src/platform-contract.js';
 import { createTestServer } from '../src/testing.js';
 import { createSmoothAuthority } from '../src/plugins/smooth/server.js';
 import uws from '../src/vite.js';
@@ -446,6 +447,9 @@ describe('zero-config built-in metrics across createTestServer, Vite dev, and bu
 			const builtDir = path.resolve(process.cwd(), 'test/fixture', variantOut('default'));
 			const { counters } = await import(pathToFileURL(path.join(builtDir, 'handler/state.js')).href);
 			const { platform } = await import(pathToFileURL(path.join(builtDir, 'handler/platform.js')).href);
+
+			// A bus of the extensions checks the platform like this when it starts.
+			assertPlatformContract(platform, PLATFORM_CONTRACT, { context: 'worker' });
 
 			// Zero-cost check: never touched -> still completely inert!
 			expect(counters.activeMetricsRegistry).toBeNull();

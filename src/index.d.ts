@@ -3112,7 +3112,8 @@ export interface PressureSnapshot {
 	/**
 	 * Frames uWS reported as dropped during the last sample window. A lower
 	 * bound: of several small events skipped for a connection in one turn it
-	 * names the first only.
+	 * names the first only. A frame put together from several publishes counts
+	 * as that many.
 	 */
 	readonly droppedFrames: number;
 	/** Payload bytes of those frames. */

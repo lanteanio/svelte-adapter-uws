@@ -36,8 +36,12 @@ it('reserves the native socket methods and keeps ordinary application fields', a
 			upgrade() { return fields; },
 			open(ws) {
 				const data = ws.getUserData();
+				const keys = new Set();
+				for (let at = Object.getPrototypeOf(ws); Object.getPrototypeOf(at) !== null; at = Object.getPrototypeOf(at)) {
+					for (const key of Object.getOwnPropertyNames(at)) if (key !== 'constructor') keys.add(key);
+				}
 				actual = {
-					keys: Object.getOwnPropertyNames(Object.getPrototypeOf(ws)).filter((key) => key !== 'constructor'),
+					keys: [...keys],
 					fields: Object.fromEntries(Object.keys(fields).map((key) => [key, data[key]]))
 				};
 			}
