@@ -42,10 +42,10 @@ class OpenSocket extends /** @type {any} */ (function (/** @type {any} */ ws) { 
 }
 
 /** The load of a socket for which messages wait. */
-const HELD = 2 ** 29;
+const HELD = 0x2000_0000;
 
 /** The same for turn-publishes.js, for sockets that are open or were. */
-export const turnLoad = { add: OpenSocket.add, hold: OpenSocket.hold, held: OpenSocket.held };
+export const turnLoad = /* @__PURE__ */ (() => ({ add: OpenSocket.add, hold: OpenSocket.hold, held: OpenSocket.held }))();
 
 /** The user data of an opened socket, read without the native call. @param {any} ws */
 export function openUserData(ws) {

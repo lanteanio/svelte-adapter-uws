@@ -26,7 +26,7 @@ import { detachName } from './topic.js';
 // socket.
 
 /** What the transport takes for one reader in a turn: 32 messages, and no more than its buffer of 16 KiB. */
-const ROOM = 15008, LEAST = ROOM / 32;
+const ROOM = 15008, LEAST = 469;
 
 /** A message of that size is written at once and alone, whatever else waits. */
 const ALONE = 16384;
@@ -40,7 +40,7 @@ const MAX_TURNS = 32;
 /** About what one publish takes, and one write of it to one reader. */
 const STEP_MS = 0.004;
 
-const pause = new Int32Array(new SharedArrayBuffer(4));
+const pause = /* @__PURE__ */ new Int32Array(/* @__PURE__ */ new SharedArrayBuffer(4));
 
 /** The longest frame that is made of several messages. */
 const FRAME_UNITS = 64000;
@@ -122,8 +122,8 @@ export function createTurnPublishes({ index, load, reads, batching, maxBackpress
 	/** Who got a part of a burst that is not over, and how many of them took it. @type {any[][]} */
 	let served = [];
 	let taken = 0;
-	/** How long a write for each of its messages would have taken, and when they would all have been written. */
-	let patience = 0, until = 0;
+	/** When all its messages would have been out with a write for each of them. */
+	let until = 0;
 	/** Who did not take it in that time either: the burst waits no longer for them. @type {Set<any>} */
 	const slow = new Set();
 	/** The bytes that wait, and how many came in this turn and in the one before. */
@@ -136,7 +136,7 @@ export function createTurnPublishes({ index, load, reads, batching, maxBackpress
 	const places = new Map();
 	/** The number from which on a socket still has to get its messages. @type {Map<any, number>} */
 	const ahead = new Map();
-	/** What was last put together for a single socket. The next one is often due the same. @type {{ kind: number, from: number, end: number, own: Place[], frames: Frame[], encoded: boolean, large: boolean } | null} */
+	/** What was last put together for a single socket. The next one is often due the same. @type {{ kind: number, from: number, end: number, own: Place[], frames: Frame[], encoded: boolean } | null} */
 	let again = null;
 
 	/** @param {any[]} list @param {any} room @param {number} more */
@@ -313,27 +313,6 @@ export function createTurnPublishes({ index, load, reads, batching, maxBackpress
 	}
 
 	/**
-	 * Hand a socket more than goes out in a turn. Where it has too much to send, this
-	 * waits for the reader, in all no longer than a write for each message would have
-	 * taken. Only the next frame shows whether that helped.
-	 * @param {any} ws @param {Frame[]} frames
-	 */
-	function handLarge(ws, frames) {
-		let credit = 0, wait = 0, before = 0;
-		for (const frame of frames) {
-			const time = (frame.events?.length ?? 1) * 2 * STEP_MS, left = credit > 0 ? unsent(ws) : 0;
-			if (left > half) {
-				wait = Math.min(credit, left < before ? time : Math.max(time, wait * 2));
-				Atomics.wait(pause, 0, 0, wait);
-				credit -= wait;
-			}
-			hand(ws, [frame]);
-			credit += time;
-			before = left + sizeOf(frame);
-		}
-	}
-
-	/**
 	 * Who gets what of the messages before `end`. The sockets of a topic leave the
 	 * group they are in for one that has this topic too, so in the end those on the
 	 * same topics are together.
@@ -390,8 +369,9 @@ export function createTurnPublishes({ index, load, reads, batching, maxBackpress
 		while (count < waiting.length && size < most) size += sizeOf(waiting[count++]);
 		if (count === 0) return;
 		const end = first + count, goesOn = count < waiting.length && half < Infinity;
+		let patience = 0;
 		served = [];
-		taken = patience = 0;
+		taken = 0;
 		for (const place of places.values()) {
 			const { indexes } = place;
 			place.due = indexes[indexes.length - 1] < end ? indexes.length : indexes.findIndex((index) => index >= end);
@@ -551,25 +531,33 @@ export function createTurnPublishes({ index, load, reads, batching, maxBackpress
 			if (from === end) return;
 			let own;
 			try { own = placesOf(ws); } catch { return; } // closed: the method itself says so
-			ahead.set(ws, end);
-			if (own.length === 0) return;
+			if (own.length === 0) { ahead.set(ws, end); return; }
 			const kind = reads(ws);
 			if (again !== null && again.end === end && again.from === from && again.kind === kind && again.own.length === own.length && again.own.every((place, i) => place === own[i])) {
 				if (!again.encoded) { again.frames = encoded(again.frames); again.encoded = true; }
 			} else {
 				const messages = messagesOf(own, from, end);
-				if (messages.length === 0) return;
-				again = { kind, from, end, own, frames: framesOf(messages, kind), encoded: false, large: bytes > turnBytes && messages.reduce((sum, message) => sum + sizeOf(message), 0) > turnBytes };
+				// Too much for one turn: then bit by bit, and to all readers side by side.
+				if (bytes > turnBytes && messages.reduce((sum, message) => sum + sizeOf(message), 0) > turnBytes) { turn.flush(); return; }
+				again = { kind, from, end, own, frames: framesOf(messages, kind), encoded: false };
 			}
-			if (again.large) handLarge(ws, again.frames);
-			else hand(ws, again.frames);
+			ahead.set(ws, end);
+			hand(ws, again.frames);
 		},
 
-		/** Hand on everything now. */
+		/**
+		 * Hand on everything now. Where a reader has too much to take, this waits for it,
+		 * in all no longer than a write for each message would have taken. Only the next
+		 * write shows whether that helped, so a small one follows.
+		 */
 		flush() {
-			while (waiting.length > 0) {
-				flush(turnBytes);
-				if (taking() !== null) Atomics.wait(pause, 0, 0, patience);
+			for (let wait = 0, before = 0; waiting.length > 0;) {
+				const ws = taking(), left = ws === null ? 0 : unsent(ws), rest = ws === null ? 0 : until - monotonicNow();
+				wait = ws === null || left < before ? 0.5 : wait * 2;
+				if (rest > 0) Atomics.wait(pause, 0, 0, Math.min(wait, rest));
+				const size = bytes;
+				flush(ws === null ? turnBytes : turnBytes / 8);
+				before = left + size - bytes;
 			}
 		}
 	};
