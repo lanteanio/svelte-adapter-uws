@@ -50,10 +50,10 @@ export function upgrade({ headers }) {
 			}
 			return result;
 		};
-		// Production keeps its sockets in a list.
+		// Production keeps the records of its sockets in a list.
 		const push = Array.prototype.push;
 		Array.prototype.push = function (...values) {
-			if (typeof values[0]?.getUserData === 'function') {
+			if (typeof values[0]?.ws?.getUserData === 'function') {
 				Array.prototype.push = push;
 				throw new Error('fixture connection registration failed');
 			}
