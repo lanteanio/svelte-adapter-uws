@@ -35,6 +35,7 @@ import { envelopePrefix } from './envelope-cache.js';
 import { batchRelay, batchRelayCoalesced, relayBatched, relayWatch } from './relay.js';
 import { WS_RELAY_WATCH } from '../utils/relay-watch.js';
 import { createDeliveryObserver } from '../utils/delivery-observer.js';
+import { compiledMembers } from '../utils/compiled-members.js';
 import { commitOf, PublishCommit } from '../utils/publish-commit.js';
 import { createPrepareSend, keepText, sharedPayload } from '../utils/prepared-send.js';
 import { readHlc } from './hlc.js';
@@ -502,7 +503,7 @@ export function resolveSharedTopicOnSubscribe(topic) {
 	return entry;
 }
 
-export const deliveryObserver = createDeliveryObserver();
+export const deliveryObserver = compiledMembers(createDeliveryObserver());
 
 export const batchDelivery = deliveryAuthorization.batchDelivery({
 	observer: deliveryObserver,

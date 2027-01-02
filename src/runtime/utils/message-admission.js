@@ -1,5 +1,6 @@
 import { isTestInvariantFailure } from './assertions.js';
 import { monotonicNow } from '../runtime.js';
+import { compiledMembers } from './compiled-members.js';
 import { copyTransientArrayBuffer, runMessageHook } from './hook-boundary.js';
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { ADAPTER_ERROR_IDS } from '../error-registry.js';
@@ -210,7 +211,7 @@ export function createMessageAdmission(input, clock = monotonicNow) {
 		}
 	};
 
-	return Object.freeze({
+	return Object.freeze(compiledMembers({
 		enabled,
 		config,
 		get active() { return active; },
@@ -307,7 +308,7 @@ export function createMessageAdmission(input, clock = monotonicNow) {
 			}
 			drain();
 		}
-	});
+	}));
 }
 
 /** @param {{ reason: string, scope: string, retryAfterMs?: number }} rejection */

@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   client that announces `batch` gets them in `batch` frames, also when they were
   published one by one; the client of this package has always read those. See
   [many messages in one turn](./docs/platform.md#many-messages-in-one-turn).
+- A WebSocket message costs the server less work: reading the shared objects that
+  count and check every message no longer takes a hash table lookup each time.
 
 ## [0.6.0] - 2026-12-31
 

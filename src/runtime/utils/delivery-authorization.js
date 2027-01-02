@@ -7,6 +7,7 @@ import { createBatchDelivery } from './received-batch.js';
 import { createOversizedCheck } from './oversized-report.js';
 import { MIN_COMPRESS_TEXT_BYTES, MIN_COMPRESS_BINARY_BYTES } from './ws-compress.js';
 import { activeTraceContext, runWithTraceContext } from '../tracing.js';
+import { compiledMembers } from './compiled-members.js';
 
 // Recipient delivery authorization: an opt-in, worker-wide policy that every
 // adapter-built application frame passes on its way to one socket.
@@ -822,7 +823,7 @@ export function createDeliveryAuthorization(surface = {}) {
 		finally { leave(); }
 	}
 
-	return Object.freeze({
+	return Object.freeze(compiledMembers({
 		/** Bind local and received batches to the same delivery policy. */
 		batchDelivery(receiver) {
 			return createBatchDelivery(receiver, this);
@@ -1132,5 +1133,5 @@ export function createDeliveryAuthorization(surface = {}) {
 			backlogs.delete(ws);
 			release(backlog);
 		}
-	});
+	}));
 }
