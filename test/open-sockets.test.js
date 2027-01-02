@@ -40,20 +40,30 @@ describe('the collection of open sockets', () => {
 			}
 			agree(expected.next().done, true);
 			expect([...sockets]).toEqual([...set]);
+			const again = set[Symbol.iterator](), walk = sockets.walk();
+			for (let record = walk.next(); record !== null; record = walk.next()) {
+				agree(record.ws, again.next().value);
+				for (let i = random(3); i > 0; i--) change();
+				steps++;
+			}
+			agree(again.next().done, true);
 		}
-		expect(steps).toBeGreaterThan(10_000);
+		expect(steps).toBeGreaterThan(20_000);
 	});
 
 	it('starts again after clear, and a finished walk stays finished', () => {
 		const sockets = new OpenSockets(), a = {}, b = {}, seen = [];
 		sockets.add(a).add(b);
-		const walk = sockets[Symbol.iterator]();
+		const walk = sockets[Symbol.iterator](), records = sockets.walk();
 		expect(walk.next().value).toBe(a);
+		expect(records.next()?.ws).toBe(a);
 		sockets.clear();
 		expect([sockets.size, sockets.has(a), sockets.has(b)]).toEqual([0, false, false]);
 		expect(walk.next().done).toBe(true);
+		expect(records.next()).toBe(null);
 		sockets.add(b);
 		expect(walk.next().done).toBe(true);
+		expect(records.next()).toBe(null);
 		sockets.forEach((ws) => seen.push(ws));
 		expect(seen).toEqual([b]);
 	});

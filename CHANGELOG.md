@@ -31,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With metrics or tracing on, an answer no longer keeps its request in memory until the next full garbage collection. The same goes for a replayed publish and for the cursor and smooth state of a connection.
 - The consistency check of the open connections holds the event loop for a tenth of the time: 0.2 instead of 2.5 ms every 5 seconds for 1,000 connections with 20 topics each.
 - The answers to a frame that subscribes to many topics take less work to write.
+- `platform.sendTo()` and `platform.adviseReconnect()` go through the open connections in half the time of 0.6.0.
 
 ### Fixed
 

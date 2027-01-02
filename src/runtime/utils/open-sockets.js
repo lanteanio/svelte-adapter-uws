@@ -1,7 +1,6 @@
 import { ensureSocketRecord, socketRecord } from './socket-record.js';
 
-/** A socket in the list has a record. @param {any} ws */
-const recordOf = (ws) => /** @type {NonNullable<ReturnType<typeof socketRecord>>} */ (socketRecord(ws));
+/** @typedef {NonNullable<ReturnType<typeof socketRecord>>} SocketRecord */
 
 /**
  * The open sockets, in the order in which they came. A socket is in one such
@@ -13,9 +12,12 @@ const recordOf = (ws) => /** @type {NonNullable<ReturnType<typeof socketRecord>>
  * keeps all later ones, with every socket that was in them when they were
  * replaced, until the next full collection: closed connections then get copied
  * by every young collection. A list that is changed in place leaves no tables.
+ *
+ * The list holds the records and not the sockets: V8 has to look up the record of a
+ * socket, and a walk over all connections would do that for each of them.
  */
 export class OpenSockets {
-	/** @type {any[]} A socket that left is `null` until the list is closed up. */
+	/** @type {(SocketRecord | null)[]} A socket that left is `null` until the list is closed up. */
 	#list = [];
 	#size = 0;
 	#turns = 0;
@@ -34,7 +36,8 @@ export class OpenSockets {
 		const record = ensureSocketRecord(ws);
 		if (record.holder === this) return this;
 		if (record.holder !== null) throw new Error('This socket is in another collection of open sockets.');
-		record.at = this.#list.push(ws) - 1;
+		record.ws = ws;
+		record.at = this.#list.push(record) - 1;
 		record.turn = ++this.#turns;
 		record.holder = this;
 		this.#size++;
@@ -55,7 +58,7 @@ export class OpenSockets {
 	}
 
 	clear() {
-		for (const ws of this.#list) if (ws !== null) recordOf(ws).holder = null;
+		for (const record of this.#list) if (record !== null) record.holder = null;
 		this.#list.length = 0;
 		this.#size = 0;
 		this.#moves++;
@@ -65,10 +68,10 @@ export class OpenSockets {
 		const list = this.#list;
 		let to = 0;
 		for (let from = 0; from < list.length; from++) {
-			const ws = list[from];
-			if (ws === null) continue;
-			recordOf(ws).at = to;
-			list[to++] = ws;
+			const record = list[from];
+			if (record === null) continue;
+			record.at = to;
+			list[to++] = record;
 		}
 		list.length = to;
 		this.#moves++;
@@ -76,34 +79,68 @@ export class OpenSockets {
 
 	/** @param {(ws: any, again: any, sockets: OpenSockets) => void} callback @param {any} [self] */
 	forEach(callback, self) {
-		for (const ws of this) callback.call(self, ws, ws, this);
+		const walk = new Walk(this);
+		for (let record = walk.next(); record !== null; record = walk.next()) callback.call(self, record.ws, record.ws, this);
 	}
 
 	values() { return this[Symbol.iterator](); }
 
 	[Symbol.iterator]() {
-		const sockets = this;
-		let at = 0, moves = this.#moves, turn = 0, over = false;
+		const walk = new Walk(this);
 		return {
 			next() {
-				if (over) return { value: undefined, done: true };
-				const list = sockets.#list;
-				if (moves !== sockets.#moves) {
-					// The sockets moved up: go back to the first that has not had its turn.
-					moves = sockets.#moves;
-					if (at > list.length) at = list.length;
-					while (at > 0 && (list[at - 1] === null || recordOf(list[at - 1]).turn > turn)) at--;
-				}
-				while (at < list.length) {
-					const ws = list[at++];
-					if (ws === null) continue;
-					turn = recordOf(ws).turn;
-					return { value: ws, done: false };
-				}
-				over = true;
-				return { value: undefined, done: true };
+				const record = walk.next();
+				return record === null ? { value: undefined, done: true } : { value: record.ws, done: false };
 			},
 			[Symbol.iterator]() { return this; }
 		};
+	}
+
+	/**
+	 * The cheapest way through all of them: `next()` is the record of the next socket,
+	 * with the socket and its user data, or null at the end.
+	 */
+	walk() { return new Walk(this); }
+
+	/** For a walk. @param {OpenSockets} sockets */
+	static list(sockets) { return sockets.#list; }
+	/** @param {OpenSockets} sockets */
+	static moves(sockets) { return sockets.#moves; }
+}
+
+/** Goes through the sockets in the order in which they came, also while some come and go. */
+class Walk {
+	/** @param {OpenSockets} sockets */
+	constructor(sockets) {
+		this.sockets = sockets;
+		this.list = OpenSockets.list(sockets);
+		this.moves = OpenSockets.moves(sockets);
+		this.at = 0;
+		this.turn = 0;
+		this.over = false;
+	}
+
+	/** @returns {SocketRecord | null} */
+	next() {
+		if (this.over) return null;
+		if (this.moves !== OpenSockets.moves(this.sockets)) this.back();
+		const { list } = this;
+		while (this.at < list.length) {
+			const record = list[this.at++];
+			if (record === null) continue;
+			this.turn = record.turn;
+			return record;
+		}
+		this.over = true;
+		return null;
+	}
+
+	/** The sockets moved up: go back to the first that has not had its turn. */
+	back() {
+		const { list, turn } = this;
+		this.moves = OpenSockets.moves(this.sockets);
+		let at = Math.min(this.at, list.length);
+		while (at > 0 && (list[at - 1]?.turn ?? Infinity) > turn) at--;
+		this.at = at;
 	}
 }
