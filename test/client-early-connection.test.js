@@ -276,6 +276,21 @@ describe('a socket opened by the HTML', () => {
 		expect(attempts()).toBe(2);
 	});
 
+	it.each([['before', true], ['after', false]])('connects as well when Firefox reports only the close, %s the client took it', async (_name, closed) => {
+		readHtml();
+		await vi.advanceTimersByTimeAsync(120);
+		if (closed) sockets[0].end(4401);
+		show('session');
+		await settle();
+		if (!closed) sockets[0].end(4401);
+		await settle();
+		expect(attempts()).toBe(2);
+		sockets[1].open();
+		sockets[1].end(4401);
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(attempts()).toBe(2);
+	});
+
 	it.each([4401, 4403, 1008])('ends with %i when the server says it again', async (code) => {
 		await handshake();
 		sockets[0].end(code);

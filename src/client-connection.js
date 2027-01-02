@@ -1711,15 +1711,18 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		setTimer(() => {
 			if (resolveInFlight !== token) return;
 			resolveInFlight = resolveAbort = null;
-			const opened = early.e.find((/** @type {Event} */ event) => event.type === 'open');
+			let opened = false;
+			let code;
+			for (const event of early.e) {
+				code = event.code ?? code;
+				opened ||= event.type === 'open' || wasOpen(code);
+			}
 			if (opened && early.s.readyState > SOCKET_OPEN) {
 				// The server has closed it without hearing from this client, perhaps
 				// because of that. Keep what it said, and give it a client that
 				// answers, unless it asked for some time.
-				holdFrames(opened.timeStamp - early.t);
-				let code;
 				for (const event of early.e) {
-					code = event.code ?? code;
+					if (event.type === 'open') holdFrames(event.timeStamp - early.t);
 					if (typeof event.data !== 'string' || oversizedBytes(event.data)) continue;
 					try {
 						const msg = JSON.parse(event.data);
@@ -1731,6 +1734,15 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 			dial(url, generation, early);
 		}, 0);
 		return true;
+	}
+
+	/**
+	 * Firefox can report only the close of a socket that was open for a moment.
+	 * A handshake that failed always reads 1006.
+	 * @param {number | undefined} code of a close
+	 */
+	function wasOpen(code) {
+		return Boolean(code) && code !== 1006;
 	}
 
 	/** @param {number} code of a close */
@@ -1838,8 +1850,9 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		if ('closeImmediate' in sock) opening.closeImmediate = () => sock.closeImmediate();
 		/** @type {{ clientRevision: number, serverRevision: number | null } | undefined} */
 		let wireMismatch;
-		// An early socket is open, and no answer of the server to this client yet.
-		let unanswered = false;
+		// An early socket without an answer of the server to this client yet.
+		let unanswered = Boolean(early);
+		let opened = false;
 		const taken = monotonicNow();
 		// A silent or rejected handshake can leave the socket in CONNECTING.
 		// Settle the attempt ourselves if the transport has not done so.
@@ -2005,7 +2018,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 			if (terminalClosed) return;
 			// The close can have crossed the first words of this client. Only what
 			// the server does to one it has heard is final.
-			const unheard = unanswered && !wireMismatch && !asksToWait(code);
+			const unheard = unanswered && (opened || wasOpen(code)) && !wireMismatch && !asksToWait(code);
 			const cls = unheard || (refreshOnUnauthorized && code === UNAUTHORIZED_CLOSE_CODE) ? 'RETRY' : classifyCloseCode(code);
 			if (cls === 'TERMINAL') {
 				// Server has permanently rejected this client  - do not retry.
@@ -2082,7 +2095,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		sock.onopen = (event) => {
 			if (ws !== opening || opening.readyState) return;
 			if (early) {
-				unanswered = true;
+				opened = true;
 				holdFrames(event.timeStamp - early.t + taken - monotonicNow());
 			}
 			clearSocketAttemptTimer();
