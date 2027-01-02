@@ -491,9 +491,7 @@ export function stopTlsReload() {
  * stop instead of running on against a connection that is going away.
  */
 export function abortInFlightRequests() {
-	const reason = new DOMException('The server shut down before the request finished', 'AbortError');
-	for (const controller of requestSignals) controller.abort(reason);
-	requestSignals.clear();
+	requestSignals.abortAll(new DOMException('The server shut down before the request finished', 'AbortError'));
 }
 
 /**

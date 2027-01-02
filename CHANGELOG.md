@@ -56,6 +56,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `checkSimGoldens` counts a seed whose replay gave another outcome as drift or as a new
     failure, looks at every run of a seed, and fails on an empty corpus.
   - `runSimSwarm` and `exploreDeliveryConformance` are not `ok` if they ran no seed.
+### Changed
+
+- A server starts with about 8 percent less work. The HTML parser that checks the page
+  of a waiting room loads only when a limit for upgrades brings one.
+- The webhook plugin loads Node's HTTP client with the first delivery, not with its import.
+- The lists of open requests and of pages that are being rendered no longer keep finished
+  requests in memory until the next full garbage collection.
+- The cursor, CRDT, groups, presence, smooth and throttle plugins load with less than
+  half the work. They no longer load the code that admits upgrades.
+- Node no longer parses the `exports` of the package again for every file it loads.
 
 ## [0.6.0] - 2026-12-31
 

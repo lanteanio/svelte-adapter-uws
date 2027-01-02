@@ -70,7 +70,7 @@ import {
 	canEncodeSmooth
 } from './codec.js';
 import { createCommandV2DecoderState, decodeSmoothCommandV2 } from './command-codec.js';
-import { WS_CAPS } from '../../runtime/utils.js';
+import { WS_CAPS } from '../../runtime/utils/ws-symbols.js';
 import { detachName } from '../../runtime/utils/topic.js';
 import { pluginMetricRegistry } from '../../runtime/utils/metrics.js';
 import { wallEpoch } from '../../runtime/runtime.js';

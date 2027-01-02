@@ -1,6 +1,7 @@
 // Re-export barrel. Implementation lives in ./utils/*.js, grouped by theme.
 // Every name below is the public surface consumed by handler.js, vite.js,
-// testing.js, sim.js, and the cursor / groups / presence / crdt / smooth plugins.
+// testing.js and sim.js. What an app loads beside the built server imports the
+// single files: the plugins, and handler/ingress.js, which two of them share.
 // Decomposed from a single 1839-line module; behaviour and exports unchanged.
 
 export * from './utils/mime.js';

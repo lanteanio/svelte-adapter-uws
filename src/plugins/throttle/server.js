@@ -20,10 +20,9 @@
  */
 
 import { AsyncResource } from 'node:async_hooks';
-import { detachName } from '../../runtime/utils/topic.js';
+import { detachName, esc } from '../../runtime/utils/topic.js';
 import { createDelayList } from '../../runtime/utils/timing-wheel.js';
 import { setTimer, clearTimer } from '../../runtime/runtime.js';
-import { esc } from '../../runtime/utils.js';
 import { emitOperationalEvent, diagnosticError } from '../../runtime/diagnostic.js';
 import { ADAPTER_ERROR_IDS, adapterErrorDefinition } from '../../runtime/error-registry.js';
 

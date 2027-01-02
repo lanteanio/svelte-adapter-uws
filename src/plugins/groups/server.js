@@ -23,7 +23,9 @@
  * @module svelte-adapter-uws/plugins/groups
  */
 
-import { trackedSubscribe, trackedUnsubscribe, isSubscriptionSettled, joinsForPage, subscribeHookPlatform, markSideEffectHooks, registerPluginOwnedPrefix, esc, envelopeData } from '../../runtime/utils.js';
+import { trackedSubscribe, trackedUnsubscribe, isSubscriptionSettled, joinsForPage, subscribeHookPlatform, markSideEffectHooks, registerPluginOwnedPrefix } from '../../runtime/utils/ws-symbols.js';
+import { esc } from '../../runtime/utils/topic.js';
+import { envelopeData } from '../../runtime/utils/epoch.js';
 import { emitOperationalEvent, diagnosticError } from '../../runtime/diagnostic.js';
 import { containRejection } from '../../runtime/utils/callback-result.js';
 import { ADAPTER_ERROR_IDS } from '../../runtime/error-registry.js';

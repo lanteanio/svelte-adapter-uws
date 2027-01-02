@@ -24,6 +24,7 @@ import { onHttpAborted, PayloadTooLargeError, send400, send413, send500, endBody
 import { WRITABLE_LIMIT_MS, drainUnnoticed, onWritable, silenceGuard } from '../utils/writable-wait.js';
 import { untrustedHop } from '../utils/trusted-proxies.js';
 import { canonicalizeAddress } from '../utils/address.js';
+import { TurnoverMap } from '../utils/turnover-map.js';
 import { is_tls, origin, address_header, bodyLimitFor, get_origin, isTrustedProxyPeer, WS_COMPRESSION_ON, trusted_proxies, resolveClientIp } from './config.js';
 import { platform } from './platform.js';
 import { base as basePath, routePatterns } from '../manifest-bridge.js';
@@ -72,9 +73,9 @@ const MAX_SSR_DEDUP_BODY = 512 * 1024;
  * whether it has settled and its SharedResponse (or null), and a lazily
  * allocated set of waiter callbacks so a waiter whose own client disconnects
  * can detach and release immediately without retaining references on the leader.
- * @type {Map<string, InflightRender[]>}
+ * @type {TurnoverMap<string, InflightRender[]>}
  */
-const ssrInflight = new Map();
+const ssrInflight = new TurnoverMap();
 let ssrHeld = 0;
 
 /**

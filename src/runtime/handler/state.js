@@ -18,6 +18,7 @@ import { OpenSockets } from '../utils/open-sockets.js';
 import { receivesTopic } from '../utils/subscription-topics.js';
 import { isGapNotice, mistakesGapNotice } from '../utils/gap-notice.js';
 import { WS_SUBSCRIPTIONS } from '../utils/ws-symbols.js';
+import { RequestSignals } from '../utils/request-signal.js';
 
 /** Pooled HttpResponse abort-flag objects, reused to avoid per-request allocation. @type {{ aborted: boolean }[]} */
 export const statePool = [];
@@ -25,9 +26,8 @@ export const statePool = [];
 /**
  * What ends the `request.signal` of each in-flight SSR and admin request.
  * Shutdown aborts whatever is still here when its drain budget runs out.
- * @type {Set<import('../utils/request-signal.js').RequestAbort>}
  */
-export const requestSignals = new Set();
+export const requestSignals = new RequestSignals();
 
 /** Envelope prefixes by event and then topic. @type {Map<string, Map<string, string>>} */
 export const envelopePrefixCache = new Map();
