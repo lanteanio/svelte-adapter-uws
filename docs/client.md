@@ -559,11 +559,11 @@ A bundler keeps only the parts of the client that the application names. Sizes a
 
 | Import | Size |
 |---|---:|
-| `status` | 6.0 KB |
-| `connectCore` | 8.7 KB |
-| `on` | 11.5 KB |
-| `connect` | 14.0 KB |
-| everything | 17.1 KB |
+| `status` | 6.4 KB |
+| `connectCore` | 9.1 KB |
+| `on` | 11.9 KB |
+| `connect` | 14.4 KB |
+| everything | 17.5 KB |
 
 `connect()` returns a connection that can do everything, so it brings sending, server requests and the authentication and URL options with it. A page that only reads topics needs `on()` and the stores built on it, which open the connection by themselves.
 
@@ -580,9 +580,11 @@ The server decides while it renders the page. `on()`, `connect()`, `status` or a
 - a page that calls `connect()` with `url`, `resolveUrl`, `auth` or a `path` other than `websocket.path`
 - every page when the WebSocket handler exports `authenticate`, because such clients ask it before they connect, or when `upgradeAdmission.firstMessageTimeoutMs` is set, because the socket says nothing until the client has loaded
 
-For your server it is the same connection: one upgrade with the same cookies, origin check and limits. The `upgrade` and `open` hooks run earlier, before the page is interactive, and see the cookies that the browser had when the HTML arrived. A cookie that the page's own code sets comes too late for them. What the `open` hook sends can arrive before a component that loads later has subscribed, as it can on a fast network without this. A refused socket counts as the client's first attempt, with the usual wait before the next one. If the client never starts, the socket closes after ten seconds or when the page is left.
+For your server it is the same connection: one upgrade with the same cookies, origin check and limits. The `upgrade` and `open` hooks run earlier, before the page is interactive, and see the cookies that the browser had when the HTML arrived. A cookie that the page's own code sets comes too late for them. A refused socket counts as the client's first attempt, with the usual wait before the next one. If the client never starts, the socket closes after ten seconds or when the page is left.
 
-Connection options that only the browser knows, such as a `url` in `src/hooks.client.js`, still win: the client closes the early socket and opens its own. That is one needless upgrade for each page, so switch the early one off:
+A message whose topic nobody listens to yet, such as one from the `open` hook, waits for as long as the handshake took. Without the early socket it would not have come sooner. If the server closes the socket before the client is there, the client delivers what it said and opens its own at once, and only a close of that one can be final. What your `open` hook sends then comes twice, as after any reconnect. After 1013, 4429 or a drain notice it waits as usual.
+
+Connection options that only the browser knows, such as a `url` in `src/hooks.client.js`, still win: the client closes the early socket, opens its own, and remembers that in `sessionStorage`. That is one needless upgrade for each tab, so switch the early one off:
 
 ```js
 adapter({ websocket: { earlyConnection: false } })
