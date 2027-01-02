@@ -173,8 +173,9 @@ export function poisonWireState(ws, ud, capability) {
  */
 export function detachWireStates(ws, ud) {
 	const m = ud[WS_WIRE_STATE];
-	// Without a throw, so an object the application froze costs no cleanup.
-	Reflect.set(ud, WS_WIRE_STATE, null);
+	// An object that the application froze costs no cleanup. Reflect.set would say
+	// so without a throw, but takes several times as long for every connection.
+	try { ud[WS_WIRE_STATE] = null; } catch { /* frozen */ }
 	if (!m) return;
 	for (const [capability, entry] of m) {
 		if (entry && entry.poisoned === true) {
