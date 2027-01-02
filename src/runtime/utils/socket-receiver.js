@@ -1,35 +1,46 @@
 import { leftDirectly } from './ws-symbols.js';
 import { corkSocket } from './close-frame.js';
+import { ensureSocketRecord, socketRecord } from './socket-record.js';
 
 /**
- * Marks an opened socket. A Proxy or a copy of the socket does not carry the mark.
- * It holds the user data until the socket closes.
+ * Whether `ws` is a socket that was opened, and no Proxy or copy of one. It stays one
+ * when it has closed.
+ * @param {any} ws
  */
-class OpenSocket extends /** @type {any} */ (function (/** @type {any} */ ws) { return ws; }) {
-	#userData;
-	/** @param {any} ws */
-	constructor(ws) { super(ws); this.#userData = ws.getUserData(); }
-	/** @param {unknown} value */
-	static is(value) { return typeof value === 'object' && value !== null && #userData in value; }
-	/** @param {any} ws */
-	static userData(ws) { return ws.#userData; }
-	/** @param {any} ws */
-	static close(ws) { ws.#userData = null; }
+export function isOpenedSocket(ws) {
+	return socketRecord(ws)?.userData !== undefined;
 }
 
 /** The user data of an opened socket, read without the native call. @param {any} ws */
 export function openUserData(ws) {
-	return OpenSocket.is(ws) ? OpenSocket.userData(ws) : undefined;
+	return socketRecord(ws)?.userData;
+}
+
+/** Mark an opened socket. Its record holds the user data until it closes. @param {any} ws */
+export function openSocket(ws) {
+	ensureSocketRecord(ws).userData = ws.getUserData();
 }
 
 /** Note that an opened socket has closed: first thing in the transport's close handler. @param {any} ws */
 export function markSocketClosed(ws) {
-	if (OpenSocket.is(ws)) OpenSocket.close(ws);
+	const record = socketRecord(ws);
+	if (record !== undefined && record.userData !== undefined) record.userData = null;
 }
 
 /** @param {any} ws */
 export function isSocketClosed(ws) {
-	return OpenSocket.is(ws) && OpenSocket.userData(ws) === null;
+	return socketRecord(ws)?.userData === null;
+}
+
+/**
+ * On a prototype with guards in front of the transport's methods: the one behind it,
+ * whose methods do not go through the guards.
+ */
+export const TRANSPORT = Symbol.for('adapter-uws.transport');
+
+/** The prototype whose `end` and `subscribe` no guard of the adapter stands in front of. @param {any} ws */
+export function transportOf(ws) {
+	return ws[TRANSPORT] ?? Object.getPrototypeOf(ws);
 }
 
 /** The checked methods for each native prototype. @type {WeakMap<object, object>} */
@@ -42,9 +53,9 @@ const checkedMethods = new WeakMap();
  */
 function reportLeaves(target, native) {
 	target.unsubscribe = function (/** @type {string} */ topic) {
-		if (!OpenSocket.is(this)) throw withoutSocket('unsubscribe');
+		if (!isOpenedSocket(this)) throw withoutSocket('unsubscribe');
 		const left = native.call(this, topic);
-		if (left) leftDirectly(this, OpenSocket.userData(this), topic);
+		if (left) leftDirectly(this, openUserData(this), topic);
 		return left;
 	};
 }
@@ -69,10 +80,10 @@ export function topicsAfterClose(name) {
  * On a socket that has closed, `close` has nothing left to do, so it returns
  * instead of throwing as the others do.
  *
- * @param {any} ws
+ * @param {any} prototype - the transport's
+ * @returns {any}
  */
-export function guardSocketReceiver(ws) {
-	const prototype = Object.getPrototypeOf(ws);
+export function checkedPrototype(prototype) {
 	let checked = checkedMethods.get(prototype);
 	if (checked === undefined) {
 		checked = Object.create(prototype);
@@ -80,7 +91,7 @@ export function guardSocketReceiver(ws) {
 			const native = prototype[name];
 			if (name === 'constructor' || typeof native !== 'function') continue;
 			checked[name] = function () {
-				if (!OpenSocket.is(this)) throw withoutSocket(name);
+				if (!isOpenedSocket(this)) throw withoutSocket(name);
 				if (name === 'close' && isSocketClosed(this)) return;
 				return native.apply(this, arguments);
 			};
@@ -93,13 +104,19 @@ export function guardSocketReceiver(ws) {
 			};
 		}
 		if (prototype.cork) checked.cork = function (/** @type {unknown} */ callback) {
-			if (!OpenSocket.is(this)) throw withoutSocket('cork');
+			if (!isOpenedSocket(this)) throw withoutSocket('cork');
 			return corkSocket(this, prototype.cork, callback);
 		};
 		if (prototype.unsubscribe) reportLeaves(checked, prototype.unsubscribe);
 		checkedMethods.set(prototype, checked);
 	}
-	new OpenSocket(ws);
+	return checked;
+}
+
+/** Put the checked methods in front of one socket, and mark it as open. @param {any} ws */
+export function guardSocketReceiver(ws) {
+	const checked = checkedPrototype(Object.getPrototypeOf(ws));
+	openSocket(ws);
 	Object.setPrototypeOf(ws, checked);
 	// The simulator's sockets carry their own methods.
 	if (Object.hasOwn(ws, 'unsubscribe')) reportLeaves(ws, ws.unsubscribe);

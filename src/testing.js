@@ -55,10 +55,11 @@ import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { closeResumeBuffer, openResumeBuffer, settleResumeBuffer } from './runtime/utils/resume-buffers.js';
 import { authorizeResumeTopics, replayDeniedFrame, replayTruncatedFrame, resumedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
 import { createOpenContext, getMountedMessageHook, runOpenHook, runDrainHook, runCloseHook } from './runtime/utils/hook-boundary.js';
-import { subscribeRecorded, unsubscribeRecorded, guardSocketTopics, receivedTopics, receivesTopic, subscribeToCohort } from './runtime/utils/subscription-topics.js';
-import { guardSocketReceiver, isSocketClosed, markSocketClosed, openUserData } from './runtime/utils/socket-receiver.js';
+import { subscribeRecorded, unsubscribeRecorded, receivedTopics, receivesTopic, subscribeToCohort } from './runtime/utils/subscription-topics.js';
+import { isSocketClosed, markSocketClosed, openUserData } from './runtime/utils/socket-receiver.js';
+import { guardSocket } from './runtime/utils/socket-guard.js';
 import { flushWireRetirements, retirementsFull, sendWireRetirement } from './runtime/utils/wire-retirement.js';
-import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, beginOpen, corkUpgrade, guardCloseFrames, endWithCloseGuard, closeFrameReason, isClosePending, flushPendingClose, clearPendingClose, getCloseDeadlineIntent, isDeferredRecoveryClose } from './runtime/utils/close-frame.js';
+import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, beginOpen, corkUpgrade, endWithCloseGuard, closeFrameReason, isClosePending, flushPendingClose, clearPendingClose, getCloseDeadlineIntent, isDeferredRecoveryClose } from './runtime/utils/close-frame.js';
 import { LEAVE_CLOSE_CODE } from './runtime/utils/close-contract.js';
 import { installAttribution, createAttributionFailureReporter } from './runtime/utils/attribution.js';
 import { normalizeEgressOptions, createEgressAccount, excludedRecipient, binaryFrameChargeBytes, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch } from './runtime/utils/egress-account.js';
@@ -4551,9 +4552,7 @@ export async function createTestServer(input = {}) {
 			let userData;
 			let openContext;
 			try {
-				guardSocketReceiver(ws);
-				guardCloseFrames(ws, closeGuardConfigT);
-				guardSocketTopics(ws);
+				guardSocket(ws, closeGuardConfigT);
 				userData = ws.getUserData();
 				declareConnectionSlots(userData);
 				userData[WS_UPGRADE_GRANTS] = carry?.requireGrants === true;
@@ -4574,7 +4573,6 @@ export async function createTestServer(input = {}) {
 				userData[WS_SUBSCRIPTIONS] = createUnaccountedSubscriptionRegistry();
 				const wsPlatform = Object.create(platform);
 				wsPlatform.requestId = typeof carriedRequestId === 'string' ? carriedRequestId : randomUuid();
-				Object.defineProperty(wsPlatform, 'connectionTraceContext', { value: null });
 				userData[WS_PLATFORM] = wsPlatform;
 				if (carry === null && Object.hasOwn(userData, CARRY_REQUEST_ID)) {
 					delete userData[CARRY_REQUEST_ID];

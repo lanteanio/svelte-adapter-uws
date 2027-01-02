@@ -3,7 +3,7 @@ import { createDeliveryAuthorization } from '../utils/delivery-authorization.js'
 import { shouldCompressFrame } from '../utils/ws-compress.js';
 import { recordBackpressureDrop } from '../utils/backpressure.js';
 import { counters } from './state.js';
-import { openUserData } from '../utils/socket-receiver.js';
+import { openUserData, transportOf } from '../utils/socket-receiver.js';
 import { createSkippedEvents } from '../utils/skipped-events.js';
 
 // The worker's one delivery boundary. Its pending-byte bound defaults to the
@@ -28,7 +28,7 @@ export const skippedEvents = createSkippedEvents((ws, frame) => deliveryAuthoriz
 let transportSend;
 export function captureTransportSend(ws) {
 	if (transportSend) return;
-	const prototype = Object.getPrototypeOf(ws);
+	const prototype = transportOf(ws);
 	if (prototype) transportSend = Object.getOwnPropertyDescriptor(prototype, 'send')?.value;
 }
 
