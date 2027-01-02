@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Under load, a rendered page or an answer of an endpoint takes the server 15 to 35 percent less processor time than in 0.6.0. V8 had put the objects of whole requests where they stay until a full garbage collection. The server now switches that off for its process once it is ready; see [Internal optimizations](./docs/performance.md#internal-optimizations).
 - Opening a WebSocket connection costs the server about a third less than in 0.6.0, and an open one keeps about 850 bytes less.
+- Closed connections are freed by the next short garbage collection. They used to stay until a full one, and a server with many short connections paused for 8 to 14 ms at a time, now for about 1 ms.
 
 ### Fixed
 
