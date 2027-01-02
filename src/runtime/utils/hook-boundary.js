@@ -234,6 +234,8 @@ function lifecycleHookFailed(ws, report, closeReason, err) {
  * @returns {T | ArrayBuffer}
  */
 export function copyTransientArrayBuffer(value) {
+	// What a message comes as. It costs one object less than a copy of its buffer.
+	if (value instanceof Uint8Array) return value.byteLength === 0 ? new ArrayBuffer(0) : new Uint8Array(value).buffer;
 	if (value instanceof ArrayBuffer) {
 		return value.byteLength === 0
 			? new ArrayBuffer(0)

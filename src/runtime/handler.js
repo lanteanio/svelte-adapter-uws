@@ -2958,7 +2958,7 @@ if (WS_ENABLED) {
 						// The shape question is the shared policy's, not this
 						// surface's, because all three surfaces have to answer it
 						// the same way and this one used to answer it differently.
-						return runAdmittedMessageHook(messageAdmission, getMountedMessageHook(ws), ws, { data: message, isBinary, msg, platform: connPlatform }, rejectApplicationMessage, true);
+						return runAdmittedMessageHook(messageAdmission, getMountedMessageHook(ws), ws, { data: msgBytes, isBinary, msg, platform: connPlatform }, rejectApplicationMessage, true);
 					}
 					msg = parsed;
 					if (msg.type === 'subscribe' && typeof msg.topic === 'string') {
@@ -4059,7 +4059,7 @@ if (WS_ENABLED) {
 				// Delegate everything else to the user's handler (if provided).
 				// `msg` is the JSON-parsed envelope when the prefix matched + parsed
 				// to an object + no control type matched; otherwise undefined.
-				return runAdmittedMessageHook(messageAdmission, getMountedMessageHook(ws), ws, { data: message, isBinary, msg, platform: connPlatform }, rejectApplicationMessage, true);
+				return runAdmittedMessageHook(messageAdmission, getMountedMessageHook(ws), ws, { data: msgBytes, isBinary, msg, platform: connPlatform }, rejectApplicationMessage, true);
 			} catch (error) {
 				containMessageWorkFailure(ws, error);
 			}
