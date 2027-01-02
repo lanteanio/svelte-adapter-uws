@@ -580,7 +580,7 @@ The server decides while it renders the page. `on()`, `connect()`, `status` or a
 - a page that calls `connect()` with `url`, `resolveUrl`, `auth` or a `path` other than `websocket.path`
 - every page when the WebSocket handler exports `authenticate`, because such clients ask it before they connect, or when `upgradeAdmission.firstMessageTimeoutMs` is set, because the socket says nothing until the client has loaded
 
-For your server it is the same connection: one upgrade with the same cookies, origin check and limits. The `upgrade` and `open` hooks run earlier, before the page is interactive, and see the cookies that the browser had when the HTML arrived. A cookie that the page's own code sets comes too late for them. A refused socket counts as the client's first attempt, with the usual wait before the next one. If the client never starts, the socket closes after ten seconds or when the page is left.
+For your server it is the same connection: one upgrade with the same cookies, origin check and limits. The `upgrade` and `open` hooks run earlier, before the page is interactive, and see the cookies that the browser had when the HTML arrived. A cookie that the page's own code sets comes too late for them. What the `open` hook sends can arrive before a component that loads later has subscribed, as it can on a fast network without this. A refused socket counts as the client's first attempt, with the usual wait before the next one. If the client never starts, the socket closes after ten seconds or when the page is left.
 
 Connection options that only the browser knows, such as a `url` in `src/hooks.client.js`, still win: the client closes the early socket and opens its own. That is one needless upgrade for each page, so switch the early one off:
 
