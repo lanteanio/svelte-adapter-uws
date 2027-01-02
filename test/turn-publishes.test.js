@@ -121,7 +121,9 @@ describe('publishes that wait for the end of the turn', () => {
 	it('give a reader that gets too much at once the time of single writes, and no more', () => {
 		let time = 0;
 		setRuntimeEnv({ clock: { monotonic: () => time } });
-		vi.spyOn(Atomics, 'wait').mockImplementation((_array, _index, _value, ms) => { time += /** @type {number} */ (ms); return 'timed-out'; });
+		/** @type {number[]} */
+		const sent = [];
+		vi.spyOn(Atomics, 'wait').mockImplementation((_array, _index, _value, ms) => { time += /** @type {number} */ (ms); sent.push(ws.unsent); return 'timed-out'; });
 		const { readers: [ws, other], publish, texts, left } = setup({ reads: [HOIST, HOIST] });
 		for (const n of range(10_000)) publish(n, 1000);
 		// It takes nothing at all.
@@ -132,6 +134,8 @@ describe('publishes that wait for the end of the turn', () => {
 		// 12 microseconds for each message: a publish and two writes.
 		expect(time).toBeGreaterThan(105);
 		expect(time).toBeLessThanOrEqual(120);
+		// Only a write shows whether the reader took something, so they are small ones.
+		expect(Math.max(...sent.slice(1).map((bytes, i) => bytes - sent[i]))).toBeLessThan(200 * KB);
 	});
 
 	it('have no such bound when there is none', async () => {
