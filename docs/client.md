@@ -573,7 +573,7 @@ The pages of one application share the code of the connection. When one page use
 
 A page that uses the connection as soon as it starts does not wait for its modules to open it. In a production build with the `uws()` Vite plugin, a short inline script at the top of `%sveltekit.head%` opens the WebSocket while the browser reads the HTML. The client takes that socket over, with everything that has happened on it. This needs no code.
 
-The server decides while it renders the page. `on()`, `connect()`, `ready()` or a store built on them, used while a component is created, opens the connection in the browser, so the HTML does it already. These pages open nothing early, and connect as soon as their code asks for it:
+The server decides while it renders the page. `on()`, `connect()`, `status` or a store built on them, used while a component is created, opens the connection in the browser, so the HTML does it already. These pages open nothing early, and connect as soon as their code asks for it:
 
 - a page that only imports the client, or uses it in `onMount()`, an effect or an event handler. Call `connect()` in the component script when every visitor of the page needs the connection.
 - a page with `ssr = false` or `csr = false`
