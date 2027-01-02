@@ -1010,10 +1010,12 @@ handshake - capability is connection-level and one-directional (the client
 declares what it can decode; the server honours it or falls back to JSON).
 
 The reference client assembles `caps` as `["batch", "batch.hoist:1", "lease",
-"wire.ingress:1", "game.fanout:1", "relay.resync:1", "liveness:1",
-"hello.ok:1", "wire.id.batch:1", "wire.noseq:1"]` plus every
+"wire.ingress:1", "relay.resync:1", "liveness:1", "hello.ok:1",
+"wire.noseq:1", "game.fanout:1", "wire.id.batch:1"]` plus every
 token each registered wire codec can decode, also on the WebTransport reliable
-stream (section 15).
+stream (section 15). A bundle that subscribes no topic itself and registers no
+codec cannot read binary topic frames and leaves out `game.fanout:1` and
+`wire.id.batch:1`.
 
 ### 5.1 Capability registry
 

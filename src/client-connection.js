@@ -221,14 +221,14 @@ const ENVELOPE_HEAD = /^\{"topic":"([^"\\]|\\.)*","event":"([^"\\]|\\.)*"/;
  * out - the app owns its URL namespace, and a client-side force-JSON knob would
  * let a connection inflate its own egress.
  *
- * The list is the same whether or not the bundle links the topic plane, so the
- * hello never depends on what an application imports. Without the plane there
- * is no subscription for the frames these capabilities enable to arrive on.
+ * `game.fanout:1` and `wire.id.batch:1` ask for binary topic frames. A bundle
+ * that cannot read them, because nothing in it subscribes a topic or registers
+ * a codec, leaves both out, and the server sends it the same events as JSON.
  * The WebTransport reliable lane derives its own list from this one.
  * @returns {string[]}
  */
 export function buildHelloCaps() {
-	const caps = ['batch', 'batch.hoist:1', 'lease', 'wire.ingress:1', 'game.fanout:1', 'relay.resync:1', 'liveness:1', 'hello.ok:1', 'wire.id.batch:1', 'wire.noseq:1'];
+	const caps = ['batch', 'batch.hoist:1', 'lease', 'wire.ingress:1', 'relay.resync:1', 'liveness:1', 'hello.ok:1', 'wire.noseq:1', ...frameCaps];
 	for (const codec of wireCodecs.values()) {
 		const tokens = codec.capabilities || [codec.capability];
 		for (let i = 0; i < tokens.length; i++) caps.push(tokens[i]);
@@ -787,12 +787,17 @@ export function withCore(connection) {
 let topicPlaneFactory = null;
 /** @type {((debug: boolean) => ReturnType<typeof createFrameState>) | null} */
 let frameStateFactory = null;
+/** @type {typeof extendFrameState | null} */
+let frameExtension = null;
+/** What the hello asks for with it. @type {string[]} */
+let frameCaps = [];
 
 /**
- * Build the provider client-topics.js registers its plane with. This runs when
- * this module loads, in every bundle that links a topic plane, and from then on
- * every connection keeps frame state (see createFrameState) - so one created
- * before client-topics.js loads still records what its plane will need.
+ * Build the provider that client-managed-topics.js and client-topics.js register
+ * their planes with. This runs when this module loads, in every bundle that
+ * links a topic plane, and from then on every connection keeps frame state (see
+ * createFrameState) - so one created before the plane's module loads still
+ * records what its plane will need.
  * Annotated pure so a bundle with no topic plane drops the provider, the frame
  * state and everything only they reach.
  */
@@ -803,8 +808,9 @@ function createTopicPlaneProvider() {
 	 * Provide the topic plane factory. Every connection created from now on
 	 * attaches it at creation, and the current singleton, if there is one,
 	 * attaches it here, starting from the frame state it recorded. Returns the
-	 * accessor that guarantees a connection carries the plane.
-	 * @param {(connection: any, link: any) => any} factory
+	 * accessor that guarantees a connection carries the plane. A factory gets the
+	 * plane the connection already has, to extend it.
+	 * @param {(connection: any, link: any, plane: any) => any} factory
 	 * @returns {(connection: any) => any}
 	 */
 	return function provideTopicPlane(factory) {
@@ -815,6 +821,20 @@ function createTopicPlaneProvider() {
 }
 
 export const provideTopicPlane = /* @__PURE__ */ createTopicPlaneProvider();
+
+/**
+ * `provideTopicPlane` for a plane that works with the whole frame state. It
+ * runs when this module loads as well, so every connection of a bundle that
+ * links such a plane has that state and says so in its hello.
+ * @param {typeof provideTopicPlane} provide
+ */
+function extendFrames(provide) {
+	frameExtension = extendFrameState;
+	frameCaps = ['game.fanout:1', 'wire.id.batch:1'];
+	return provide;
+}
+
+export const provideWholeTopicPlane = /* @__PURE__ */ extendFrames(provideTopicPlane);
 
 /**
  * Whether a JSON data-event frame named `__realtime.gap` is a complete
@@ -908,62 +928,26 @@ function recordWireId(wireIds, msg, debug) {
 
 /**
  * The frame state of one connection: what its frames establish for the topic
- * plane, kept from the first frame on - the binary topic-ids of the current
- * socket, the highest seq and the epoch per topic, the flow-control window and
- * the latest event. The plane works on this same state once attached. Until
- * then the core hands frames to `event`, `binary` and `control` here, so a
- * plane that attaches to an open connection starts where one attached at
- * creation would be. Subscription acknowledgements answer subscribe frames,
+ * plane, kept from the first frame on, so a plane that attaches to an open
+ * connection starts where one attached at creation would be. The plane works on
+ * this same state once attached. Until then the core hands frames to `event`
+ * and `control` here. Subscription acknowledgements answer subscribe frames,
  * which only a plane sends, so none arrive before one attaches.
+ *
+ * What a page needs that subscribes topics itself or registers a codec is in
+ * extendFrameState().
  * @param {boolean} debug
  */
 function createFrameState(debug) {
+	/** @type {any} */
 	const frames = {
-		/** @type {Map<number, WireIdEntry>} */
-		wireIds: new Map(),
-		/** @type {Map<string, number>} */
-		seqs: new Map(),
-		/** @type {Map<string, number>} */
-		epochs: new Map(),
-		/**
-		 * Recoveries a plane asked for and has no answer to yet.
-		 * @type {Map<string, { ref: number, highest?: number, highestEpoch?: number, lost?: boolean }>}
-		 */
-		recoveries: new Map(),
 		/** @type {Map<string, number>} */
 		topicRefCounts: new Map(),
-		/** @type {Set<string>} */
-		inactiveTopics: new Set(),
-		// Frames can arrive before a topic plane attaches, after the last
-		// release, or for a server-managed topic. Keep a bounded window for
-		// quick re-entry without ever evicting an active subscriber's offset.
-		/** @param {string} topic @param {number} epoch */
-		recordEpoch(topic, epoch) {
-			frames.epochs.set(topic, epoch);
-			if (!frames.topicRefCounts.has(topic)) frames.retainInactive(topic);
-		},
-		/** @param {string} topic */
-		retainInactive(topic) {
-			if (!frames.epochs.has(topic)) return;
-			frames.inactiveTopics.add(topic);
-			if (frames.inactiveTopics.size > 512) {
-				const oldest = frames.inactiveTopics.values().next().value;
-				frames.inactiveTopics.delete(oldest);
-				frames.seqs.delete(oldest);
-				frames.epochs.delete(oldest);
-			}
-		},
-		leaseActive: false,
-		/** @type {{ count: number, expiresAt: number } | null} */
-		lease: null,
 		unsubscribeBatch: false,
 		/** @type {import('./client.js').WSEvent | null} */
 		latest: null,
 		/**
-		 * Turn one data frame into the event the page sees, and keep what it
-		 * establishes: its topic's highest seq, or, for a lost replay window, the
-		 * dropped offset and an announced epoch. While a recovery of the topic is
-		 * unanswered its seqs count towards that recovery instead.
+		 * Turn one data frame into the event the page sees.
 		 * @param {any} msg
 		 * @param {boolean} [json] - the frame arrived as JSON text, so it can be
 		 *   an external-source gap notice (PROTOCOL.md section 4.1); binary
@@ -987,57 +971,13 @@ function createFrameState(debug) {
 			if (typeof msg.j === 'number') wsEvent.j = msg.j;
 			if (json === true && event === '__realtime.gap' && isSourceGapFrame(msg)) wsEvent.sourceGap = true;
 			if (debug) console.log('[ws] <-', topic, event, data);
-			if (typeof seq === 'number') {
-				const { epoch } = wsEvent;
-				const known = frames.epochs.get(topic);
-				if (epoch !== undefined && Number.isSafeInteger(seq) && seq > 0 && (known === undefined || epoch === known)) {
-					const pending = frames.recoveries.size === 0 ? undefined : frames.recoveries.get(topic);
-					if (pending) {
-						if (pending.highest === undefined || seq > pending.highest) {
-							pending.highest = seq;
-							pending.highestEpoch = epoch;
-						}
-					} else {
-						if (!(seq <= frames.seqs.get(topic))) frames.seqs.set(topic, seq);
-						if (known === undefined) frames.recordEpoch(topic, epoch);
-					}
-				}
-			} else if (typeof topic === 'string' && topic.startsWith('__replay:')) {
-				const base = topic.slice(9);
-				const pending = frames.recoveries.get(base);
-				if (event === 'truncated' || event === 'rehydrate' || event === 'gap' || event === 'denied' || (event === 'end' && data?.truncated === true)) {
-					// A lost window invalidates the offset, not its sequence-space
-					// identity. Truncation keeps that identity; a gap keeps the old
-					// epoch so the server's new one forces a cold rehydrate. Only an
-					// explicit rehydrate announces the replacement generation.
-					frames.seqs.delete(base);
-					if (pending) {
-						pending.highest = undefined;
-						pending.lost = true;
-					}
-					if (event === 'rehydrate' && typeof data?.epoch === 'number') frames.recordEpoch(base, data.epoch);
-				} else if (pending && !pending.lost && event === 'msg' && data && data.reqId === undefined && Number.isSafeInteger(data.seq) && !(data.seq <= pending.highest)) {
-					// A replayed message belongs to the epoch this recovery asked with. One
-					// with a reqId answers a request that may start above the offset.
-					pending.highest = data.seq;
-					pending.highestEpoch = frames.epochs.get(base);
-				}
-			}
+			if (typeof seq === 'number') frames.count?.(topic, seq, wsEvent.epoch);
+			else if (frames.replayed !== undefined && typeof topic === 'string' && topic.startsWith('__replay:')) frames.replayed(topic.slice(9), event, data);
 			return wsEvent;
 		},
 		/** @param {any} msg @param {boolean} [json] */
 		event(msg, json) {
 			frames.latest = frames.read(msg, json);
-		},
-		/** @param {ArrayBuffer} data @returns {string | undefined} */
-		topicOf(data) {
-			return frames.wireIds.get(readFrame(data)?.topicId)?.topic;
-		},
-		/** @param {ArrayBuffer} data */
-		binary(data) {
-			// No codec is registered before a plane attaches: registering one
-			// attaches it.
-			readBinaryFrame(frames.wireIds, data, debug, frames.event, () => {});
 		},
 		/**
 		 * Record a flow-control or topic-id frame; the plane hands these here
@@ -1045,6 +985,130 @@ function createFrameState(debug) {
 		 * @param {any} msg
 		 */
 		control(msg) {
+			if (msg.type === 'hello-ok' && msg.unsubscribeBatch === true) frames.unsubscribeBatch = true;
+			frames.record?.(msg);
+		},
+		/** A new socket: the server starts over with what it grants and assigns. */
+		reset() {
+			frames.unsubscribeBatch = false;
+			frames.forget?.();
+		}
+	};
+	frameExtension?.(frames, debug);
+	return frames;
+}
+
+/**
+ * Add what only some pages need: the highest seq and the epoch per topic, to
+ * recover from after a reconnect, the flow-control window for subscribe frames,
+ * and the binary topic-ids of the current socket with the frames that use them.
+ * A page whose topics the server subscribes asks for none of it. Its hello
+ * leaves out the capabilities for binary topic frames, so it gets every event
+ * as JSON.
+ * @param {any} frames
+ * @param {boolean} debug
+ */
+function extendFrameState(frames, debug) {
+	/** @type {Map<number, WireIdEntry>} */
+	const wireIds = new Map();
+	// The decoder states of this connection's codecs, cleared on each (re)connect
+	// alongside the topic-ids.
+	/** @type {Map<string, any>} */
+	const decoderStates = new Map();
+	/** @type {Set<string>} */
+	const inactiveTopics = new Set();
+	Object.assign(frames, {
+		/** @type {Map<string, number>} */
+		seqs: new Map(),
+		/** @type {Map<string, number>} */
+		epochs: new Map(),
+		/**
+		 * Recoveries a plane asked for and has no answer to yet.
+		 * @type {Map<string, { ref: number, highest?: number, highestEpoch?: number, lost?: boolean }>}
+		 */
+		recoveries: new Map(),
+		leaseActive: false,
+		/** @type {{ count: number, expiresAt: number } | null} */
+		lease: null,
+		// Frames can arrive before a topic plane attaches, after the last
+		// release, or for a server-managed topic. Keep a bounded window for
+		// quick re-entry without ever evicting an active subscriber's offset.
+		/** @param {string} topic @param {number} epoch */
+		recordEpoch(topic, epoch) {
+			frames.epochs.set(topic, epoch);
+			if (!frames.topicRefCounts.has(topic)) frames.retainInactive(topic);
+		},
+		/** @param {string} topic */
+		retainInactive(topic) {
+			if (!frames.epochs.has(topic)) return;
+			inactiveTopics.add(topic);
+			if (inactiveTopics.size > 512) {
+				const oldest = inactiveTopics.values().next().value;
+				inactiveTopics.delete(oldest);
+				frames.seqs.delete(oldest);
+				frames.epochs.delete(oldest);
+			}
+		},
+		/** @param {string} topic */
+		retainActive(topic) {
+			inactiveTopics.delete(topic);
+		},
+		/**
+		 * Keep what a numbered event establishes: its topic's highest seq. While a
+		 * recovery of the topic is unanswered its seqs count towards that recovery
+		 * instead.
+		 * @param {string} topic @param {number} seq @param {number | undefined} epoch
+		 */
+		count(topic, seq, epoch) {
+			if (epoch === undefined || !Number.isSafeInteger(seq) || seq <= 0) return;
+			const known = frames.epochs.get(topic);
+			if (known !== undefined && epoch !== known) return;
+			const pending = frames.recoveries.size === 0 ? undefined : frames.recoveries.get(topic);
+			if (pending) {
+				if (pending.highest === undefined || seq > pending.highest) {
+					pending.highest = seq;
+					pending.highestEpoch = epoch;
+				}
+			} else {
+				if (!(seq <= frames.seqs.get(topic))) frames.seqs.set(topic, seq);
+				if (known === undefined) frames.recordEpoch(topic, epoch);
+			}
+		},
+		/**
+		 * The same for an answer on `__replay:<base>`: for a lost replay window, the
+		 * dropped offset and an announced epoch.
+		 * @param {string} base @param {string} event @param {any} data
+		 */
+		replayed(base, event, data) {
+			const pending = frames.recoveries.get(base);
+			if (event === 'truncated' || event === 'rehydrate' || event === 'gap' || event === 'denied' || (event === 'end' && data?.truncated === true)) {
+				// A lost window invalidates the offset, not its sequence-space
+				// identity. Truncation keeps that identity; a gap keeps the old
+				// epoch so the server's new one forces a cold rehydrate. Only an
+				// explicit rehydrate announces the replacement generation.
+				frames.seqs.delete(base);
+				if (pending) {
+					pending.highest = undefined;
+					pending.lost = true;
+				}
+				if (event === 'rehydrate' && typeof data?.epoch === 'number') frames.recordEpoch(base, data.epoch);
+			} else if (pending && !pending.lost && event === 'msg' && data && data.reqId === undefined && Number.isSafeInteger(data.seq) && !(data.seq <= pending.highest)) {
+				// A replayed message belongs to the epoch this recovery asked with. One
+				// with a reqId answers a request that may start above the offset.
+				pending.highest = data.seq;
+				pending.highestEpoch = frames.epochs.get(base);
+			}
+		},
+		/** @param {ArrayBuffer} data @returns {string | undefined} */
+		topicOf(data) {
+			return wireIds.get(readFrame(data)?.topicId)?.topic;
+		},
+		/** @param {ArrayBuffer} data @param {(event: any) => void} [deliver] */
+		binary(data, deliver = frames.event) {
+			readBinaryFrame(wireIds, data, debug, deliver, (match, parsed, topic) => codecs?.decode(decoderStates, match, parsed, topic, deliver));
+		},
+		/** @param {any} msg */
+		record(msg) {
 			const { type, topic, id, m, cap } = msg;
 			// A fresh window from the server becomes an absolute deadline. An
 			// answer without one, `lease-ok`, says that windows follow.
@@ -1052,21 +1116,26 @@ function createFrameState(debug) {
 			const granted = typeof window?.count === 'number' && typeof window.ttlMs === 'number';
 			if (granted) frames.lease = { count: window.count, expiresAt: monotonicNow() + window.ttlMs };
 			if (granted || type === 'lease-ok') frames.leaseActive = true;
-			if (type === 'hello-ok' && msg.unsubscribeBatch === true) frames.unsubscribeBatch = true;
-			if (type === 'wire-id' && typeof topic === 'string' && typeof id === 'number') recordWireId(frames.wireIds, msg, debug);
+			if (type === 'wire-id' && typeof topic === 'string' && typeof id === 'number') recordWireId(wireIds, msg, debug);
 			if (type === 'wire-id-batch' && Array.isArray(m)) {
-				if (Array.isArray(msg.r)) retireWireIds(frames.wireIds, msg.r);
+				if (Array.isArray(msg.r)) retireWireIds(wireIds, msg.r);
 				const prefix = typeof msg.p === 'string' ? msg.p : '';
 				for (const pair of m) {
 					if (Array.isArray(pair) && typeof pair[0] === 'string' && Number.isSafeInteger(pair[1]) && pair[1] >= 1) {
-						recordWireId(frames.wireIds, { topic: prefix + pair[0], id: pair[1], cap }, debug);
+						recordWireId(wireIds, { topic: prefix + pair[0], id: pair[1], cap }, debug);
 					}
 				}
 			}
-			if (type === 'wire-id-retire' && Array.isArray(msg.ids)) retireWireIds(frames.wireIds, msg.ids);
+			if (type === 'wire-id-retire' && Array.isArray(msg.ids)) retireWireIds(wireIds, msg.ids);
+		},
+		// The server resets its codec state together with the topic-ids.
+		forget() {
+			wireIds.clear();
+			frames.leaseActive = false;
+			frames.lease = null;
+			codecs?.detach(decoderStates);
 		}
-	};
-	return frames;
+	});
 }
 
 /**
@@ -1357,7 +1426,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	/** @type {null | { flush: () => void, attempt: () => void, reset: () => void, open: () => void, clear: () => void, event: (msg: any, json?: boolean) => void, binary: (data: ArrayBuffer) => void, control: (msg: any) => boolean }} */
 	let plane = null;
 	const frames = frameStateFactory === null ? null : frameStateFactory(debug);
-	/** @type {null | { event: (msg: any, json?: boolean) => void, binary: (data: ArrayBuffer) => void, control: (msg: any) => boolean }} */
+	/** @type {null | { event: (msg: any, json?: boolean) => void, binary?: (data: ArrayBuffer) => void, control: (msg: any) => boolean }} */
 	let receiver = frames;
 	const link = {
 		debug,
@@ -1732,8 +1801,8 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 				// never fall through to JSON.parse.
 				const { data } = rawEvent;
 				if (data instanceof ArrayBuffer) {
-					if (data.byteLength > MESSAGE_LIMIT) dropOversized(data.byteLength, frames?.topicOf(data));
-					else if (!link.clock?.onBinary(data)) { recordFrameReceipt?.(); receiver?.binary(data); }
+					if (data.byteLength > MESSAGE_LIMIT) dropOversized(data.byteLength, frames?.topicOf?.(data));
+					else if (!link.clock?.onBinary(data)) { recordFrameReceipt?.(); receiver?.binary?.(data); }
 					return;
 				}
 				// Reject oversized messages to prevent main-thread blocking.
@@ -2037,12 +2106,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		plane?.clear();
 		clearLiveness();
 		resetThrottledSilence();
-		frames?.wireIds.clear();
-		if (frames) {
-			frames.unsubscribeBatch = false;
-			frames.leaseActive = false;
-			frames.lease = null;
-		}
+		frames?.reset();
 		plane?.reset();
 		link.facts = {};
 	}
@@ -2399,12 +2463,12 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	}
 
 	/**
-	 * Attach the topic plane built by `factory`, once. A plane provided while
-	 * this connection already exists attaches here on its first use.
-	 * @param {(connection: any, link: any) => any} factory
+	 * Attach the topic plane of `factory`. A plane provided while this
+	 * connection already exists attaches here on its first use.
+	 * @param {(connection: any, link: any, plane: any) => any} factory
 	 */
 	function attachPlane(factory) {
-		if (plane === null) receiver = plane = factory(connection, link);
+		receiver = plane = factory(connection, link, plane);
 		return connection;
 	}
 
