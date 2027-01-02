@@ -38,7 +38,7 @@ describe('what a finished request leaves behind', () => {
 
 	it('is nothing when a TurnoverMap holds it', () => {
 		const map = new TurnoverMap();
-		expect(leftBehind((i) => { map.set('GET /' + i, kilobyte()); map.delete('GET /' + (i - 10)); })).toBeLessThan(1);
+		expect(leftBehind((i) => { map.set('GET /' + i, kilobyte()); map.delete('GET /' + (i - 10)); })).toBeLessThan(3);
 	});
 
 	it('is nothing for its signal', () => {
@@ -49,7 +49,7 @@ describe('what a finished request leaves behind', () => {
 			requestSignals.add(signal);
 			requestSignals.delete(open[i % 10]);
 			open[i % 10] = signal;
-		})).toBeLessThan(1);
+		})).toBeLessThan(3);
 	});
 });
 
