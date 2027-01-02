@@ -45,7 +45,7 @@ describe('openEarly()', () => {
 	])('follows the first report: %s', async (_name, reports, expected) => {
 		const options = generated();
 		const getHooks = openEarly(options, () => ({}), on);
-		expect((await render(options, getHooks, () => reports.forEach(report))).includes('__wsEarly')).toBe(expected);
+		expect((await render(options, getHooks, () => reports.forEach(report))).includes('new WebSocket')).toBe(expected);
 	});
 
 	it('keeps the hooks of the app, and their handle sees the same input', async () => {
@@ -54,7 +54,7 @@ describe('openEarly()', () => {
 		const seen = [];
 		const getHooks = openEarly(options, async () => ({ handleError, handle: ({ event, resolve }) => { seen.push(event); return resolve(event); } }), on);
 		expect((await getHooks()).handleError).toBe(handleError);
-		expect(await render(options, getHooks, () => report())).toContain('__wsEarly');
+		expect(await render(options, getHooks, () => report())).toContain('new WebSocket');
 		expect(seen).toEqual([{}]);
 	});
 
@@ -90,10 +90,10 @@ describe('openEarly()', () => {
 	it('leaves a page alone that has no client or another form', async () => {
 		const options = generated();
 		const getHooks = openEarly(options, () => ({}), on);
-		expect(await render(options, getHooks, () => report(), '<p>no client</p>')).not.toContain('__wsEarly');
+		expect(await render(options, getHooks, () => report(), '<p>no client</p>')).not.toContain('new WebSocket');
 		const { handle } = await getHooks();
 		const html = await handle({ event: {}, resolve: async () => { report(); return options.templates.app({ head: ['x'], body: '__sveltekit_1' }); } });
-		expect(html).not.toContain('__wsEarly');
+		expect(html).not.toContain('new WebSocket');
 	});
 
 	it.each([

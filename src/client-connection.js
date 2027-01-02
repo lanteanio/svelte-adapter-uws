@@ -365,13 +365,17 @@ export const connectionDiagnostics = {
 	}
 };
 
+// In the browser the socket that the HTML has opened, on the server the
+// function that wants to know which pages open one (early-connection.js).
+const EARLY = /* @__PURE__ */ Symbol.for('svelte-adapter-uws.early');
+
 /**
- * On the server: tell the build's server code that the page being rendered
- * opens the connection when it starts (early-connection.js).
+ * On the server: say that the page being rendered opens the connection when
+ * it starts.
  * @param {import('./client.js').ConnectOptions} [options]
  */
 function reportRender(options) {
-	if (typeof window === 'undefined') /** @type {any} */ (globalThis)[Symbol.for('svelte-adapter-uws.early')]?.(options);
+	if (typeof window === 'undefined') /** @type {any} */ (globalThis)[EARLY]?.(options);
 }
 
 /**
@@ -435,6 +439,8 @@ export function ensureTransportConnection(options, urlResolver, authPreflight, r
 
 /** @type {((msg: any) => void) | null} */
 let reservedDispatch = null;
+/** @type {Map<string, any> | null} the topics it has listeners for */
+let reservedTopics = null;
 
 /** @type {typeof readEvents | null} */
 let eventReader = null;
@@ -471,9 +477,11 @@ function readEvents(msg, batch, receiver) {
  * Hand every JSON data event to `dispatch` ahead of the topic plane. Set by
  * client-core.js on its first listener, so other bundles carry no dispatcher.
  * @param {(msg: any) => void} dispatch
+ * @param {Map<string, any>} topics
  */
-export function setReservedDispatch(dispatch) {
+export function setReservedDispatch(dispatch, topics) {
 	reservedDispatch = dispatch;
+	reservedTopics = topics;
 	eventReader = readEvents;
 }
 
@@ -572,8 +580,8 @@ export const withRequests = /* @__PURE__ */ providePart((connection, link) => {
 	});
 	/** @param {any} handler */
 	connection.onRequest = (handler) => {
-		requestHandler = typeof handler === 'function' ? handler : null;
-		return () => { if (requestHandler === handler) requestHandler = null; };
+		requestHandler = link.answering = typeof handler === 'function' ? handler : null;
+		return () => { if (requestHandler === handler) requestHandler = link.answering = null; };
 	};
 });
 
@@ -1440,6 +1448,52 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	const frames = frameStateFactory === null ? null : frameStateFactory(debug);
 	/** @type {null | { event: (msg: any, json?: boolean) => void, binary?: (data: ArrayBuffer) => void, control: (msg: any) => boolean }} */
 	let receiver = frames;
+
+	// With a socket from the HTML the server can speak before the page has
+	// started. A client that dials hears nothing until the handshake is over, so
+	// a frame that nobody listens to yet waits here for as long as that took.
+	// Later frames of its topics line up behind it.
+	/** @type {{ topics: Set<any>, frames: Array<() => void> } | null} */
+	let held = null;
+	/** @param {any} topic */
+	function listensTo(topic) {
+		// The plane itself reads what it asked to have replayed.
+		return frames?.topicRefCounts.has(topic) || reservedTopics?.has(topic) || String(topic).startsWith('__replay:');
+	}
+	/** @param {any[]} topics @param {() => void} read */
+	function readOrHold(topics, read) {
+		const waiting = held;
+		if (!waiting || topics.every((topic) => !waiting.topics.has(topic) && listensTo(topic))) return read();
+		for (const topic of topics) waiting.topics.add(topic);
+		waiting.frames.push(read);
+	}
+	/** @param {number} ms */
+	function holdFrames(ms) {
+		const { frames: waiting } = held = { topics: new Set(), frames: [] };
+		setTimer(() => {
+			held = null;
+			if (intentionallyClosed) return;
+			for (const read of waiting) {
+				try { read(); } catch { /* not a valid envelope */ }
+			}
+		}, Math.max(0, ms) || 0);
+	}
+	/**
+	 * Read a data frame.
+	 * @param {any} msg
+	 * @returns {boolean} whether it was one
+	 */
+	function readData(msg) {
+		// An envelope that carries a `type` of its own is still a data
+		// event (PROTOCOL.md section 4.1). The one exception is a
+		// `batch` frame whose topic and event were hoisted beside its
+		// `events` array (section 3.3).
+		const batch = msg.type === 'batch' && Array.isArray(msg.events);
+		if (!batch && !(msg.topic && msg.event !== undefined)) return false;
+		if (held) readOrHold(batch ? msg.events.map((/** @type {any} */ item) => item?.topic ?? msg.topic) : [msg.topic], () => eventReader?.(msg, batch, receiver));
+		else eventReader?.(msg, batch, receiver);
+		return true;
+	}
 	const link = {
 		debug,
 		retryInternalError,
@@ -1462,6 +1516,8 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		facts: {},
 		/** @type {null | (() => void)} a socket is being opened */
 		opening: null,
+		/** @type {any} the handler of the server's requests */
+		answering: null,
 		/** @type {null | ((sock: any) => void)} a socket is open and set up */
 		opened: null
 	};
@@ -1639,13 +1695,14 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	 */
 	function takeEarlySocket(generation) {
 		const scope = /** @type {any} */ (globalThis);
-		const early = scope.__wsEarly;
-		if (!early) return false;
-		scope.__wsEarly = null;
+		const early = scope[EARLY];
+		if (!early?.s) return false;
+		scope[EARLY] = null;
 		const { url } = early.s;
 		const token = { abort() { early.s.close(); } };
 		if (openTransport || authPreflight || urlResolver || url !== getUrl()) {
 			token.abort();
+			try { sessionStorage.setItem('svelte-adapter-uws.early', 'no'); } catch { /* one for each page then */ }
 			return false;
 		}
 		resolveInFlight = resolveAbort = token;
@@ -1654,9 +1711,31 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		setTimer(() => {
 			if (resolveInFlight !== token) return;
 			resolveInFlight = resolveAbort = null;
+			const opened = early.e.find((/** @type {Event} */ event) => event.type === 'open');
+			if (opened && early.s.readyState > SOCKET_OPEN) {
+				// The server has closed it without hearing from this client, perhaps
+				// because of that. Keep what it said, and give it a client that
+				// answers, unless it asked for some time.
+				holdFrames(opened.timeStamp - early.t);
+				let code;
+				for (const event of early.e) {
+					code = event.code ?? code;
+					if (typeof event.data !== 'string' || oversizedBytes(event.data)) continue;
+					try {
+						const msg = JSON.parse(event.data);
+						if (!readData(msg) && msg.type === 'reconnect') reconnectAdvisory = drainAdvisory(msg) ?? reconnectAdvisory;
+					} catch { /* not a valid envelope */ }
+				}
+				if (!asksToWait(code)) return openSocket(url, generation);
+			}
 			dial(url, generation, early);
 		}, 0);
 		return true;
+	}
+
+	/** @param {number} code of a close */
+	function asksToWait(code) {
+		return reconnectAdvisory !== null || code === 1013 || classifyCloseCode(code) === 'THROTTLE';
 	}
 
 	/**
@@ -1730,7 +1809,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		}
 	}
 
-	/** @param {string} targetUrl @param {number} generation @param {{ s: WebSocket, e: Event[] }} [early] */
+	/** @param {string} targetUrl @param {number} generation @param {{ s: WebSocket, e: Event[], t: number }} [early] */
 	function dial(targetUrl, generation, early) {
 		try {
 			ws = early ? early.s : openTransport ? openTransport(targetUrl) : new WebSocket(targetUrl);
@@ -1759,6 +1838,9 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		if ('closeImmediate' in sock) opening.closeImmediate = () => sock.closeImmediate();
 		/** @type {{ clientRevision: number, serverRevision: number | null } | undefined} */
 		let wireMismatch;
+		// An early socket is open, and no answer of the server to this client yet.
+		let unanswered = false;
+		const taken = monotonicNow();
 		// A silent or rejected handshake can leave the socket in CONNECTING.
 		// Settle the attempt ourselves if the transport has not done so.
 		function failHandshake() {
@@ -1843,7 +1925,12 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 				const { data } = rawEvent;
 				if (data instanceof ArrayBuffer) {
 					if (data.byteLength > MESSAGE_LIMIT) dropOversized(data.byteLength, frames?.topicOf?.(data));
-					else if (!link.clock?.onBinary(data)) { recordFrameReceipt?.(); receiver?.binary?.(data); }
+					else if (!link.clock?.onBinary(data)) {
+						recordFrameReceipt?.();
+						const topic = held && frames?.topicOf?.(data);
+						if (topic) readOrHold([topic], () => receiver?.binary?.(data));
+						else receiver?.binary?.(data);
+					}
 					return;
 				}
 				// Reject oversized messages to prevent main-thread blocking.
@@ -1854,21 +1941,18 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 					return;
 				}
 				const msg = JSON.parse(data);
-				// An envelope that carries a `type` of its own is still a data
-				// event (PROTOCOL.md section 4.1). The one exception is a
-				// `batch` frame whose topic and event were hoisted beside its
-				// `events` array (section 3.3).
-				const batch = msg.type === 'batch' && Array.isArray(msg.events);
-				if (batch || (msg.topic && msg.event !== undefined)) {
-					eventReader?.(msg, batch, receiver);
-					return;
-				}
+				if (readData(msg)) return;
 				if (msg.type === 'welcome' && typeof msg.sessionId === 'string') {
 					acceptWelcome(msg);
 					return;
 				}
 				receiver?.control(msg);
+				if (held && msg.type === 'request' && !link.answering) {
+					held.frames.push(() => { if (ws === sock) hear(msg); });
+					return;
+				}
 				hear(msg);
+				if (msg.type === 'hello-ok') unanswered = false;
 				if ((msg.type === 'hello-ok' && msg.liveness === true) || msg.type === 'liveness') {
 					// The server answers liveness probes. Its first echo (sent right
 					// after hello) arms the idle check; later ones are probe answers,
@@ -1919,8 +2003,10 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 				return;
 			}
 			if (terminalClosed) return;
-
-			const cls = (refreshOnUnauthorized && code === UNAUTHORIZED_CLOSE_CODE) ? 'RETRY' : classifyCloseCode(code);
+			// The close can have crossed the first words of this client. Only what
+			// the server does to one it has heard is final.
+			const unheard = unanswered && !wireMismatch && !asksToWait(code);
+			const cls = unheard || (refreshOnUnauthorized && code === UNAUTHORIZED_CLOSE_CODE) ? 'RETRY' : classifyCloseCode(code);
 			if (cls === 'TERMINAL') {
 				// Server has permanently rejected this client  - do not retry.
 				// Use ws.end(4401, reason) or ws.end(1008, reason) on the server when
@@ -1965,7 +2051,8 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 			statusStore.set('disconnected');
 			if (currentAttempt(generation)) {
 				const sinceBeforeUnload = monotonicNow() - lastBeforeUnloadMono;
-				if (code === 1001 && reason === '' && sinceBeforeUnload >= 0 && sinceBeforeUnload <= 1000) {
+				if (unheard) armReconnectTimer(0);
+				else if (code === 1001 && reason === '' && sinceBeforeUnload >= 0 && sinceBeforeUnload <= 1000) {
 					// Firefox drops open WebSockets with code 1001 right after beforeunload
 					// when a navigation starts (even one that ends as a file download).
 					// Reconnect quickly without advancing backoff so the app recovers if
@@ -1992,8 +2079,12 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		}
 		// The adapter sends welcome first, so a server that stays silent or starts
 		// with something else is a custom one speaking the base JSON protocol.
-		sock.onopen = () => {
+		sock.onopen = (event) => {
 			if (ws !== opening || opening.readyState) return;
+			if (early) {
+				unanswered = true;
+				holdFrames(event.timeStamp - early.t + taken - monotonicNow());
+			}
 			clearSocketAttemptTimer();
 			socketAttemptTimer = setTimer(admit, WELCOME_GRACE_MS);
 		};

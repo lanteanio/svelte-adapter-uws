@@ -5,6 +5,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { earlyScript } from '../src/early-connection.js';
 
+const KEY = Symbol.for('svelte-adapter-uws.early');
 const WELCOME = '{"type":"welcome","wireRevision":1,"sessionId":"test"}';
 
 class FakeSocket {
@@ -17,8 +18,9 @@ class FakeSocket {
 	}
 	send(data) { this.sent.push(JSON.parse(data)); }
 	close() { if (this.readyState < 2) this.readyState = 2; }
-	emit(type, event = {}) { this['on' + type]?.({ type, ...event }); }
+	emit(type, event = {}) { this['on' + type]?.({ type, timeStamp: performance.now(), ...event }); }
 	open() { this.readyState = 1; this.emit('open'); this.emit('message', { data: WELCOME }); }
+	hear(frame) { this.emit('message', { data: JSON.stringify(frame) }); }
 	event(topic, data) { this.emit('message', { data: JSON.stringify({ topic, event: 'x', data }) }); }
 	end(code) { this.readyState = 3; this.emit('close', { code, reason: '' }); }
 }
@@ -38,13 +40,14 @@ beforeEach(async () => {
 	sockets.length = 0;
 	// In a browser the window is the global object.
 	page = Object.assign(new EventTarget(), { location: { protocol: 'https:', host: 'app.test', origin: 'https://app.test' } });
-	Object.defineProperty(globalThis, '__wsEarly', {
-		configurable: true, get: () => page.__wsEarly, set: (value) => { page.__wsEarly = value; }
+	Object.defineProperty(globalThis, KEY, {
+		configurable: true, get: () => page[KEY], set: (value) => { page[KEY] = value; }
 	});
 	vi.stubGlobal('window', page);
 	vi.stubGlobal('location', page.location);
 	vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: false }));
 	vi.stubGlobal('WebSocket', FakeSocket);
+	vi.stubGlobal('sessionStorage', {});
 	vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, statusText: '', headers: new Headers() })));
 	client = await import('../src/client.js');
 	attempts = () => sockets.length;
@@ -52,7 +55,7 @@ beforeEach(async () => {
 
 afterEach(() => {
 	try { client.connect().close(); } catch { /* never connected */ }
-	delete globalThis.__wsEarly;
+	delete globalThis[KEY];
 	vi.unstubAllGlobals();
 	vi.useRealTimers();
 });
@@ -83,7 +86,7 @@ describe('a socket opened by the HTML', () => {
 		expect(types.filter((type) => type === 'hello')).toHaveLength(1);
 		expect(types[0]).toBe('hello');
 		expect(types.some((type) => type.startsWith('subscribe'))).toBe(true);
-		expect(page.__wsEarly).toBeFalsy();
+		expect(page[KEY]).toBeFalsy();
 	});
 
 	it('keeps the order of an event that arrives while the client takes it', async () => {
@@ -161,19 +164,188 @@ describe('a socket opened by the HTML', () => {
 		expect(early).toEqual(own);
 	});
 
-	it.each([[4401, 'TERMINAL'], [1008, 'TERMINAL']])('ends the client when the server closed it with %i', async (code, kind) => {
+	/** The handshake of the early socket takes 120 ms. */
+	async function handshake() {
 		readHtml();
+		await vi.advanceTimersByTimeAsync(120);
 		sockets[0].open();
+	}
+	/** @param {string} topic what a page shows of it */
+	function show(topic) {
+		const seen = [];
+		client.on(topic).subscribe((event) => { if (event) seen.push(event.data); });
+		return seen;
+	}
+
+	it('keeps what the server said for a page that listens as late as the handshake would have allowed', async () => {
+		await handshake();
+		sockets[0].event('news', 'from open');
+		// src/hooks.client.js connects before SvelteKit has started the page.
+		client.connect();
+		await vi.advanceTimersByTimeAsync(40);
+		sockets[0].event('news', 'next');
+		await vi.advanceTimersByTimeAsync(40);
+		const news = show('news');
+		sockets[0].event('news', 'last');
+		await vi.advanceTimersByTimeAsync(60);
+		expect(news).toEqual(['from open', 'next', 'last']);
+		sockets[0].event('news', 'live');
+		expect(news.at(-1)).toBe('live');
+		expect(attempts()).toBe(1);
+	});
+
+	it('keeps it as well when the client takes the socket before the handshake is over', async () => {
+		readHtml();
+		await vi.advanceTimersByTimeAsync(60);
+		client.connect();
+		await vi.advanceTimersByTimeAsync(60);
+		sockets[0].open();
+		sockets[0].event('news', 'from open');
+		await vi.advanceTimersByTimeAsync(40);
+		const news = show('news');
+		await vi.advanceTimersByTimeAsync(40);
+		expect(news).toEqual(['from open']);
+	});
+
+	it('keeps the first message of a server that sends no welcome', async () => {
+		readHtml();
+		await vi.advanceTimersByTimeAsync(120);
+		sockets[0].readyState = 1;
+		sockets[0].emit('open');
+		sockets[0].event('news', 'from open');
+		client.connect();
+		await vi.advanceTimersByTimeAsync(60);
+		const news = show('news');
+		await vi.advanceTimersByTimeAsync(80);
+		expect(news).toEqual(['from open']);
+	});
+
+	it('makes a topic with a listener wait for nothing', async () => {
+		await handshake();
+		sockets[0].event('other', 'nobody listens');
+		const news = show('news');
+		await settle();
+		sockets[0].event('news', 'answer');
+		sockets[0].hear({ type: 'batch', events: [{ topic: 'news', event: 'x', data: 'batched' }] });
+		expect(news).toEqual(['answer', 'batched']);
+	});
+
+	it('keeps a batch that nobody listens to, and a request of the server', async () => {
+		await handshake();
+		sockets[0].hear({ type: 'batch', events: [{ topic: 'news', event: 'x', data: 1 }, { topic: 'news', event: 'x', data: 2 }] });
+		sockets[0].hear({ type: 'request', ref: 7, event: 'who', data: null });
+		client.connect();
+		await vi.advanceTimersByTimeAsync(40);
+		const news = show('news');
+		const asked = [];
+		client.onRequest((event) => { asked.push(event); return 'me'; });
+		await vi.advanceTimersByTimeAsync(100);
+		expect(news).toEqual([1, 2]);
+		expect(asked).toEqual(['who']);
+		expect(sockets[0].sent).toContainEqual({ type: 'reply', ref: 7, data: 'me' });
+	});
+
+	it('lets go of what it kept when the client is closed', async () => {
+		await handshake();
+		sockets[0].event('news', 'from open');
+		const connection = client.connect();
+		await settle();
+		const news = show('news');
+		connection.close();
+		await vi.advanceTimersByTimeAsync(500);
+		expect(news).toEqual([]);
+	});
+
+	// The server speaks first and closes: to a client that answers it may be
+	// different, and only what it does to that one is final.
+	it.each([4401, 4403, 1008, 1000, 1006, 1011])('closed with %i before the client was there: shows the message and connects', async (code) => {
+		await handshake();
+		sockets[0].event('session', 'over');
 		sockets[0].end(code);
+		const session = show('session');
+		let status;
+		client.status.subscribe((value) => { status = value; });
+		await settle();
+		expect(session).toEqual(['over']);
+		expect(status).toBe('connecting');
+		expect(attempts()).toBe(2);
+		sockets[1].open();
+		await settle();
+		expect(status).toBe('open');
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(attempts()).toBe(2);
+	});
+
+	it.each([4401, 4403, 1008])('ends with %i when the server says it again', async (code) => {
+		await handshake();
+		sockets[0].end(code);
+		const session = show('session');
 		let failure;
 		let status;
 		client.failure.subscribe((value) => { failure = value; });
 		client.status.subscribe((value) => { status = value; });
-		client.on('news').subscribe(() => {});
+		await settle();
+		sockets[1].open();
+		sockets[1].event('session', 'over');
+		sockets[1].end(code);
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(session).toEqual(['over']);
+		expect(attempts()).toBe(2);
+		expect(status).toBe('failed');
+		expect(failure).toMatchObject({ kind: 'ws-close', class: 'TERMINAL', code });
+	});
+
+	it.each([
+		['1013', 1013, null],
+		['4429', 4429, null],
+		['a notice to come back later', 1001, { type: 'reconnect', afterMs: 2000, windowMs: 1000 }]
+	])('waits as after an attempt of its own when the server closed it with %s', async (_name, code, notice) => {
+		await handshake();
+		sockets[0].event('session', 'full');
+		if (notice) sockets[0].hear(notice);
+		sockets[0].end(code);
+		const session = show('session');
+		await vi.advanceTimersByTimeAsync(900);
+		expect(session).toEqual(['full']);
+		expect(attempts()).toBe(1);
+		await vi.advanceTimersByTimeAsync(600_000);
+		expect(attempts()).toBeGreaterThan(1);
+	});
+
+	it.each([4401, 1008, 1000])('connects again when a close with %i crosses its first words', async (code) => {
+		await handshake();
+		show('news');
+		await settle();
+		expect(sockets[0].sent[0].type).toBe('hello');
+		sockets[0].end(code);
+		await settle();
+		expect(attempts()).toBe(2);
+		sockets[1].open();
+		sockets[1].end(4401);
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(attempts()).toBe(2);
+	});
+
+	it.each([4401, 1008])('ends with %i once the server has answered it', async (code) => {
+		await handshake();
+		show('news');
+		await settle();
+		sockets[0].hear({ type: 'hello-ok', liveness: true });
+		sockets[0].end(code);
 		await vi.advanceTimersByTimeAsync(60_000);
 		expect(attempts()).toBe(1);
-		expect(status).toBe('failed');
-		expect(failure).toMatchObject({ kind: 'ws-close', class: kind, code });
+	});
+
+	it('is not an element of the page', async () => {
+		// An id is a property of the window, here with each name the client could read.
+		for (const name of ['__wsEarly', 'svelte-adapter-uws.early']) vi.stubGlobal(name, { tagName: 'A' });
+		page[KEY] = { tagName: 'A' };
+		show('news');
+		await settle();
+		expect(attempts()).toBe(1);
+		sockets[0].open();
+		await settle();
+		expect(sockets[0].sent[0].type).toBe('hello');
 	});
 
 	it.each([
@@ -193,6 +365,16 @@ describe('a socket opened by the HTML', () => {
 		await settle();
 		expect(sockets[1].sent[0].type).toBe('hello');
 		if (options.auth) expect(fetch).toHaveBeenCalledTimes(1);
+	});
+
+	it('is not opened again in a tab whose client could not use it', async () => {
+		const notes = {};
+		vi.stubGlobal('sessionStorage', Object.defineProperty(notes, 'setItem', { value: (key, value) => { notes[key] = value; } }));
+		readHtml();
+		client.connect({ url: 'wss://other.test/ws' });
+		expect(attempts()).toBe(2);
+		readHtml();
+		expect(attempts()).toBe(2);
 	});
 
 	it('is closed when the client closes before it has taken it', async () => {
@@ -231,7 +413,7 @@ describe('a socket opened by the HTML', () => {
 	it('leaves the page to the client when the browser throws on the socket', async () => {
 		vi.stubGlobal('WebSocket', class { constructor() { throw new Error('SecurityError'); } });
 		new Function('window', 'location', 'WebSocket', earlyScript('/ws'))(page, page.location, WebSocket);
-		expect(page.__wsEarly).toBeUndefined();
+		expect(page[KEY]).toBeUndefined();
 	});
 
 	it('stays open past ten seconds once the client has it', async () => {

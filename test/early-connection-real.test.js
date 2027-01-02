@@ -6,7 +6,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 
-const EARLY = /<script>(try\{let e=\[\][^<]*)<\/script>/;
+const EARLY = /<script>(try\{let n="svelte-adapter-uws\.early"[^<]*)<\/script>/;
+const KEY = Symbol.for('svelte-adapter-uws.early');
 
 (hasUWS ? describe : describe.skip)('a connection opened by the HTML of a real build', () => {
 	let server;
@@ -66,12 +67,14 @@ const EARLY = /<script>(try\{let e=\[\][^<]*)<\/script>/;
 		const win = Object.assign(new EventTarget(), { location: { protocol, host, origin } });
 		const saved = ['window', 'document', 'WebSocket'].map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]);
 		Object.assign(globalThis, { window: win, document: Object.assign(new EventTarget(), { hidden: false }), WebSocket });
+		// The server of this test runs in the same process and has its own use for the key.
+		const report = globalThis[KEY];
 		let connection;
 		try {
 			// A window is the global object of a browser; here it has to be told.
 			// Its timer would outlive the test.
-			new Function('window', 'location', 'setTimeout', 'addEventListener', html.match(EARLY)[1])(win, win.location, () => {}, win.addEventListener.bind(win));
-			globalThis.__wsEarly = win.__wsEarly;
+			new Function('window', 'location', 'sessionStorage', 'setTimeout', 'addEventListener', html.match(EARLY)[1])(win, win.location, {}, () => {}, win.addEventListener.bind(win));
+			globalThis[KEY] = win[KEY];
 			await expect.poll(async () => (await sockets()).upgrades).toBe(before.upgrades + 1);
 			const client = await import('../src/client.js');
 			connection = client.connect();
@@ -84,7 +87,7 @@ const EARLY = /<script>(try\{let e=\[\][^<]*)<\/script>/;
 			expect(await sockets()).toEqual({ upgrades: before.upgrades + 1, open: before.open + 1 });
 		} finally {
 			connection?.close();
-			delete globalThis.__wsEarly;
+			globalThis[KEY] = report;
 			for (const [name, descriptor] of saved) {
 				if (descriptor) Object.defineProperty(globalThis, name, descriptor);
 				else delete globalThis[name];
@@ -103,7 +106,7 @@ const EARLY = /<script>(try\{let e=\[\][^<]*)<\/script>/;
 		for (const path of ['/early', '/early/static']) {
 			const response = await fetch(server.httpUrl + path);
 			expect(response.status).toBe(200);
-			expect(await response.text()).not.toMatch(/__wsEarly/);
+			expect(await response.text()).not.toMatch(EARLY);
 		}
 	});
 });
@@ -114,6 +117,6 @@ const EARLY = /<script>(try\{let e=\[\][^<]*)<\/script>/;
 	afterAll(async () => { await server?.stop(); });
 
 	it('leaves the connection to the client, which asks it first', async () => {
-		expect(await (await fetch(server.httpUrl + '/early')).text()).not.toMatch(/__wsEarly/);
+		expect(await (await fetch(server.httpUrl + '/early')).text()).not.toMatch(EARLY);
 	});
 });

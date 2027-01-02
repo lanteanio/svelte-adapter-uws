@@ -46,7 +46,7 @@ function dispatchReserved(msg) {
  */
 export function onReservedEvent(topic, handler) {
 	if (!String(topic).startsWith('__')) throw new TypeError('onReservedEvent: topic must start with "__". Use on() for other topics.');
-	setReservedDispatch(dispatchReserved);
+	setReservedDispatch(dispatchReserved, reservedListeners);
 	const listener = containSubscriber(handler);
 	const listeners = reservedListeners.get(topic) ?? new Set();
 	reservedListeners.set(topic, listeners.add(listener));

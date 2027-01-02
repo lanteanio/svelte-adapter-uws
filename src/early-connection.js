@@ -14,7 +14,9 @@ export const EARLY_ON = 'early-connection-on ';
 /**
  * The inline script of such a page. It keeps what happens to the socket until
  * the client takes it, and closes a socket that nobody has taken after ten
- * seconds or when the page is left. The text is the same for every page of an
+ * seconds or when the page is left. No id or name in the page can be found
+ * under a symbol, unlike under a property with a name. A client that could not
+ * use the socket leaves a note for the next page of this tab. The text is the same for every page of an
  * app, so one hash in the Content Security Policy allows it. A browser that
  * forbids the connection may throw: the client then reports it, as it did.
  * @param {string} path the WebSocket path
@@ -22,7 +24,7 @@ export const EARLY_ON = 'early-connection-on ';
 export function earlyScript(path) {
 	// "<" cannot end the script element early.
 	const target = JSON.stringify(path).replaceAll('<', '\\u003c');
-	return `try{let e=[],s=new WebSocket(location.origin.replace("http","ws")+${target}),c=()=>{window.__wsEarly&&(window.__wsEarly=s.close())};s.binaryType="arraybuffer";s.onopen=s.onmessage=s.onerror=s.onclose=v=>e.push(v);window.__wsEarly={s,e};setTimeout(c,1e4);addEventListener("pagehide",c)}catch{}`;
+	return `try{let n="svelte-adapter-uws.early",k=Symbol.for(n);if(!sessionStorage[n]){let o={e:[],t:performance.now()},s=o.s=new WebSocket(location.origin.replace("http","ws")+${target}),c=()=>{window[k]&&(window[k]=s.close())};s.binaryType="arraybuffer";s.onopen=s.onmessage=s.onerror=s.onclose=v=>o.e.push(v);window[k]=o;setTimeout(c,1e4);addEventListener("pagehide",c)}}catch{}`;
 }
 
 /**
