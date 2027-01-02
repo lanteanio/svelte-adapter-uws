@@ -1315,10 +1315,12 @@ export function signalRelayGaps(gaps, rehydrate = false) {
 		// consistent epoch distinct from the one it replaced.
 		entry.epoch = mintTopicEpoch(topic);
 	}
-	for (const ws of wsConnections) {
+	const walk = wsConnections.walk();
+	for (let record = walk.next(); record !== null; record = walk.next()) {
+		const { ws } = record;
 		if (isClosePending(ws)) continue;
-		let ud;
-		try { ud = ws.getUserData(); } catch { continue; }
+		let ud = record.userData;
+		if (!ud) try { ud = ws.getUserData(); } catch { continue; }
 		if (!ud) continue;
 		const caps = ud[WS_CAPS];
 		if (caps === undefined || !caps.has(RELAY_RESYNC_CAP)) continue;

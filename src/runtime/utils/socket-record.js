@@ -16,6 +16,8 @@ class SocketRecord {
 	registry = null;
 	/** The collection of open sockets it is in, and where. @type {object | null} */
 	holder = null;
+	/** The socket itself, once it is in one. @type {any} */
+	ws = null;
 	at = 0;
 	turn = 0;
 	/** How much was published to it in turn `loadTurn` of the event loop, see turn-publishes.js. */

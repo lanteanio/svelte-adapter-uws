@@ -2414,14 +2414,16 @@ export const platform = {
 		// sends changes nothing a conforming filter can observe.
 		const targets = [];
 		let asyncAnswers = 0;
-		for (const ws of wsConnections) {
+		const walk = wsConnections.walk();
+		for (let record = walk.next(); record !== null; record = walk.next()) {
+			const { ws } = record;
 			// uWS's close event fires synchronously and removes from
 			// wsConnections before any user code runs, so under normal
 			// flow every entry here is open. Defensive try/catch covers
 			// pathological cases (e.g. user filter triggers a close via
 			// side effect, or another worker raced through cleanup).
-			let userData;
-			try { userData = ws.getUserData(); }
+			let { userData } = record;
+			if (userData === null || userData === undefined) try { userData = ws.getUserData(); }
 			catch { counters.closedWsAborts++; continue; }
 			const decision = filter(userData);
 			if (decision && typeof decision.then === 'function') {
@@ -2490,15 +2492,17 @@ export const platform = {
 			? '{"type":"reconnect","afterMs":' + afterMs + ',"windowMs":' + windowMs + '}'
 			: '{"type":"reconnect","windowMs":' + windowMs + '}';
 		const compress = WS_COMPRESSION_ON && !!(options && options.compress === true);
-		// Snapshot: with close:true, ws.end() fires the close handler synchronously
+		// With close:true, ws.end() fires the close handler synchronously
 		// and removes the entry from wsConnections mid-iteration (unlike sendTo, which
-		// never closes). Mirrors shutdown()'s snapshot. The filter pass runs over
-		// the snapshot first so the advised set is settled before the first frame.
+		// never closes). The filter pass runs first, so the advised set is settled
+		// before the first frame.
 		const targets = [];
 		let asyncAnswers = 0;
-		for (const ws of [...wsConnections]) {
-			let userData;
-			try { userData = ws.getUserData(); }
+		const walk = wsConnections.walk();
+		for (let record = walk.next(); record !== null; record = walk.next()) {
+			const { ws } = record;
+			let { userData } = record;
+			if (userData === null || userData === undefined) try { userData = ws.getUserData(); }
 			catch { counters.closedWsAborts++; continue; }
 			if (filter) {
 				const decision = filter(userData);
