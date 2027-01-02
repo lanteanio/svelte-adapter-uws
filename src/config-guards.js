@@ -601,6 +601,8 @@ export function assertSharedOptionValues(bag, surfaceFor) {
 		'This flag controls whether responses to requests carrying Cookie or Authorization headers may use dynamic compression.');
 	assertOptionBoolean(bag?.unsafeSameOriginWithoutHostPin, surfaceFor('unsafeSameOriginWithoutHostPin'),
 		'This flag controls whether same-origin mode may start without an ORIGIN, HOST_HEADER, native TLS, or upgrade hook pin.');
+	assertOptionBoolean(bag?.earlyConnection, surfaceFor('earlyConnection'),
+		'This flag controls whether a page may open its WebSocket while the browser reads the HTML.');
 	assertOptionBoolean(bag?.adminAuthAcknowledged, surfaceFor('adminAuthAcknowledged'),
 		'This flag acknowledges that your admin() handler authenticates its own requests and silences the startup warning.');
 	// uWS stores maxBackpressure in a fixed-width 32-bit integer and reads 0 as

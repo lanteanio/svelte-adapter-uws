@@ -25,6 +25,7 @@ import { devHostPolicy } from './vite-dev-host.js';
 import { authRequestBody, refuseUnreadBody } from './vite-request-body.js';
 import { serverModuleEntry, serverModuleOptions } from './server-module.js';
 import { kitAliases, resolveAliasedModule } from './module-option.js';
+import { EARLY_OFF, EARLY_ON } from './early-connection.js';
 import { normalizeBodyLimits, requestBodyLimit } from './runtime/utils/body-limits.js';
 import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-path.js';
 import { canonicalizeAddress } from './runtime/utils/address.js';
@@ -4067,6 +4068,7 @@ export default function uws(options = {}) {
 				path: adapter.websocketPath ?? null,
 				authPath: adapter.websocketAuthPath ?? null,
 				authorizeWireSubscribe: adapter.websocketAuthorizeWireSubscribe,
+				earlyConnection: adapter.websocketEarlyConnection === true,
 				envPrefix: typeof adapter.envPrefix === 'string' ? adapter.envPrefix : '',
 				bodyLimits: normalizeBodyLimits(adapter.bodyLimits),
 				from: 'websocket.handler in SvelteKit config',
@@ -4095,6 +4097,7 @@ export default function uws(options = {}) {
 					path: adapter.websocketPath ?? null,
 					authPath: adapter.websocketAuthPath ?? null,
 					authorizeWireSubscribe: adapter.websocketAuthorizeWireSubscribe,
+					earlyConnection: adapter.websocketEarlyConnection === true,
 					envPrefix: typeof adapter.envPrefix === 'string' ? adapter.envPrefix : '',
 					bodyLimits: normalizeBodyLimits(adapter.bodyLimits),
 					from: `websocket.handler in ${name}`,
@@ -4872,6 +4875,8 @@ export default function uws(options = {}) {
 
 	/** SSR-build state captured in `configResolved` and consumed in `buildStart`. */
 	let ssrHandler = /** @type {{ path: string, from: string } | null} */ (null);
+	// Whether pages of this build may open the connection from their HTML.
+	let early = false;
 	let ssrRoot = '';
 	let configRoot;
 	// The root handler discovery runs under. On Windows SvelteKit spells its
@@ -4960,6 +4965,7 @@ export default function uws(options = {}) {
 				const adapterOption = await adapterHandlerOption(ssrRoot, resolved);
 				useAdapterPaths(adapterOption);
 				ssrHandler = await discoverHandler(ssrRoot, resolved, adapterOption);
+				early = adapterOption.earlyConnection === true;
 				ssrModules.clear();
 				for (const [name, option] of Object.entries({ 'metrics-registry': 'websocket.metrics', ...serverModuleOptions })) {
 					const source = name === 'metrics-registry' ? adapterOption.metrics : adapterOption.serverModules?.[name];
@@ -4985,6 +4991,28 @@ export default function uws(options = {}) {
 			}
 			const entry = ssrModules.get(id);
 			if (entry) return serverModuleEntry(entry.name, entry.absolute);
+		},
+		// Extend the module with the HTML template and the hooks, which
+		// SvelteKit 2 and 3 generate for the server under different names.
+		transform(code) {
+			if (!early || !code.includes('app_template_contains_nonce') || !/^export (?:async )?function get_hooks\(/m.test(code)) return;
+			const helper = fileURLToPath(new URL('./early-connection.js', import.meta.url)).replaceAll('\\', '/');
+			return {
+				code: `${code}
+import { openEarly as __open_early } from ${JSON.stringify(helper)};
+get_hooks = __open_early(options, get_hooks, JSON.parse(${JSON.stringify(JSON.stringify({ early: EARLY_OFF, path: wsPath }))}));
+`,
+				map: null
+			};
+		},
+		generateBundle(_options, bundle) {
+			if (!early || (this.environment?.name && this.environment.name !== 'ssr')) return;
+			// A handler with authenticate() serves clients that ask it before
+			// they connect. They would close an early socket unused.
+			if (bundle['ws-handler.js']?.exports?.includes('authenticate')) return;
+			for (const chunk of Object.values(bundle)) {
+				if (chunk.type === 'chunk' && chunk.code.includes(EARLY_OFF)) chunk.code = chunk.code.replaceAll(EARLY_OFF, EARLY_ON);
+			}
 		},
 		buildStart() {
 			// Inject the ws-handler entry directly into the active Rollup

@@ -797,7 +797,7 @@ Defense-in-depth opt-ins layered on top of `allowedOrigins`. All default to safe
 
 `websocket.allowSystemTopicSubscribe` (default `false`) and `websocket.allowNonAsciiTopics` (default `false`) are documented in [Topic validation](./hooks.md#topic-validation); `websocket.authorizeWireSubscribe` is documented in [Wire-subscribe authorization](./hooks.md#wire-subscribe-authorization). The Vite plugin mirrors all of these flags. It reads `authorizeWireSubscribe` from the adapter; repeat the other two in `vite.config.js` (for example, `uws({ allowNonAsciiTopics: true })`). `devSkipOriginCheck` (default `false`) on the plugin disables the dev-mode `allowedOrigins` enforcement for local-only scenarios.
 
-`allowSystemTopicSubscribe`, `allowNonAsciiTopics`, `authPathRequireOrigin`, `compressCredentialedResponses`, `unsafeSameOriginWithoutHostPin`, and `adminAuthAcknowledged` accept only `true` or `false` (or `undefined` for the default). Convert environment variable strings to booleans before passing them.
+`allowSystemTopicSubscribe`, `allowNonAsciiTopics`, `authPathRequireOrigin`, `compressCredentialedResponses`, `earlyConnection`, `unsafeSameOriginWithoutHostPin`, and `adminAuthAcknowledged` accept only `true` or `false` (or `undefined` for the default). Convert environment variable strings to booleans before passing them.
 
 #### Upgrade refusal accounting
 

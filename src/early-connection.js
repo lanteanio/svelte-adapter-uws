@@ -1,0 +1,82 @@
+// A page that opens the shared connection while it starts can open it as soon
+// as the browser reads the HTML, several round trips before its modules have
+// run. The Vite plugin adds openEarly() to the module that SvelteKit generates
+// for its server; client-connection.js takes the socket over.
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { createHash } from 'node:crypto';
+
+// The build knows the exports of the WebSocket handler only at its end, and then
+// puts the second text over the first. They have the same length, so positions in
+// a source map stay right.
+export const EARLY_OFF = 'early-connection-off';
+export const EARLY_ON = 'early-connection-on ';
+
+/**
+ * The inline script of such a page. It keeps what happens to the socket until
+ * the client takes it, and closes a socket that nobody has taken after ten
+ * seconds or when the page is left. The text is the same for every page of an
+ * app, so one hash in the Content Security Policy allows it.
+ * @param {string} path the WebSocket path
+ */
+export function earlyScript(path) {
+	// "<" cannot end the script element early.
+	const target = JSON.stringify(path).replaceAll('<', '\\u003c');
+	return `{let e=[],s=new WebSocket(location.origin.replace("http","ws")+${target}),c=()=>{window.__wsEarly&&(window.__wsEarly=s.close())};s.binaryType="arraybuffer";s.onopen=s.onmessage=s.onerror=s.onclose=v=>e.push(v);window.__wsEarly={s,e};setTimeout(c,1e4);addEventListener("pagehide",c)}`;
+}
+
+/**
+ * Allow the script where SvelteKit would allow its own.
+ * @param {Record<string, any> | undefined} directives
+ * @param {string} source
+ */
+function allow(directives, source) {
+	if (!directives) return;
+	/** @param {string[] | undefined} list */
+	const restricted = (list) => !!list && (!list.includes('unsafe-inline') || list.includes('strict-dynamic'));
+	const scripts = directives['script-src'] || directives['default-src'];
+	if (restricted(scripts)) directives['script-src'] = [...scripts, source];
+	const elements = directives['script-src-elem'];
+	if (restricted(elements)) directives['script-src-elem'] = [...elements, source];
+}
+
+/**
+ * Put the script into every page that asks for the connection while the server
+ * renders it. Only the render knows that: a page can import the client and use
+ * it after a click, or only for some visitors.
+ * @param {any} options what SvelteKit generated
+ * @param {() => any} getHooks
+ * @param {{ early: string, path: string }} settings
+ * @returns {() => any} the hooks, with a store around each request
+ */
+export function openEarly(options, getHooks, { early, path }) {
+	// Not compared with EARLY_ON: that would put the text into the same file.
+	if (!early.endsWith('on ')) return getHooks;
+	const script = earlyScript(path);
+	const source = 'sha256-' + createHash('sha256').update(script).digest('base64');
+	allow(options.csp?.directives, source);
+	allow(options.csp?.reportOnly, source);
+
+	/** @type {AsyncLocalStorage<{ opens?: boolean }>} */
+	const requests = new AsyncLocalStorage();
+	// The client calls this on the server with the options of connect(). The
+	// first call decides, as it does in the browser. Another server, a request
+	// before the upgrade and another path are not ours to guess.
+	/** @type {any} */ (globalThis)[Symbol.for('svelte-adapter-uws.early')] = (/** @type {any} */ connect) => {
+		const request = requests.getStore();
+		if (request) request.opens ??= !(connect?.url || connect?.resolveUrl || connect?.auth) && (connect?.path ?? '/ws') === path;
+	};
+
+	const { app } = options.templates;
+	options.templates.app = (/** @type {any} */ page) => app(
+		// A page with csr = false has no script of SvelteKit and never starts a client.
+		requests.getStore()?.opens && page.body.includes('__sveltekit_')
+			? { ...page, head: `<script>${script}</script>${page.head}` }
+			: page
+	);
+
+	return async () => {
+		const hooks = await getHooks();
+		const handle = hooks.handle ?? ((/** @type {any} */ { event, resolve }) => resolve(event));
+		return { ...hooks, handle: (/** @type {any} */ input) => requests.run({}, handle, input) };
+	};
+}

@@ -98,7 +98,8 @@ it.each([
 	['authPathRequireOrigin', /auth preflight endpoint requires an allowed Origin/],
 	['compressCredentialedResponses', /responses to requests carrying Cookie or Authorization headers/],
 	['unsafeSameOriginWithoutHostPin', /same-origin mode may start without/],
-	['adminAuthAcknowledged', /admin\(\) handler authenticates its own requests/]
+	['adminAuthAcknowledged', /admin\(\) handler authenticates its own requests/],
+	['earlyConnection', /open its WebSocket while the browser reads the HTML/]
 ])('describes the role of the %s boolean flag without echoing its value', (option, behavior) => {
 	let error;
 	try { uws({ [option]: 'enabled' }); } catch (caught) { error = caught; }

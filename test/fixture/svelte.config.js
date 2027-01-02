@@ -29,6 +29,7 @@ export default {
 		outDir: browserOut ? `${dirname(browserOut)}/kit-${name}` : fixtureKitOutDir(name),
 		paths: { base: variant.base ?? '' },
 		alias: variant.kitAlias,
+		...(variant.csp ? { csp: variant.csp } : {}),
 		...(variant.vitePlugin === false ? { files: { hooks: { server: 'src/hooks.prerender' } } } : {}),
 		adapter: adapter({
 			out: browserOut || variant.out,

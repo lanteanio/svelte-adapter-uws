@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `svelte-adapter-uws/client/core` let a framework load only the parts of the
   connection that a page uses. A page whose topics the server subscribes loads
   no code for subscribe frames and for binary topic frames.
+- A page that uses the connection as it starts opens the WebSocket while the
+  browser reads the HTML, several round trips earlier than before. This needs
+  no code; `websocket.earlyConnection: false` switches it off. The `upgrade`
+  and `open` hooks of such a page run before it is interactive.
+  See [the client guide](./docs/client.md#the-connection-opens-while-the-page-loads).
 
 ### Changed
 

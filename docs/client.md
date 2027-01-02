@@ -569,6 +569,27 @@ A bundler keeps only the parts of the client that the application names. Sizes a
 
 The pages of one application share the code of the connection. When one page uses `connect()`, a page that only shows `status` loads about 4 KB more than in the table, but no topic code.
 
+## The connection opens while the page loads
+
+A page that uses the connection as soon as it starts does not wait for its modules to open it. In a production build with the `uws()` Vite plugin, a short inline script at the top of `%sveltekit.head%` opens the WebSocket while the browser reads the HTML. The client takes that socket over, with everything that has happened on it. This needs no code.
+
+The server decides while it renders the page. `on()`, `connect()`, `ready()` or a store built on them, used while a component is created, opens the connection in the browser, so the HTML does it already. These pages open nothing early, and connect as soon as their code asks for it:
+
+- a page that only imports the client, or uses it in `onMount()`, an effect or an event handler. Call `connect()` in the component script when every visitor of the page needs the connection.
+- a page with `ssr = false` or `csr = false`
+- a page that calls `connect()` with `url`, `resolveUrl`, `auth` or a `path` other than `websocket.path`
+- every page when the WebSocket handler exports `authenticate`, because such clients ask it before they connect, or when `upgradeAdmission.firstMessageTimeoutMs` is set, because the socket says nothing until the client has loaded
+
+For your server it is the same connection: one upgrade with the same cookies, origin check and limits. The `upgrade` and `open` hooks run earlier, before the page is interactive, and see the cookies that the browser had when the HTML arrived. A cookie that the page's own code sets comes too late for them. A refused socket counts as the client's first attempt, with the usual wait before the next one. If the client never starts, the socket closes after ten seconds or when the page is left.
+
+Connection options that only the browser knows, such as a `url` in `src/hooks.client.js`, still win: the client closes the early socket and opens its own. That is one needless upgrade for each page, so switch the early one off:
+
+```js
+adapter({ websocket: { earlyConnection: false } })
+```
+
+With SvelteKit's [`csp` option](https://svelte.dev/docs/kit/configuration#csp) the hash of the script is added to `script-src` by itself, also for prerendered pages. A policy that comes from elsewhere, such as a proxy or a header you set, has to allow the script like SvelteKit's own inline script. Where it does not, the browser reports a violation and the client connects as it would without the script.
+
 ## RPC-only clients
 
 `connectCore(options)` opens the same shared socket as `connect()`. Use
