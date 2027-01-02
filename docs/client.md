@@ -590,7 +590,7 @@ Connection options that only the browser knows, such as a `url` in `src/hooks.cl
 adapter({ websocket: { earlyConnection: false } })
 ```
 
-With SvelteKit's [`csp` option](https://svelte.dev/docs/kit/configuration#csp) the hash of the script is added to `script-src` by itself, also for prerendered pages. A policy that comes from elsewhere, such as a proxy or a header you set, has to allow the script like SvelteKit's own inline script. Where it does not, the browser reports a violation and the client connects as it would without the script.
+With SvelteKit's [`csp` option](https://svelte.dev/docs/kit/@sveltejs-kit-vite#csp) the hash of the script is added to `script-src` by itself, also for prerendered pages. A policy that comes from elsewhere, such as a proxy or a header you set, has to allow the script like SvelteKit's own inline script. Where it does not, the browser reports a violation and the client connects as it would without the script.
 
 ## RPC-only clients
 
