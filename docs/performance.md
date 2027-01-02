@@ -89,6 +89,7 @@ and use the deterministic I/O budgets above for merge-blocking operation counts.
 The adapter applies several allocation and caching strategies to stay off the GC's radar on the hot path:
 
 - **Request state pooling** - SSR requests need a `{ aborted: false }` state object. Instead of allocating one per request, the adapter maintains a pool of up to 256 reusable state objects, reducing that allocation source under sustained load.
+- **Publishes of a busy turn** - uWebSockets.js writes up to 32 messages for a reader together. In a hook every further one would cost a system call for each reader. The adapter [sends them together](./platform.md#many-messages-in-one-turn) at the end of the turn, in one frame for all readers of the same topics where the client can read it. `bench/hook-publish/run.mjs` measures it.
 - **Envelope prefix cache** - `platform.publish()` and `platform.send()` reuse JSON prefixes for up to 8,192 topic and event pairs per worker. At capacity the cache tracks one candidate for up to 128 further misses. A repeat admits that pair and replaces a pair from the oldest event. Other pairs can repeat while the slot is occupied and still stay uncached. Periodic admissions let longer rotations enter and reset the candidate slot. Every 60 seconds the worker releases half the entries if the cache is full. A pair whose topic and event together exceed 512 characters is built on every call and never held, so long names chosen by a client cannot fill the cache.
 
 ## Streamed response bodies

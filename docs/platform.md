@@ -107,6 +107,20 @@ export const actions = {
 };
 ```
 
+### Many messages in one turn
+
+One turn of the event loop can publish more for a reader than uWebSockets.js
+writes together: 32 messages or 16 KiB. The adapter then holds the rest until
+the turn is over and sends it at once. A client that announces `batch`, like the
+bundled one, gets it in `batch` frames and hands out each event as usual. Any
+other client gets a frame for each message.
+
+The order stays as it is, also among `publish`, `send`, subscriptions and
+`ws.end()`: whatever you do with a connection, it first gets what is held for
+it. A shutdown, `ws.end()` and `ws.close()` lose nothing of it. It is lost when
+the code calls `process.exit()` in the same turn, and for a client that has
+closed the connection itself.
+
 ## `platform.send(ws, topic, event, data, options?)`
 
 Send a message to a single WebSocket connection. Wraps in the same `{ topic, event, data }` envelope as `publish()`. `options.seq` stamps an explicit sequence number on the envelope - the gap-fill channel a resume hook replays history through, so each replayed frame carries the seq the client keys its watermark off instead of an unmarked body.

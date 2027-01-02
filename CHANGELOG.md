@@ -5,6 +5,17 @@ All notable changes to `svelte-adapter-uws` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- Many messages published in one turn of the event loop reach their readers much
+  faster. From the 33rd on, each one used to cost a system call for every reader
+  when a hook published them. They now go out together at the end of the turn. A
+  client that announces `batch` gets them in `batch` frames, also when they were
+  published one by one; the client of this package has always read those. See
+  [many messages in one turn](./docs/platform.md#many-messages-in-one-turn).
+
 ## [0.6.0] - 2026-12-31
 
 This release line adds SvelteKit 3 support and keeps SvelteKit 2 support.

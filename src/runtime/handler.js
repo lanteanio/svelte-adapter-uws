@@ -51,7 +51,7 @@ import { cacheDir, clientDir, prerenderedDir, _t_static, serveStatic, DECODE_CAC
 import { registerAdmissionMetrics, createMetricRegistry, isBuiltInMetricsRegistry, withAdapterMetricsRegistration, replayBuiltInAdapterMetrics } from './utils/metrics.js';
 import { bumpInUserData, bumpOut, maybeWarnTopicRegistry, BATCH_FRAME_WARN_BYTES, warnLargeBatchFrame, grantSizeFor, resolvePressureThresholds, setOsPressureSources, startPressureSampling, stopPressureSampling } from './handler/pressure-metrics.js';
 import { hasRef, runUserSubscribeGate, hasUserSubscribeHook, sendSubscribed, sendSubscribedBatch, sendSubscribeDenied, flushCoalescedFor } from './handler/subscribe-hooks.js';
-import { captureTransportSend, deliveryAuthorization, skippedEvents } from './handler/delivery-authorization.js';
+import { captureTransportSend, deliveryAuthorization, skippedEvents, turnPublishes } from './handler/delivery-authorization.js';
 import { runUnsubscribeHook } from './utils/unsubscribe-hook.js';
 import { knownWsExports, createOpenContext, getMountedMessageHook, runOpenHook, runDrainHook, runCloseHook } from './utils/hook-boundary.js';
 import { subscribeRecorded, guardSocketTopics, receivedTopics } from './utils/subscription-topics.js';
@@ -2771,7 +2771,7 @@ if (WS_ENABLED) {
 			let userData;
 			let openContext;
 			try {
-				guardSocketReceiver(ws);
+				guardSocketReceiver(ws, turnPublishes);
 				captureTransportSend(ws);
 				guardCloseFrames(ws, closeGuardConfig);
 				guardSocketTopics(ws);
@@ -4072,7 +4072,7 @@ if (WS_ENABLED) {
 		dropped: (ws, message) => {
 			// uWS owns `message` and guarantees it only for this callback. Retain
 			// the exact event and byte count, never the transient ArrayBuffer.
-			recordBackpressureDrop(counters, message);
+			recordBackpressureDrop(counters, turnPublishes.dropped(message));
 			skippedEvents.lost(ws, openUserData(ws));
 		},
 

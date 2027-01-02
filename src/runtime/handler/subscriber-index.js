@@ -153,6 +153,16 @@ export function createSubscriberIndex(connections) {
 			return Array.isArray(room) ? room : room.read();
 		},
 
+		/**
+		 * What the index holds of a topic, for a look at its members later: undefined
+		 * without any, null when it does not know every connection.
+		 * @param {string} topic
+		 */
+		room(topic) { return attached !== connections.size ? null : rooms.get(topic); },
+
+		/** The members of a room, the same list for as long as they are the same. @param {Room | any[]} room @returns {any[]} */
+		read(room) { return Array.isArray(room) ? room : room.read(); },
+
 		any(topics) {
 			if (attached !== connections.size) return connections;
 			const result = new Set();

@@ -13,7 +13,7 @@ import { sendWireRetirement } from '../utils/wire-retirement.js';
 import { isWarmupRequest } from './warmup-registry.js';
 import { parentPort, workerData } from 'node:worker_threads';
 import { isUint8Array } from 'node:util/types';
-import { skippedEvents } from './delivery-authorization.js';
+import { skippedEvents, turnPublishes } from './delivery-authorization.js';
 import { GAP_EVENT, isGapNotice, mistakesGapNotice } from '../utils/gap-notice.js';
 import { RELAY_RESYNC_CAP } from '../utils/skipped-events.js';
 import { deliveryAuthorization, canCorkPreparedBatch, sendBorrowedFrame } from './delivery-authorization.js';
@@ -226,6 +226,9 @@ const reportUnsentJsonFallback = createRelayCodecReporter({
 	}
 });
 
+/** The transport, for publishes that may wait for the end of a busy turn. */
+const publisher = turnPublishes.over(app);
+
 /**
  * platform.processId, read once: the primary's value on a worker, minted here
  * single-process.
@@ -312,7 +315,7 @@ export function publishJsonFanout(topic, envelope, compress, cache = null) {
 		? topicSubscribers.members(topic)
 		: wsConnections;
 	return deliveryAuthorization.publish(
-		app, targets, topic, envelope, false, compress, topic, cache
+		publisher, targets, topic, envelope, false, compress, topic, cache
 	);
 }
 
@@ -1378,7 +1381,7 @@ export const platform = {
 					const binTargets = deliveryAuthorization.armed
 						? topicSubscribers.members(topic)
 						: wsConnections;
-					binaryResult = deliveryAuthorization.publish(app, binTargets, bin, binFrame, true, compress, topic, null);
+					binaryResult = deliveryAuthorization.publish(publisher, binTargets, bin, binFrame, true, compress, topic, null);
 					accepted = binaryResult;
 					counters.publishOutcomeHook?.(binaryResult);
 				}
@@ -1389,7 +1392,7 @@ export const platform = {
 					? topicSubscribers.members(topic)
 					: wsConnections;
 				const jsonResult = hasJsonCohort && envelope !== null
-					&& deliveryAuthorization.publish(app, jsonTargets, json, envelope, false, compress, topic, jsonCache);
+					&& deliveryAuthorization.publish(publisher, jsonTargets, json, envelope, false, compress, topic, jsonCache);
 				if (jsonResult) accepted = true;
 				counters.publishOutcomeHook?.(jsonResult);
 

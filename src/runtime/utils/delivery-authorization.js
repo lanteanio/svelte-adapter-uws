@@ -1033,7 +1033,7 @@ export function createDeliveryAuthorization(surface = {}) {
 		 */
 		publish(app, connections, topic, payload, binary = false, compress = false, logicalTopic = topic, cache = null) {
 			checkSize(payload, logicalTopic);
-			if (authorize === null) return app.publish(topic, payload, binary, compressFrame(compress, payload, binary));
+			if (authorize === null) return app.publish(topic, payload, binary, compressFrame(compress, payload, binary), logicalTopic);
 			if (app.numSubscribers(topic) === 0) return false;
 			if (inPolicy > 0) {
 				defer(() => {

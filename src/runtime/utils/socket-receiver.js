@@ -7,6 +7,9 @@ import { corkSocket } from './close-frame.js';
  */
 class OpenSocket extends /** @type {any} */ (function (/** @type {any} */ ws) { return ws; }) {
 	#userData;
+	/** How much was published to it in turn `#turn` of the event loop, see turn-publishes.js. */
+	#load = 0;
+	#turn = 0;
 	/** @param {any} ws */
 	constructor(ws) { super(ws); this.#userData = ws.getUserData(); }
 	/** @param {unknown} value */
@@ -15,7 +18,34 @@ class OpenSocket extends /** @type {any} */ (function (/** @type {any} */ ws) { 
 	static userData(ws) { return ws.#userData; }
 	/** @param {any} ws */
 	static close(ws) { ws.#userData = null; }
+
+	/**
+	 * Add to the load of each of these sockets. False when it is more than `most` for
+	 * one of them: the message then waits, and `hold` sets all of them.
+	 * @param {any[]} sockets @param {number} turn @param {number} load @param {number} most
+	 */
+	static add(sockets, turn, load, most) {
+		for (let i = 0; i < sockets.length; i++) {
+			const ws = sockets[i], sum = ws.#turn === turn ? ws.#load + load : load;
+			if (sum > most) return false;
+			ws.#turn = turn;
+			ws.#load = sum;
+		}
+		return true;
+	}
+	/** @param {any[]} sockets @param {number} turn */
+	static hold(sockets, turn) {
+		for (let i = 0; i < sockets.length; i++) { sockets[i].#turn = turn; sockets[i].#load = HELD; }
+	}
+	/** @param {any} ws @param {number} turn */
+	static held(ws, turn) { return ws.#turn === turn && ws.#load >= HELD; }
 }
+
+/** The load of a socket for which messages wait. */
+const HELD = 2 ** 29;
+
+/** The same for turn-publishes.js, for sockets that are open or were. */
+export const turnLoad = { add: OpenSocket.add, hold: OpenSocket.hold, held: OpenSocket.held };
 
 /** The user data of an opened socket, read without the native call. @param {any} ws */
 export function openUserData(ws) {
@@ -31,6 +61,12 @@ export function markSocketClosed(ws) {
 export function isSocketClosed(ws) {
 	return OpenSocket.is(ws) && OpenSocket.userData(ws) === null;
 }
+
+/** What a client can tell from the publishes before it, so a socket first gets those that wait. */
+const ORDERED = new Set([
+	'send', 'end', 'close', 'subscribe', 'unsubscribe', 'publish', 'getBufferedAmount', 'ping',
+	'sendFirstFragment', 'sendFragment', 'sendLastFragment'
+]);
 
 /** The checked methods for each native prototype. @type {WeakMap<object, object>} */
 const checkedMethods = new WeakMap();
@@ -70,10 +106,12 @@ export function topicsAfterClose(name) {
  * instead of throwing as the others do.
  *
  * @param {any} ws
+ * @param {ReturnType<typeof import('./turn-publishes.js').createTurnPublishes>} [turn] the publishes of this server that wait for the end of the turn
  */
-export function guardSocketReceiver(ws) {
+export function guardSocketReceiver(ws, turn) {
 	const prototype = Object.getPrototypeOf(ws);
-	let checked = checkedMethods.get(prototype);
+	const methods = turn?.methods ?? checkedMethods;
+	let checked = methods.get(prototype);
 	if (checked === undefined) {
 		checked = Object.create(prototype);
 		for (const name of Object.getOwnPropertyNames(prototype)) {
@@ -84,7 +122,14 @@ export function guardSocketReceiver(ws) {
 				if (name === 'close' && isSocketClosed(this)) return;
 				return native.apply(this, arguments);
 			};
+			if (turn && ORDERED.has(name)) checked[name] = function () {
+				if (!OpenSocket.is(this)) throw withoutSocket(name);
+				if (name === 'close' && isSocketClosed(this)) return;
+				if (turn.waiting !== 0) turn.before(this, name, arguments[0]);
+				return native.apply(this, arguments);
+			};
 		}
+		turn?.use(prototype);
 		for (const name of ['isSubscribed', 'getTopics']) {
 			const native = checked[name];
 			if (native) checked[name] = function () {
@@ -96,8 +141,8 @@ export function guardSocketReceiver(ws) {
 			if (!OpenSocket.is(this)) throw withoutSocket('cork');
 			return corkSocket(this, prototype.cork, callback);
 		};
-		if (prototype.unsubscribe) reportLeaves(checked, prototype.unsubscribe);
-		checkedMethods.set(prototype, checked);
+		if (prototype.unsubscribe) reportLeaves(checked, checked.unsubscribe);
+		methods.set(prototype, checked);
 	}
 	new OpenSocket(ws);
 	Object.setPrototypeOf(ws, checked);
