@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   requests in memory until the next full garbage collection.
 - The cursor, CRDT, groups, presence, smooth and throttle plugins load with less than
   half the work. They no longer load the code that admits upgrades.
+- Node no longer parses the `exports` of the package again for every file it loads.
 
 ## [0.6.0] - 2026-12-31
 

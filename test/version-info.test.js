@@ -48,12 +48,12 @@ describe('runtime version identity', () => {
 
 	it('distinguishes an absent sibling from a present but unreadable one', () => {
 		// Absence is only what the resolver calls absence. The second probe
-		// reaches this package itself through an unexported subpath - the
+		// reaches an installed package through an unexported subpath - the
 		// present-but-unreadable shape - which must not print as absence.
 		expect(resolvedPackageVersion('a-package-that-does-not-exist-anywhere', 'x')).toBe(null);
 		expect(resolvedPackageVersion(
-			'svelte-adapter-uws/definitely-not-exported',
-			'svelte-adapter-uws'
+			'vitest/definitely-not-exported',
+			'vitest'
 		)).toBe('unresolvable');
 		expect(formatVersionBanner({
 			adapter: '1.2.3',
