@@ -245,6 +245,27 @@ describe('a socket opened by the HTML', () => {
 		expect(sockets[0].sent).toContainEqual({ type: 'reply', ref: 7, data: 'me' });
 	});
 
+	it('drops what waits for a topic of the server when a framework starts to listen, and for no other', async () => {
+		const { withManagedTopics } = await import('../src/client-managed-topics.js');
+		await handshake();
+		const connection = withManagedTopics(client.connect());
+		await settle();
+		sockets[0].event('rows', 1);
+		sockets[0].event('news', 'from open');
+		sockets[0].hear({ type: 'batch', events: [{ topic: 'rows', event: 'x', data: 2 }, { topic: 'news', event: 'x', data: 'next' }] });
+		await vi.advanceTimersByTimeAsync(40);
+		// The answer of the server holds the rows up to 2.
+		const rows = ['state to 2'];
+		connection.onManaged('rows').subscribe((event) => { if (event) rows.push(event.data); });
+		const news = show('news');
+		sockets[0].event('rows', 3);
+		expect(rows).toEqual(['state to 2', 3]);
+		await vi.advanceTimersByTimeAsync(100);
+		sockets[0].event('rows', 4);
+		expect(rows).toEqual(['state to 2', 3, 4]);
+		expect(news).toEqual(['from open', 'next']);
+	});
+
 	it('lets go of what it kept when the client is closed', async () => {
 		await handshake();
 		sockets[0].event('news', 'from open');
@@ -272,6 +293,21 @@ describe('a socket opened by the HTML', () => {
 		sockets[1].open();
 		await settle();
 		expect(status).toBe('open');
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(attempts()).toBe(2);
+	});
+
+	it.each([['before', true], ['after', false]])('connects as well when Firefox reports only the close, %s the client took it', async (_name, closed) => {
+		readHtml();
+		await vi.advanceTimersByTimeAsync(120);
+		if (closed) sockets[0].end(4401);
+		show('session');
+		await settle();
+		if (!closed) sockets[0].end(4401);
+		await settle();
+		expect(attempts()).toBe(2);
+		sockets[1].open();
+		sockets[1].end(4401);
 		await vi.advanceTimersByTimeAsync(60_000);
 		expect(attempts()).toBe(2);
 	});
