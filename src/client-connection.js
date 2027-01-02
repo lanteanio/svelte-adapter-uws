@@ -1453,27 +1453,35 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	// started. A client that dials hears nothing until the handshake is over, so
 	// a frame that nobody listens to yet waits here for as long as that took.
 	// Later frames of its topics line up behind it.
-	/** @type {{ topics: Set<any>, frames: Array<() => void> } | null} */
+	/** @type {{ topics: Set<any>, frames: Array<[any, () => void]> } | null} */
 	let held = null;
 	/** @param {any} topic */
 	function listensTo(topic) {
 		// The plane itself reads what it asked to have replayed.
 		return frames?.topicRefCounts.has(topic) || reservedTopics?.has(topic) || String(topic).startsWith('__replay:');
 	}
-	/** @param {any[]} topics @param {() => void} read */
-	function readOrHold(topics, read) {
-		const waiting = held;
-		if (!waiting || topics.every((topic) => !waiting.topics.has(topic) && listensTo(topic))) return read();
-		for (const topic of topics) waiting.topics.add(topic);
-		waiting.frames.push(read);
+	/** @param {any} topic @param {() => void} read */
+	function readOrHold(topic, read) {
+		if (!held || (!held.topics.has(topic) && listensTo(topic))) return read();
+		held.topics.add(topic);
+		held.frames.push([topic, read]);
+	}
+	/**
+	 * A topic that the server subscribed for a framework got its first listener.
+	 * The framework has a state that contains what came before. A client that
+	 * dials would not have had a listener for it.
+	 * @param {any} topic
+	 */
+	function dropHeld(topic) {
+		if (held?.topics.delete(topic)) held.frames = held.frames.filter((frame) => frame[0] !== topic);
 	}
 	/** @param {number} ms */
 	function holdFrames(ms) {
-		const { frames: waiting } = held = { topics: new Set(), frames: [] };
+		const waiting = held = { topics: new Set(), frames: [] };
 		setTimer(() => {
 			held = null;
 			if (intentionallyClosed) return;
-			for (const read of waiting) {
+			for (const [, read] of waiting.frames) {
 				try { read(); } catch { /* not a valid envelope */ }
 			}
 		}, Math.max(0, ms) || 0);
@@ -1490,8 +1498,14 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		// `events` array (section 3.3).
 		const batch = msg.type === 'batch' && Array.isArray(msg.events);
 		if (!batch && !(msg.topic && msg.event !== undefined)) return false;
-		if (held) readOrHold(batch ? msg.events.map((/** @type {any} */ item) => item?.topic ?? msg.topic) : [msg.topic], () => eventReader?.(msg, batch, receiver));
-		else eventReader?.(msg, batch, receiver);
+		if (!held) eventReader?.(msg, batch, receiver);
+		else if (!batch) readOrHold(msg.topic, () => eventReader?.(msg, false, receiver));
+		else {
+			// Each event waits or goes by its own topic.
+			for (const item of msg.events) {
+				if (item && typeof item === 'object') readData({ ...item, topic: item.topic ?? msg.topic, event: item.event === undefined ? msg.event : item.event });
+			}
+		}
 		return true;
 	}
 	const link = {
@@ -1518,6 +1532,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		opening: null,
 		/** @type {any} the handler of the server's requests */
 		answering: null,
+		dropHeld,
 		/** @type {null | ((sock: any) => void)} a socket is open and set up */
 		opened: null
 	};
@@ -1941,7 +1956,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 					else if (!link.clock?.onBinary(data)) {
 						recordFrameReceipt?.();
 						const topic = held && frames?.topicOf?.(data);
-						if (topic) readOrHold([topic], () => receiver?.binary?.(data));
+						if (topic) readOrHold(topic, () => receiver?.binary?.(data));
 						else receiver?.binary?.(data);
 					}
 					return;
@@ -1961,7 +1976,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 				}
 				receiver?.control(msg);
 				if (held && msg.type === 'request' && !link.answering) {
-					held.frames.push(() => { if (ws === sock) hear(msg); });
+					held.frames.push([null, () => { if (ws === sock) hear(msg); }]);
 					return;
 				}
 				hear(msg);

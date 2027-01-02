@@ -189,6 +189,7 @@ export function createManagedTopics(connection, link, plane) {
 		const count = topicRefCounts.get(topic) || 0;
 		topicRefCounts.set(topic, count + 1);
 		if (count > 0) return; // Already subscribed at WS level
+		if (managedTopics.has(topic)) link.dropHeld(topic);
 		frames.retainActive?.(topic);
 		// __-prefixed topics are framework broadcast taps, not wire subscriptions:
 		// the plugin or extension that owns the topic manages server-side subscriber
