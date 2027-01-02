@@ -100,21 +100,25 @@ function installApplicationEndShadow(ws) {
 }
 
 function openWithEarlySetupFailure(ws, open) {
-	const original = Object.defineProperty;
+	// The first thing that is asked about the user data before its slots are declared.
+	const original = Object.getOwnPropertySymbols;
+	let forced = false;
 
-	Object.defineProperty = function (target, key, descriptor) {
-		if (target === ws.getUserData() && key === WS_SUBSCRIPTIONS) {
-			Object.defineProperty = original;
+	Object.getOwnPropertySymbols = function (target) {
+		if (target === ws.getUserData()) {
+			Object.getOwnPropertySymbols = original;
+			forced = true;
 			throw new Error('forced early setup failure');
 		}
-		return original(target, key, descriptor);
+		return original(target);
 	};
 
 	try {
 		open();
 	} finally {
-		Object.defineProperty = original;
+		Object.getOwnPropertySymbols = original;
 	}
+	expect(forced).toBe(true);
 }
 
 function createProtoUpgradeProbe() {
