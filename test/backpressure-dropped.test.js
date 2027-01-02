@@ -47,6 +47,13 @@ describe('exact native backpressure drop telemetry', () => {
 		});
 	});
 
+	it('counts a frame that carried several events as that many', () => {
+		const window = { droppedFramesWindow: 0, droppedBytesWindow: 0 };
+		recordBackpressureDrop(window, { byteLength: 300, events: 12 });
+		recordBackpressureDrop(window, { byteLength: 7 });
+		expect(takeBackpressureDropWindow(window)).toEqual({ droppedFrames: 13, droppedBytes: 307 });
+	});
+
 	it('wires the uWS behavior callback directly to the exact counter', () => {
 		const source = readFileSync(new URL('../src/runtime/handler.js', import.meta.url), 'utf8');
 		const ast = acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'module' });
@@ -90,13 +97,20 @@ describe('exact native backpressure drop telemetry', () => {
 			call.callee.type === 'Identifier' &&
 			call.callee.name === 'recordBackpressureDrop' &&
 			call.arguments[0]?.type === 'Identifier' && call.arguments[0].name === 'counters' &&
-			call.arguments[1]?.type === 'Identifier' && call.arguments[1].name === 'message'
+			source.slice(call.arguments[1]?.start, call.arguments[1]?.end) === 'turnPublishes.dropped(message)'
 		)).toBe(true);
 
 		// uWebSockets.js calls this in the middle of a publish. Any call on a
 		// socket or the app from here can lose or repeat what others get, so the
 		// callback has these statements and no others.
-		expect(statements(source, body)).toEqual(['recordBackpressureDrop(counters, message);', 'skippedEvents.lost(ws, openUserData(ws));']);
+		expect(statements(source, body)).toEqual(['recordBackpressureDrop(counters, turnPublishes.dropped(message));', 'skippedEvents.lost(ws, openUserData(ws));']);
+		const turns = readFileSync(new URL('../src/runtime/utils/turn-publishes.js', import.meta.url), 'utf8');
+		const counted = [];
+		walk(acorn.parse(turns, { ecmaVersion: 'latest', sourceType: 'module' }), (node) => {
+			if (propertyName(node) !== 'dropped' || node.value.type !== 'FunctionExpression') return;
+			walk(node.value, (part) => { if (part.type === 'CallExpression') counted.push(turns.slice(part.callee.start, part.callee.end)); });
+		});
+		expect([...new Set(counted)].sort()).toEqual(['Buffer.byteLength', 'sending.events.reduce']);
 		const testing = readFileSync(new URL('../src/testing.js', import.meta.url), 'utf8');
 		const mirrored = [];
 		walk(acorn.parse(testing, { ecmaVersion: 'latest', sourceType: 'module' }), (node) => {

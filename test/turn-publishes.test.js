@@ -119,16 +119,19 @@ describe('publishes that wait for the end of the turn', () => {
 	});
 
 	it('give a reader that gets too much at once the time of single writes, and no more', () => {
-		const { readers: [ws], publish, texts } = setup();
+		let time = 0;
+		setRuntimeEnv({ clock: { monotonic: () => time } });
+		vi.spyOn(Atomics, 'wait').mockImplementation((_array, _index, _value, ms) => { time += /** @type {number} */ (ms); return 'timed-out'; });
+		const { readers: [ws, other], publish, texts, left } = setup({ reads: [HOIST, HOIST] });
 		for (const n of range(10_000)) publish(n, 1000);
-		ws.unsent = 600 * KB;
-		const wait = vi.spyOn(Atomics, 'wait').mockReturnValue('timed-out');
+		// It takes nothing at all.
+		Object.defineProperty(ws, 'unsent', { get: () => 600 * KB + texts().reduce((sum, text) => sum + text.length, 0) });
 		ws.send('after');
-		expect(numbers(texts())).toEqual(range(10_000));
-		const waited = wait.mock.calls.reduce((sum, [, , , ms]) => sum + /** @type {number} */ (ms), 0);
-		// 8 microseconds for each message: a publish and a write.
-		expect(waited).toBeGreaterThan(70);
-		expect(waited).toBeLessThanOrEqual(80);
+		expect(texts().at(-1)).toBe('after');
+		for (const one of [ws, other]) expect(numbers(left.filter(([to]) => to === 'room' || to === one || one.isPrototypeOf(to)).map(([, text]) => text))).toEqual(range(10_000));
+		// 12 microseconds for each message: a publish and two writes.
+		expect(time).toBeGreaterThan(105);
+		expect(time).toBeLessThanOrEqual(120);
 	});
 
 	it('have no such bound when there is none', async () => {

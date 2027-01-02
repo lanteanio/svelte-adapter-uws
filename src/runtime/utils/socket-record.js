@@ -24,7 +24,7 @@ class SocketRecord {
 }
 
 /** The load of a socket for which messages wait. */
-const HELD = 2 ** 29;
+const HELD = 0x2000_0000;
 
 // One private field for all of it. A few more fields on the socket itself and V8
 // turns it into a dictionary, which makes every later read of a slot slower. And
@@ -61,7 +61,7 @@ class Recorded extends Stamp {
 }
 
 /** The same for turn-publishes.js, for sockets that are open or were. */
-export const turnLoad = { add: Recorded.add, hold: Recorded.hold, held: Recorded.held };
+export const turnLoad = /* @__PURE__ */ (() => ({ add: Recorded.add, hold: Recorded.hold, held: Recorded.held }))();
 
 /**
  * The record of a socket, or undefined when it has none. A Proxy or a copy of a socket
