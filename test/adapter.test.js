@@ -963,7 +963,7 @@ describe('websocket option serialization (WS_OPTIONS)', () => {
 		// bug survived. Anything not in wsOpts must be named here on purpose.
 		const { serializeWsOptions, KNOWN_WEBSOCKET_OPTION_KEYS } = await import('../src/index.js');
 		const BUILD_TIME_ONLY_KEYS = new Set([
-			'handler', 'path', 'authPath', 'metrics', 'primaryInit', 'workers'
+			'handler', 'path', 'authPath', 'metrics', 'primaryInit', 'workers', 'earlyConnection'
 		]);
 		const serialized = new Set(Object.keys(serializeWsOptions({}, '/__realtime')));
 		for (const key of KNOWN_WEBSOCKET_OPTION_KEYS) {

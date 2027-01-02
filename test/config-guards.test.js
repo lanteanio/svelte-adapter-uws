@@ -108,6 +108,16 @@ it.each([
 	expect(error.message).not.toMatch(/restricts access|WS_AUTHZ|enabled/);
 });
 
+it.each([
+	['no WebSocket', undefined, false],
+	['the default', true, true],
+	['earlyConnection: false', { earlyConnection: false }, false],
+	['a limit for silent sockets', { upgradeAdmission: { firstMessageTimeoutMs: 5000 } }, false],
+	['that limit switched off', { upgradeAdmission: { firstMessageTimeoutMs: 0 } }, true]
+])('tells the Vite plugin whether pages may open the connection early: %s', (_name, websocket, expected) => {
+	expect(adapter({ websocket }).websocketEarlyConnection).toBe(expected);
+});
+
 describe('a restrictive flag refuses a misshaped value rather than reading it as off', () => {
 	// `authorizeWireSubscribe` accepts true, false, or 'strict'; any other
 	// value would silently read as off and leave the gate disarmed, while the

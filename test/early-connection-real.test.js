@@ -69,7 +69,8 @@ const EARLY = /<script>(try\{let e=\[\][^<]*)<\/script>/;
 		let connection;
 		try {
 			// A window is the global object of a browser; here it has to be told.
-			new Function('location', 'addEventListener', html.match(EARLY)[1])(win.location, win.addEventListener.bind(win));
+			// Its timer would outlive the test.
+			new Function('window', 'location', 'setTimeout', 'addEventListener', html.match(EARLY)[1])(win, win.location, () => {}, win.addEventListener.bind(win));
 			globalThis.__wsEarly = win.__wsEarly;
 			await expect.poll(async () => (await sockets()).upgrades).toBe(before.upgrades + 1);
 			const client = await import('../src/client.js');
