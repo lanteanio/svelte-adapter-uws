@@ -1638,21 +1638,23 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	 * @param {number} generation
 	 */
 	function takeEarlySocket(generation) {
-		const early = /** @type {any} */ (globalThis).__wsEarly;
+		const scope = /** @type {any} */ (globalThis);
+		const early = scope.__wsEarly;
 		if (!early) return false;
-		/** @type {any} */ (globalThis).__wsEarly = null;
-		const { s: sock } = early;
-		if (openTransport || authPreflight || urlResolver || sock.url !== getUrl()) {
-			sock.close();
+		scope.__wsEarly = null;
+		const { url } = early.s;
+		const token = { abort() { early.s.close(); } };
+		if (openTransport || authPreflight || urlResolver || url !== getUrl()) {
+			token.abort();
 			return false;
 		}
+		resolveInFlight = resolveAbort = token;
 		// What has already arrived is delivered in a task of its own, as it would
 		// be for a new socket: after everything that subscribes in this one.
-		const token = resolveInFlight = resolveAbort = { abort: () => sock.close() };
 		setTimer(() => {
 			if (resolveInFlight !== token) return;
 			resolveInFlight = resolveAbort = null;
-			dial(sock.url, generation, early);
+			dial(url, generation, early);
 		}, 0);
 		return true;
 	}

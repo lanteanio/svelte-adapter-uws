@@ -559,11 +559,11 @@ A bundler keeps only the parts of the client that the application names. Sizes a
 
 | Import | Size |
 |---|---:|
-| `status` | 5.9 KB |
-| `connectCore` | 8.6 KB |
-| `on` | 11.3 KB |
-| `connect` | 13.8 KB |
-| everything | 16.9 KB |
+| `status` | 6.0 KB |
+| `connectCore` | 8.7 KB |
+| `on` | 11.5 KB |
+| `connect` | 14.0 KB |
+| everything | 17.1 KB |
 
 `connect()` returns a connection that can do everything, so it brings sending, server requests and the authentication and URL options with it. A page that only reads topics needs `on()` and the stores built on it, which open the connection by themselves.
 
