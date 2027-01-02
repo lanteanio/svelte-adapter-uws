@@ -350,9 +350,12 @@ const report = checkSimGoldens(
   corpus,
   await runSimSwarm({ seeds: ["1", "2", "3"] }),
 );
-report.ok; // false if any weighted seed's fingerprint drifted
-report.drifts; // [{ seed, weight, kind: 'changed'|'missing', golden, actual }], weight-desc
+report.ok; // false if any weighted seed's fingerprint drifted or a new seed failed
+report.drifts; // [{ seed, weight, kind: 'changed'|'missing'|'unreproduced', golden, actual }], weight-desc
+report.newFailures; // failed seeds that are not in the corpus
 ```
+
+With a `checkRatio`, a seed whose replay gave another outcome is a drift of the kind `unreproduced`, or a new failure. An empty corpus is never `ok`, and neither is a swarm that ran no seed.
 
 A per-seed `weight` sets how much its drift counts against `maxDriftWeight`; `weight: 0` is a watch-list seed (drift is reported but never gates). Run these commands from a checkout of the adapter repository. The published package omits both the runner and the committed corpus in `test/dst-goldens/`.
 
