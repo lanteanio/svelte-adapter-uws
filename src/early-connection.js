@@ -32,7 +32,11 @@ export function earlyScript(path) {
 function allow(directives, source) {
 	if (!directives) return;
 	/** @param {string[] | undefined} list */
-	const restricted = (list) => !!list && (!list.includes('unsafe-inline') || list.includes('strict-dynamic'));
+	const restricted = (list) => {
+		if (!list) return false;
+		if (!Array.isArray(list)) throw new TypeError('not a list of sources');
+		return !list.includes('unsafe-inline') || list.includes('strict-dynamic');
+	};
 	const scripts = directives['script-src'] || directives['default-src'];
 	if (restricted(scripts)) directives['script-src'] = [...scripts, source];
 	const elements = directives['script-src-elem'];
@@ -42,7 +46,9 @@ function allow(directives, source) {
 /**
  * Put the script into every page that asks for the connection while the server
  * renders it. Only the render knows that: a page can import the client and use
- * it after a click, or only for some visitors.
+ * it after a click, or only for some visitors. Where SvelteKit generated
+ * something else than expected here, pages go out as they are and the client
+ * opens the connection.
  * @param {any} options what SvelteKit generated
  * @param {() => any} getHooks
  * @param {{ early: string, path: string }} settings
@@ -51,13 +57,28 @@ function allow(directives, source) {
 export function openEarly(options, getHooks, { early, path }) {
 	// Not compared with EARLY_ON: that would put the text into the same file.
 	if (!early.endsWith('on ')) return getHooks;
-	const script = earlyScript(path);
-	const source = 'sha256-' + createHash('sha256').update(script).digest('base64');
-	allow(options.csp?.directives, source);
-	allow(options.csp?.reportOnly, source);
+	const app = options?.templates?.app;
+	if (typeof app !== 'function') return getHooks;
 
 	/** @type {AsyncLocalStorage<{ opens?: boolean }>} */
 	const requests = new AsyncLocalStorage();
+	const script = earlyScript(path);
+	try {
+		const source = 'sha256-' + createHash('sha256').update(script).digest('base64');
+		allow(options.csp?.directives, source);
+		allow(options.csp?.reportOnly, source);
+		// Last, so a page never has a script that its policy forbids.
+		options.templates.app = (/** @type {any} */ page) => app(
+			// A page with csr = false has no script of SvelteKit and never starts a client.
+			requests.getStore()?.opens && typeof page?.head === 'string' && String(page.body).includes('__sveltekit_')
+				? { ...page, head: `<script>${script}</script>${page.head}` }
+				: page
+		);
+	} catch {
+		// Frozen, or a policy in another form.
+		return getHooks;
+	}
+
 	// The client calls this on the server with the options of connect(). The
 	// first call decides, as it does in the browser. Another server, a request
 	// before the upgrade and another path are not ours to guess.
@@ -66,17 +87,10 @@ export function openEarly(options, getHooks, { early, path }) {
 		if (request) request.opens ??= !(connect?.url || connect?.resolveUrl || connect?.auth) && (connect?.path ?? '/ws') === path;
 	};
 
-	const { app } = options.templates;
-	options.templates.app = (/** @type {any} */ page) => app(
-		// A page with csr = false has no script of SvelteKit and never starts a client.
-		requests.getStore()?.opens && page.body.includes('__sveltekit_')
-			? { ...page, head: `<script>${script}</script>${page.head}` }
-			: page
-	);
-
 	return async () => {
 		const hooks = await getHooks();
-		const handle = hooks.handle ?? ((/** @type {any} */ { event, resolve }) => resolve(event));
+		const handle = hooks?.handle ?? ((/** @type {any} */ { event, resolve }) => resolve(event));
+		if (typeof handle !== 'function') return hooks;
 		return { ...hooks, handle: (/** @type {any} */ input) => requests.run({}, handle, input) };
 	};
 }

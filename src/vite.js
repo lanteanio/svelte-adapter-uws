@@ -5000,7 +5000,7 @@ export default function uws(options = {}) {
 			return {
 				code: `${code}
 import { openEarly as __open_early } from ${JSON.stringify(helper)};
-get_hooks = __open_early(options, get_hooks, JSON.parse(${JSON.stringify(JSON.stringify({ early: EARLY_OFF, path: wsPath }))}));
+get_hooks = __open_early(typeof options === 'undefined' ? undefined : options, get_hooks, JSON.parse(${JSON.stringify(JSON.stringify({ early: EARLY_OFF, path: wsPath }))}));
 `,
 				map: null
 			};

@@ -37,6 +37,16 @@ const EARLY = /<script>(\{let e=\[\][^<]*)<\/script>/;
 		expect(found).toEqual(paths.map((path) => path === '/early'));
 	});
 
+	it('is in every answer of a render that several visitors share', async () => {
+		// The first answer says that the next ones may be shared.
+		await page('/early/shared');
+		const answers = await Promise.all(Array.from({ length: 10 }, async () => (await page('/early/shared')).html));
+		for (const html of answers) expect(html).toMatch(EARLY);
+		// Each render has a nonce of its own.
+		const nonces = answers.map((html) => html.match(/nonce="([^"]+)"/)[1]);
+		expect(new Set(nonces).size).toBeLessThan(nonces.length);
+	});
+
 	it('is allowed by the policy of a rendered and of a prerendered page', async () => {
 		const rendered = await page('/early');
 		const prerendered = await page('/early/static');
