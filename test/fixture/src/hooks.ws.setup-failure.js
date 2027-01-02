@@ -50,6 +50,15 @@ export function upgrade({ headers }) {
 			}
 			return result;
 		};
+		// Production keeps its sockets in a list.
+		const push = Array.prototype.push;
+		Array.prototype.push = function (...values) {
+			if (typeof values[0]?.getUserData === 'function') {
+				Array.prototype.push = push;
+				throw new Error('fixture connection registration failed');
+			}
+			return push.apply(this, values);
+		};
 	}
 	return { failure };
 }

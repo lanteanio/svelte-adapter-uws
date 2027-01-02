@@ -37,7 +37,7 @@ it('reserves the native socket methods and keeps ordinary application fields', a
 			open(ws) {
 				const data = ws.getUserData();
 				const keys = new Set();
-				for (let at = Object.getPrototypeOf(ws); at !== null && at !== Object.prototype; at = Object.getPrototypeOf(at)) {
+				for (let at = Object.getPrototypeOf(ws); Object.getPrototypeOf(at) !== null; at = Object.getPrototypeOf(at)) {
 					for (const key of Object.getOwnPropertyNames(at)) if (key !== 'constructor') keys.add(key);
 				}
 				actual = {

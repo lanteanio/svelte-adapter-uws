@@ -34,10 +34,9 @@ export class OpenSockets {
 		const record = ensureSocketRecord(ws);
 		if (record.holder === this) return this;
 		if (record.holder !== null) throw new Error('This socket is in another collection of open sockets.');
-		record.holder = this;
-		record.at = this.#list.length;
+		record.at = this.#list.push(ws) - 1;
 		record.turn = ++this.#turns;
-		this.#list.push(ws);
+		record.holder = this;
 		this.#size++;
 		return this;
 	}
