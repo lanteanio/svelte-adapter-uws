@@ -1,6 +1,7 @@
 import { responseChunkBytes } from './response-body.js';
 import { noteEmptyBody, readReady, releaseReadAllowance } from './response-read.js';
 import { monotonicNow } from '../runtime.js';
+import { TurnoverMap } from '../utils/turnover-map.js';
 
 // The list members the sharing decision reads, one bit each. Any other
 // member reads as OTHER.
@@ -315,9 +316,9 @@ export class PublicKeys {
 		/**
 		 * Per key, its Accept values with their deadlines and last use; a
 		 * key's place in the map is its last use, least recent first.
-		 * @type {Map<string, PublicEntry>}
+		 * @type {TurnoverMap<string, PublicEntry>}
 		 */
-		this.entries = new Map();
+		this.entries = new TurnoverMap();
 	}
 
 	/**
