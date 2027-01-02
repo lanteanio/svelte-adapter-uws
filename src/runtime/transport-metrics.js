@@ -135,31 +135,38 @@ export function createTransportMetricHooks(instruments, clock) {
 					}
 				};
 
+				// Each wrapper gets a name before it goes onto the response. V8 puts a
+				// function that is assigned to a property as it is made into the old
+				// generation, and there it would keep the whole request until a full
+				// garbage collection.
 				if (typeof res?.writeStatus === 'function') {
 					const writeStatus = res.writeStatus;
-					res.writeStatus = function measuredWriteStatus(value) {
+					const measuredWriteStatus = (value) => {
 						const parsed = statusCode(value);
 						if (parsed !== null) status = parsed;
 						return writeStatus.call(res, value);
 					};
+					res.writeStatus = measuredWriteStatus;
 				}
 				if (typeof res?.end === 'function') {
 					const end = res.end;
-					res.end = function measuredEnd(...args) {
+					const measuredEnd = (...args) => {
 						finish(httpOutcome(status));
 						return end.apply(res, args);
 					};
+					res.end = measuredEnd;
 				}
 				// Files, pages and bodies of a declared length complete through
 				// tryEnd, which reports whether this call finished the response.
 				if (typeof res?.tryEnd === 'function') {
 					const tryEnd = res.tryEnd;
-					res.tryEnd = function measuredTryEnd(body, total) {
+					const measuredTryEnd = (body, total) => {
 						const result = tryEnd.call(res, body, total);
 						if (result[1]) finish(httpOutcome(status));
 						else if (answered < 0 && body.byteLength === total) answered = clock();
 						return result;
 					};
+					res.tryEnd = measuredTryEnd;
 				}
 				// endWithoutBody is a terminal call too: every redirect, 204,
 				// HEAD, and empty admin reply completes through it. Leaving it
@@ -168,26 +175,29 @@ export function createTransportMetricHooks(instruments, clock) {
 				// healthy.
 				if (typeof res?.endWithoutBody === 'function') {
 					const endWithoutBody = res.endWithoutBody;
-					res.endWithoutBody = function measuredEndWithoutBody(...args) {
+					const measuredEndWithoutBody = (...args) => {
 						finish(httpOutcome(status));
 						return endWithoutBody.apply(res, args);
 					};
+					res.endWithoutBody = measuredEndWithoutBody;
 				}
 				if (typeof res?.close === 'function') {
 					const close = res.close;
-					res.close = function measuredClose(...args) {
+					const measuredClose = (...args) => {
 						finish('aborted');
 						return close.apply(res, args);
 					};
+					res.close = measuredClose;
 				}
 				if (typeof res?.onAborted === 'function') {
 					const onAborted = res.onAborted;
-					res.onAborted = function measuredOnAborted(callback) {
+					const measuredOnAborted = (callback) => {
 						return onAborted.call(res, () => {
 							finish('aborted');
 							return callback();
 						});
 					};
+					res.onAborted = measuredOnAborted;
 				}
 				try {
 					return handler(res, req);
@@ -215,33 +225,37 @@ export function createTransportMetricHooks(instruments, clock) {
 					};
 					if (typeof res?.upgrade === 'function') {
 						const accept = res.upgrade;
-						res.upgrade = function measuredAccept(...acceptArgs) {
+						const measuredAccept = (...acceptArgs) => {
 							finish('admitted');
 							return accept.apply(res, acceptArgs);
 						};
+						res.upgrade = measuredAccept;
 					}
 					if (typeof res?.end === 'function') {
 						const end = res.end;
-						res.end = function measuredReject(...endArgs) {
+						const measuredReject = (...endArgs) => {
 							finish('rejected');
 							return end.apply(res, endArgs);
 						};
+						res.end = measuredReject;
 					}
 					if (typeof res?.close === 'function') {
 						const close = res.close;
-						res.close = function measuredUpgradeClose(...closeArgs) {
+						const measuredUpgradeClose = (...closeArgs) => {
 							finish('aborted');
 							return close.apply(res, closeArgs);
 						};
+						res.close = measuredUpgradeClose;
 					}
 					if (typeof res?.onAborted === 'function') {
 						const onAborted = res.onAborted;
-						res.onAborted = function measuredUpgradeAbort(callback) {
+						const measuredUpgradeAbort = (callback) => {
 							return onAborted.call(res, () => {
 								finish('aborted');
 								return callback();
 							});
 						};
+						res.onAborted = measuredUpgradeAbort;
 					}
 					try {
 						return upgrade(res, ...args);

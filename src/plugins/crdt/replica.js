@@ -393,10 +393,11 @@ function encodeWholeV2(doc) {
 	const encoder = new Y.UpdateEncoderV2();
 	const writeJSON = encoder.writeJSON;
 	let same = true;
-	encoder.writeJSON = (value) => {
+	const writeChecked = (/** @type {any} */ value) => {
 		same &&= survivesV2(value);
 		if (same) writeJSON.call(encoder, value);
 	};
+	encoder.writeJSON = writeChecked;
 	const bytes = encodeState(doc, EMPTY_STATE_VECTOR, (whole, vector) => Y.encodeStateAsUpdateV2(whole, vector, encoder));
 	return same ? bytes : null;
 }
@@ -4826,7 +4827,8 @@ export function createCrdtAuthority(options = {}) {
 		// good: the recovery store issued after a flush deadline has to be able
 		// to run.
 		const chain = new Promise((resolve) => {
-			handle.release = () => resolve('failed');
+			const release = () => resolve('failed');
+			handle.release = release;
 			settled.then(resolve, () => resolve('failed'));
 		});
 		rec.newest = handle;

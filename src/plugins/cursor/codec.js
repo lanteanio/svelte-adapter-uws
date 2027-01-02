@@ -406,9 +406,8 @@ export class CursorStreamEncodeDict extends CursorTimeEncodeDict {
 		this.schemaVersion = CURSOR_SCHEMA_VERSION_STREAM;
 		/** @type {Map<string, { x: ReturnType<typeof createStreamSlot>, y: ReturnType<typeof createStreamSlot> }>} */
 		this.slots = new Map();
-		this.onEvict = (evictedKey) => {
-			this.slots.delete(evictedKey);
-		};
+		const onEvict = (/** @type {string} */ evictedKey) => { this.slots.delete(evictedKey); };
+		this.onEvict = onEvict;
 		/** Whether the connection reads positions in space. */
 		this.space = false;
 	}
@@ -432,9 +431,8 @@ export class CursorDecodeDict extends KeyDecodeDict {
 		// encoder's `slots`. Populated only by v4 frames; inert on older wires.
 		/** @type {Map<string, { x: ReturnType<typeof createStreamSlot>, y: ReturnType<typeof createStreamSlot> }>} */
 		this.slots = new Map();
-		this.onEvict = (evictedKey) => {
-			this.slots.delete(evictedKey);
-		};
+		const onEvict = (/** @type {string} */ evictedKey) => { this.slots.delete(evictedKey); };
+		this.onEvict = onEvict;
 	}
 }
 
