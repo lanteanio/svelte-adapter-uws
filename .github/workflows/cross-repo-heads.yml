@@ -29,8 +29,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  EXTENSIONS_REF: 'c34432d534a52ff1c4961db6d4ace8c72b895c2b'
-  REALTIME_REF: 'addd0f71fd46ee60f54d37853e6f6c7b2832112a'
+  EXTENSIONS_REF: '2f9075e4a5729b3119d26fbd5eddd14f3b45b875'
+  REALTIME_REF: 'e29753b869c78c78c273b3838648ebb4e0ee6970'
 
 jobs:
   packed-heads:
