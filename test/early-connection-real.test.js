@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 
-const EARLY = /<script>(\{let e=\[\][^<]*)<\/script>/;
+const EARLY = /<script>(try\{let e=\[\][^<]*)<\/script>/;
 
 (hasUWS ? describe : describe.skip)('a connection opened by the HTML of a real build', () => {
 	let server;

@@ -228,6 +228,12 @@ describe('a socket opened by the HTML', () => {
 		expect(attempts()).toBe(2);
 	});
 
+	it('leaves the page to the client when the browser throws on the socket', async () => {
+		vi.stubGlobal('WebSocket', class { constructor() { throw new Error('SecurityError'); } });
+		new Function('window', 'location', 'WebSocket', earlyScript('/ws'))(page, page.location, WebSocket);
+		expect(page.__wsEarly).toBeUndefined();
+	});
+
 	it('stays open past ten seconds once the client has it', async () => {
 		readHtml();
 		sockets[0].open();
