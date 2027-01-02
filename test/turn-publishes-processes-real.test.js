@@ -71,7 +71,8 @@ describe.runIf(hasUWS)('publishes of one turn in a server process', () => {
 		const readers = [];
 		const kinds = () => new Set(readers.map(({ worker, kind }) => worker + ' ' + kind)).size;
 		while (kinds() < 4) {
-			const kind = readers.length % 2 === 0 ? 'single' : 'batch';
+			// Windows hands the connections to both workers in turn: every third is not in step with that.
+			const kind = readers.length % 3 === 0 ? 'single' : 'batch';
 			readers.push(Object.assign(await client(url, { name: 'r' + readers.length, topics: ['t0'], caps: kind === 'batch' ? HOIST : undefined }), { kind }));
 		}
 		const driver = await client(url, {});

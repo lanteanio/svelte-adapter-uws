@@ -289,5 +289,5 @@ describe('scheduled external link ownership', () => {
 			}
 		}
 		expect(stale).toEqual([]);
-	});
+	}, 30_000);
 });

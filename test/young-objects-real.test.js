@@ -26,7 +26,8 @@ async function judgedUnderLoad(options, settings = {}) {
 	let output = '';
 	const stdout = /** @type {import('node:stream').Readable} */ (child.stdout);
 	stdout.on('data', (chunk) => { output += chunk; });
-	while ((output.match(/Ready for traffic/g) ?? []).length < Number(settings.CLUSTER_WORKERS ?? 1)) await once(stdout, 'data');
+	// A worker that gets its connections from the first thread, as on Windows, says that it is registered.
+	while ((output.match(/Ready for traffic|Worker thread \d+ registered/g) ?? []).length < Number(settings.CLUSTER_WORKERS ?? 1)) await once(stdout, 'data');
 	await new Promise((resolve) => setTimeout(resolve, 200));
 	const before = output.length;
 	const agent = new http.Agent({ keepAlive: true, maxSockets: 32 });
