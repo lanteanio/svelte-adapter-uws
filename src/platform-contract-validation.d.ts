@@ -55,6 +55,7 @@ export function definePlatformContract<const Contract extends PlatformContract &
  * Throw one deterministic TypeError listing all missing, unreadable or wrong-kind
  * members for this context. Reads live getters with their source receiver, never
  * invokes platform methods, and does not certify nested values or behavior. A
+ * `metrics` getter is not read, because reading it turns the metrics on. A
  * member counts when the platform or an object it inherits from defines it;
  * `Object.prototype` and `Function.prototype` members do not. A Proxy that
  * answers only `has` counts through it, except for built-in prototype names.

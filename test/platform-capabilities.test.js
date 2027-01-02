@@ -203,6 +203,20 @@ it('refuses to generate an optional Platform member as a required capability', (
 	}
 }, 60000);
 
+it('does not read a metrics getter, because the first read turns the metrics on', () => {
+	const contract = define({ metrics: { kind: 'object', context: 'worker' } });
+	const check = platform => () => assertPlatformContract(platform, contract, { context: 'worker' });
+	let reads = 0;
+	const platform = { get metrics() { reads++; return {}; } };
+	const wrapper = { get metrics() { return platform.metrics; } };
+	const forward = new Proxy({}, { has: (_target, name) => name in platform, get: (_target, name) => platform[name] });
+	for (const source of [platform, Object.create(platform), wrapper, new Proxy(platform, {}), forward]) check(source)();
+	expect(reads).toBe(0);
+	expect(check({})).toThrow('metrics: missing object');
+	expect(check({ metrics: 'text' })).toThrow('metrics: expected object');
+	expect(check({ set metrics(registry) {} })).toThrow('metrics: expected object');
+});
+
 it('accepts a forwarding Proxy through its has trap, except for built-in prototype names', () => {
 	const source = { publish() { return 'sent'; } };
 	const forward = new Proxy({}, { has: (_target, name) => name in source, get: (_target, name) => source[name] });
