@@ -841,7 +841,7 @@ describe('production handler parity checks (src/runtime/handler.js)', () => {
 
 	it('propagates sendControl status from sendSubscribed and sendSubscribeDenied', () => {
 		expect(subscribeHooksSrc).toContain('if (ref === null) return CONTROL_DELIVERED;');
-		expect(subscribeHooksSrc).toContain("return sendControl(ws, JSON.stringify({ type: 'subscribed', topic, ref, epoch }));");
+		expect(subscribeHooksSrc).toContain('return sendControl(ws, subscribedFrame(topic, JSON.stringify(ref), resolveSubscribedEpoch(userData, topic)));');
 		expect(subscribeHooksSrc).toContain("return sendControl(ws, JSON.stringify({ type: 'subscribe-denied', topic: wireTopic, ref, reason }));");
 	});
 

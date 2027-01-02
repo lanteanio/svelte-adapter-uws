@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Closed connections are freed by the next short garbage collection. They used to stay until a full one, and a server with many short connections paused for 8 to 14 ms at a time, now for about 1 ms.
 - With metrics or tracing on, an answer no longer keeps its request in memory until the next full garbage collection. The same goes for a replayed publish and for the cursor and smooth state of a connection.
 - The consistency check of the open connections holds the event loop for a tenth of the time: 0.2 instead of 2.5 ms every 5 seconds for 1,000 connections with 20 topics each.
+- The answers to a frame that subscribes to many topics take less work to write.
 
 ### Fixed
 
