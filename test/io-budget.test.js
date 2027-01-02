@@ -2869,7 +2869,6 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 		const sourceOverrides = new Map([[utilsPath, utilsMutant]]);
 		for (const [source, name] of [
 			[FANOUT_SOURCE, 'wire-fanout'],
-			[INGRESS_SOURCE, 'ingress'],
 			[PLATFORM_SOURCE, 'platform']
 		]) {
 			expect(() => assertModuleBindings(source, name, { sourceOverrides }), name).toThrow('byte prototype mutation');
@@ -2877,8 +2876,9 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 		const nestedPath = path.join(ROOT, 'src/runtime/utils/ws-symbols.js');
 		const nestedMutant = `${readFileSync(nestedPath, 'utf8')}\n${mutation}\n`;
 		const nestedOverrides = new Map([[nestedPath, nestedMutant]]);
-		expect(() => assertModuleBindings(FANOUT_SOURCE, 'wire-fanout', { sourceOverrides: nestedOverrides }))
-			.toThrow('byte prototype mutation');
+		for (const [source, name] of [[FANOUT_SOURCE, 'wire-fanout'], [INGRESS_SOURCE, 'ingress']]) {
+			expect(() => assertModuleBindings(source, name, { sourceOverrides: nestedOverrides }), name).toThrow('byte prototype mutation');
+		}
 
 		const source = new Uint8Array(64).fill(0x6a);
 		const proof = executeModulePrototypeSetMutation(source, mutation);
@@ -2915,7 +2915,7 @@ describe('deterministic HTTP and frame I/O budgets', () => {
 	});
 
 	it('rejects byte prototype writes outside ingress dispatch', () => {
-		const marker = "} from '../utils.js';";
+		const marker = "} from '../utils/ws-symbols.js';";
 		const mutation =
 			'const nativeSubarray = Uint8Array.prototype.subarray;\n' +
 			'Uint8Array.prototype.subarray = function(start, end) {\n' +

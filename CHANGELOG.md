@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The webhook plugin loads Node's HTTP client with the first delivery, not with its import.
 - The lists of open requests and of pages that are being rendered no longer keep finished
   requests in memory until the next full garbage collection.
+- The cursor, CRDT, groups, presence, smooth and throttle plugins load with less than
+  half the work. They no longer load the code that admits upgrades.
 
 ## [0.6.0] - 2026-12-31
 
